@@ -7,6 +7,10 @@ edition = "2024"
 license-file = "LICENSE"
 description = "极简跨平台 GPU 加速图片查看器（基于 Rust + GPUI，Gemini 极简哑光双主题）"
 authors = ["ViewRS Contributors"]
+repository = "https://github.com/pandaJS404/ViewRS"
+readme = "README.md"
+keywords = ["image-viewer", "gpui", "rust", "cross-platform", "exif"]
+categories = ["multimedia::images", "gui"]
 publish = false
 
 [features]

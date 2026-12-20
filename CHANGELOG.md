@@ -1,0 +1,44 @@
+# Changelog / 更新日志
+
+All notable changes to ViewRS are documented in this file.
+
+## [v0.2.14] - 2026-12-20
+
+### Fixed
+- **Windows printing**: Replaced invalid `Start-Process -LiteralPath` with `-FilePath $env:VIEWRS_PRINT_PATH -Verb Print`, forced UTF-8 console/output encoding to prevent garbled stderr on Chinese Windows, and added automatic fallback to `mspaint.exe /p`.
+- **Bottom-right zoom controls**: Stopped mouse-down propagation on `bottom-status-bar`, zoom buttons, `top-bar`, `filmstrip`, `info-overlay`, and `toast-pill` so rapid clicks never trigger double-click fit toggle on the canvas; locked zoom percentage button width to `56px` and refreshed `viewport_size = self.stage_size(window)` before zooming.
+- **Toast lifecycle**: Added monotonic `toast_seq` with async auto-dismiss timers (`2.8s` info, `4.5s` error), click-to-dismiss, and single-line truncation (`96` chars max, `560px` max width).
+- **`gpui 0.3.0` & Rust 2024 compatibility**:
+  - Renamed reserved `gen` identifiers to `generation` in `src/app.rs`.
+  - Migrated `.font_semibold()` / `.font_medium()` to `.font_weight(FontWeight::SEMIBOLD / MEDIUM)`.
+  - Fixed `render_info_overlay` mismatched return type (`Div` vs `Stateful<Div>`) using `AnyElement`.
+  - Added explicit `&ExternalPaths` parameter type on `.on_drop`.
+  - Replaced unsupported `"secondary-*"` keybindings in `src/actions.rs` with compile-time `sec!()` macro (`cmd-*` on macOS, `ctrl-*` on Windows/Linux).
+  - Fixed temporary value lifetime error (`E0716`) in `src/print.rs` unit tests.
+- **Lint & docs hygiene**: Cleared all `cargo clippy --all-targets` warnings, formatted codebase with `cargo fmt`, ignored `/dist` and `*.zip` in `.gitignore`, and aligned icon count (`23`) and printing docs in `README.md` and `THIRD_PARTY_NOTICES.md`.
+
+### Changed
+- **Top-left brand logo**: Replaced text `ViewRS` with the embedded transparent-background Rust-gear + mountain-sun icon (`20×20`, hover tooltip `ViewRS`).
+
+### Added
+- **Repository open-source setup**: Added multi-language READMEs (`README.md`, `README.en.md`, `README.ja.md`), GitHub Actions CI & Release workflows, Dependabot config, `.gitattributes`, bilingual Issue/PR templates, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, and `CHANGELOG.md`.
+
+## [v0.2.13] - 2026-12-20
+
+### Added
+- Full icon-based top bar and bottom status bar with 23 embedded Lucide 24×24 SVG icons (`src/assets.rs`).
+- Dedicated `ThumbnailCache` + `ThumbnailLoader` (`160px` max edge) decoding thumbnails outward from the active index.
+- Full-width `40px` bottom status bar with thumbnail toggle, image metadata, progress bar, and zoom controls.
+- Distinct `actual-size.svg` icon separating Fit/1:1 toggle from fullscreen maximize/minimize.
+- `SimpleTooltip` bilingual/Chinese shortcut tooltips across all 20+ icon buttons.
+- Final transparent-background Scheme B app icon (`assets/icon.png` 512×512 RGBA and 7-frame `assets/icon.ico`: 16/24/32/48/64/128/256) embedded via `build.rs` + `winresource`.
+
+### Changed
+- `fit_zoom` fills available stage edge-to-edge without the previous `0.94` padding margin.
+- Fullscreen enforces pure `#000000` canvas with zero top/bottom insets in both themes.
+- Filmstrip defaults to collapsed (`show_filmstrip = false`) on startup.
+- Empty state top bar hides redundant filename/percentage placeholders and distinguishes primary (`打开图片…`) vs secondary (`打开文件夹…`) buttons.
+
+### Fixed
+- Fixed blank Windows window control icons by applying explicit `.text_color(...)` and `.flex_shrink_0()` on `svg()`.
+- Fixed misplaced unit tests inside `enum FitMode` in `src/viewer.rs`.

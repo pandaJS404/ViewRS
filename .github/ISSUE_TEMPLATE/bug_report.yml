@@ -1,0 +1,57 @@
+name: Bug Report / 问题反馈
+description: Report a crash, rendering issue, or unexpected behavior / 报告崩溃、渲染异常或行为不符合预期
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary / 问题描述
+      description: Briefly describe what happened and what you expected / 简要描述实际现象与预期行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce / 最小复现步骤
+      placeholder: |
+        1. Open a PNG with Chinese characters in its path / 打开含中文路径的 PNG
+        2. Zoom to 200% / 放大到 200%
+        3. Rapidly click `-` 5 times / 连点 `-` 5 次
+    validations:
+      required: true
+
+  - type: textarea
+    id: error
+    attributes:
+      label: First Error Output / 第一条错误输出（可选）
+      description: Paste the first `error[E...]` or toast/console output if applicable
+      render: text
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System / 操作系统
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux (Wayland)
+        - Linux (X11)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: ViewRS Version / 版本号
+      placeholder: e.g. v0.2.14
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots / 实机截图（可选）
+      description: Drag and drop screenshots (dark or light theme) / 可拖入深色或浅色主题截图
