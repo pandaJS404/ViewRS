@@ -27,7 +27,7 @@ ViewRS 界面全简体中文，采用克制的 Gemini 极简哑光双主题（�
 
 - **Gemini 极简哑光双主题**：按 `L` 一键切换深浅主题，按 `T` 切换透明背景棋盘格。
 - **单层一体化标题栏**：`TitlebarOptions` 开启 `appears_transparent: true`，将系统标题栏与 `52px` 顶部工具栏合二为一。macOS 左侧预留 `76px` 交通灯安全区；Windows / Linux 右侧内置几何居中的最小化 / 最大化 / 关闭三键（关闭悬停 `#E81123`）；仅中间空白区启用拖拽与双击最大化；全屏（`F11` / `F`）时自动纯黑零占位。
-- **全图标化顶栏与通栏底栏**：内嵌 23 个 Lucide 24×24 线框 SVG 图标与透明底应用图标（零外部路径依赖），所有图标按钮均配有中文 Tooltip 与快捷键提示。
+- **全图标化顶栏与通栏底栏**：内嵌 21 个 Lucide 24×24 线框 SVG 图标与透明底应用图标（零外部路径依赖），所有图标按钮均配有中文 Tooltip 与快捷键提示。
 - **打开即加载整个文件夹**：命令行传参、拖放单图 / 文件夹、打开文件或文件夹都会自动扫描同目录全部受支持图片，按自然序排列（如 `img2.png < img10.png`）。
 - **缩略图栏（`G`）与全量后台队列**：默认收起以保持画面干净满框；按 `G` 或点击底部左下角图标展开。独立 `ThumbnailLoader` 从当前索引向两侧辐射加载全部缩略图（最长边 `160px`），`Preloader` 在后台提前解码前后各 2 张原图，配合旋转感知 LRU 缓存（上限 12 张 / 512 MiB）。
 - **100% 满框等比适配与严格居中**：打开或旋转后无多余留白自动贴满可用画布；放大拖拽后缩回窗口尺寸内时逐轴严格归零居中。
@@ -118,7 +118,7 @@ cargo test
 
 ```text
 ViewRS/
-├── assets/          # 应用图标（svg/png/ico）与 23 个内嵌 Lucide SVG 图标
+├── assets/          # 应用图标（svg/png/ico）与 21 个内嵌 Lucide SVG 图标
 ├── preview/         # 零构建 HTML 交互预览原型
 ├── src/
 │   ├── main.rs      # 应用入口与窗口/标题栏配置
@@ -147,5 +147,4 @@ ViewRS/
 ## 开源协议
 
 - 原创源码采用 **`MITNC-1.0`（SPDX: `LicenseRef-MITNC-1.0`）**，详见 [`LICENSE`](LICENSE)。
-- 公开发布前建议与 [`the-shop/mitnc`](https://github.com/the-shop/mitnc) 官方原文核对替换（保留 `Copyright (c) 2026 ViewRS Contributors`）。
 - 第三方依赖与参考项目协议见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

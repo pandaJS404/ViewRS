@@ -22,6 +22,7 @@ All notable changes to ViewRS are documented in this file.
 
 ### Added
 - **Repository open-source setup**: Added multi-language READMEs (`README.md`, `README.en.md`, `README.ja.md`), GitHub Actions CI & Release workflows, Dependabot config, `.gitattributes`, bilingual Issue/PR templates, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, and `CHANGELOG.md`.
+- **Cleanup**: Removed unused `assets/icons/gallery-horizontal.svg` and `assets/icons/scan.svg` icons (`21` embedded SVG icons total); dropped nightly-only options from `rustfmt.toml`; upgraded GitHub Actions to `checkout@v7`, `upload-artifact@v7`, and `download-artifact@v8`.
 
 ## [v0.2.13] - 2026-12-20
 

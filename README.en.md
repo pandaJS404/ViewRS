@@ -27,7 +27,7 @@ ViewRS features a clean, matte Gemini-inspired dual theme (flat solid surfaces, 
 
 - **Matte Dual Theme**: Press `L` to toggle dark/light theme and `T` to toggle transparency checkerboard background.
 - **Integrated Single-Row Titlebar**: Transparent titlebar merged into the `52px` top toolbar. Reserves `76px` for macOS traffic lights, renders crisp SVG window controls on Windows/Linux (`#E81123` close hover), enables drag/double-click only on empty spacer space, and switches to pure `#000000` edge-to-edge fullscreen (`F11` / `F`).
-- **Icon-First Chrome with Tooltips**: 23 embedded Lucide 24×24 wireframe SVG icons and a transparent-background app icon (`gpui::AssetSource`, zero external file dependencies), all paired with shortcut tooltips.
+- **Icon-First Chrome with Tooltips**: 21 embedded Lucide 24×24 wireframe SVG icons and a transparent-background app icon (`gpui::AssetSource`, zero external file dependencies), all paired with shortcut tooltips.
 - **Folder-Aware Opening**: Opening or dropping a single image or folder automatically scans all supported images in natural order (e.g., `img2.png < img10.png`).
 - **Filmstrip (`G`) & Background Workers**: Filmstrip starts collapsed (`show_filmstrip = false`) to keep the canvas unobstructed. Dedicated `ThumbnailLoader` decodes thumbnails (`160px` max edge) outward from the active index; `Preloader` decodes ±2 neighbor full-size images into a rotation-aware LRU cache (12 entries / 512 MiB cap).
 - **Edge-to-Edge Fit & Strict Centering**: Fits the image cleanly against available stage space; zooming back down after panning re-centers strictly to `(0, 0)` per axis.
@@ -114,5 +114,4 @@ Open [`preview/viewrs-preview.html`](preview/viewrs-preview.html) in any modern 
 ## License
 
 - Original source code is licensed under **`MITNC-1.0` (`LicenseRef-MITNC-1.0`)**. See [`LICENSE`](LICENSE).
-- Before public distribution, verify and replace `LICENSE` with the verbatim text from [`the-shop/mitnc`](https://github.com/the-shop/mitnc) while keeping `Copyright (c) 2026 ViewRS Contributors`.
 - Upstream dependency licenses and clean-room references are documented in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

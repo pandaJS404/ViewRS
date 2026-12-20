@@ -21,10 +21,6 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/folder.svg"),
     ),
     (
-        "icons/gallery-horizontal.svg",
-        include_bytes!("../assets/icons/gallery-horizontal.svg"),
-    ),
-    (
         "icons/grid-2x2.svg",
         include_bytes!("../assets/icons/grid-2x2.svg"),
     ),
@@ -64,7 +60,6 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         "icons/rotate-cw.svg",
         include_bytes!("../assets/icons/rotate-cw.svg"),
     ),
-    ("icons/scan.svg", include_bytes!("../assets/icons/scan.svg")),
     (
         "icons/square.svg",
         include_bytes!("../assets/icons/square.svg"),

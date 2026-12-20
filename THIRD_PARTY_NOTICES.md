@@ -18,6 +18,7 @@ ViewRS 自身源码使用 `MITNC-1.0`（`LicenseRef-MITNC-1.0`，见根目录 `L
 | `log` / `env_logger` | 日志接口与实现 | MIT / Apache-2.0 | <https://github.com/rust-lang/log> |
 | `resvg`（可选 feature `svg`） | SVG 矢量图光栅化 | MPL-2.0 | <https://github.com/linebender/resvg> |
 | `jxl-oxide`（可选 feature `jxl`） | JPEG XL 解码 | MIT / Apache-2.0 | <https://github.com/tirr-c/jxl-oxide> |
+| `winresource`（Windows 构建依赖） | 嵌入 `.exe` 图标与版本资源 | MIT | <https://github.com/BenjaminRi/winresource> |
 
 ## 架构参考项目（Clean-Room 独立实现）
 
@@ -32,5 +33,5 @@ ViewRS 采用 clean-room 方式参考以下项目的公开设计与架构思路�
 
 ## Embedded SVG Icons (`assets/icons/`)
 
-- **Lucide-spec 24×24 wireframe SVG icons** (MIT License style, consistent with [morphicons.com](https://www.morphicons.com/)): 23 monochrome icons embedded directly via `include_bytes!` in `src/assets.rs` (`gpui::AssetSource`).
+- **Lucide-spec 24×24 wireframe SVG icons** (MIT License style, consistent with [morphicons.com](https://www.morphicons.com/)): 21 monochrome icons embedded directly via `include_bytes!` in `src/assets.rs` (`gpui::AssetSource`).
 - Optional web morphing companion reference: `morphicons` (MIT License) for interactive browser preview transitions.
