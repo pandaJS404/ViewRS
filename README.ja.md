@@ -64,11 +64,11 @@
 
 ## ダウンロードとクイックスタート
 
-1. [**GitHub Releases**](https://github.com/pandaJS404/ViewRS/releases) から OS 別のアーカイブをダウンロード：
-   - **Windows (x64)**：`ViewRS-v*-windows-x64.zip`
-   - **macOS (Apple Silicon)**：`ViewRS-v*-macos-arm64.tar.gz`
-   - **Linux (x64)**：`ViewRS-v*-linux-x64.tar.gz`
-2. 展開して `viewrs.exe`（または `./viewrs`）を実行するだけで使えます。
+1. [**GitHub Releases**](https://github.com/pandaJS404/ViewRS/releases) からインストーラーまたはアーカイブをダウンロード：
+   - **Windows (x64)**：`ViewRS-v*-windows-x64-setup.exe` / `ViewRS-v*-windows-x64.msi` / `ViewRS-v*-windows-x64.zip`（ポータブル版）
+   - **macOS (Apple Silicon)**：`ViewRS-v*-macos-arm64.dmg`（`ViewRS.app` を Applications にドラッグ） / `.tar.gz`
+   - **Linux (x64)**：`ViewRS-v*-linux-x64.deb` / `.tar.gz`
+2. インストールまたは展開して `viewrs` を起動します（macOS の初回起動時に警告が出た場合は右クリック → **開く**）。
 
 ## ショートカット
 

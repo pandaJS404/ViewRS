@@ -1,6 +1,11 @@
 /target
 /dist
 *.zip
+*.msi
+*.dmg
+*.deb
+*.wixobj
+*.wixpdb
 Cargo.lock
 *.swp
 *.swo

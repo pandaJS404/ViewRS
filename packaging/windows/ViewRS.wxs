@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="ViewRS"
+           Language="1033"
+           Version="$(var.Version)"
+           Manufacturer="ViewRS Contributors"
+           UpgradeCode="7D2A4E91-3C8B-4A65-B19F-6E2D8C4A0B33">
+    <Package InstallerVersion="200"
+             Compressed="yes"
+             InstallScope="perUser"
+             Platform="x64"
+             Description="ViewRS - Minimalist GPU-accelerated image viewer"
+             Comments="https://github.com/pandaJS404/ViewRS" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ViewRS is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="ViewRSIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="ViewRSIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/pandaJS404/ViewRS" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/pandaJS404/ViewRS/issues" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="ViewRS" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="DesktopFolder" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="B5A1F4D2-8C2E-4D9A-9E3B-1F7C2D5A8E41" Win64="yes">
+        <File Id="ViewRSExe" Source="$(var.ExePath)" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\ViewRS" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe" Name="FriendlyAppName" Type="string" Value="ViewRS" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]viewrs.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".jpg" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".jpeg" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".png" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".webp" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".gif" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".bmp" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".tif" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".tiff" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".ico" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".qoi" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".tga" Type="string" Value="" />
+      </Component>
+      <Component Id="DocsComponent" Guid="3E8C1A9F-4D72-4B61-A5E8-2C9F0B3D7A12" Win64="yes">
+        <File Id="LicenseFile" Source="$(var.RepoRoot)\LICENSE" />
+        <File Id="ReadmeFile" Source="$(var.RepoRoot)\README.md" />
+        <File Id="ReadmeEnFile" Source="$(var.RepoRoot)\README.en.md" />
+        <File Id="ThirdPartyFile" Source="$(var.RepoRoot)\THIRD_PARTY_NOTICES.md" />
+        <RegistryValue Root="HKCU" Key="Software\ViewRS" Name="docs" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="A9F2D7C4-6B1E-4820-8D3A-5E4C1B9F2A67" Win64="yes">
+        <Shortcut Id="ViewRSStartMenuShortcut"
+                  Name="ViewRS"
+                  Description="Minimalist GPU-accelerated image viewer"
+                  Target="[INSTALLFOLDER]viewrs.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="ViewRSIcon" />
+        <RegistryValue Root="HKCU" Key="Software\ViewRS" Name="startmenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="C4E8B1A3-2F7D-4915-9A6C-8B2E4D1F7C90" Win64="yes">
+        <Shortcut Id="ViewRSDesktopShortcut"
+                  Name="ViewRS"
+                  Description="Minimalist GPU-accelerated image viewer"
+                  Target="[INSTALLFOLDER]viewrs.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="ViewRSIcon" />
+        <RegistryValue Root="HKCU" Key="Software\ViewRS" Name="desktop" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="ProductFeature" Title="ViewRS" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="DocsComponent" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+  </Product>
+</Wix>

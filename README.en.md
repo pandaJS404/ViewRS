@@ -105,23 +105,19 @@
 
 ## Download & Quick Start
 
-1. Download the archive for your OS from [**GitHub Releases**](https://github.com/pandaJS404/ViewRS/releases):
-   - **Windows (x64)**: `ViewRS-v*-windows-x64.zip`
-   - **macOS (Apple Silicon)**: `ViewRS-v*-macos-arm64.tar.gz`
-   - **Linux (x64)**: `ViewRS-v*-linux-x64.tar.gz`
-2. *(Optional)* Verify SHA-256:
-   ```powershell
-   Get-FileHash .\ViewRS-*-windows-x64.zip -Algorithm SHA256
-   Get-Content .\ViewRS-*-windows-x64.zip.sha256
-   ```
-   ```bash
-   sha256sum -c ViewRS-*.tar.gz.sha256
-   ```
-3. Extract and launch:
-   ```powershell
-   .\viewrs.exe
-   .\viewrs.exe "C:\Pictures\album"
-   ```
+1. Download an installer or portable archive from [**GitHub Releases**](https://github.com/pandaJS404/ViewRS/releases):
+
+   | Platform | Installer | Portable Archive |
+   | --- | --- | --- |
+   | **Windows (x64)** | `ViewRS-v*-windows-x64-setup.exe` (Setup wizard)<br />`ViewRS-v*-windows-x64.msi` (Standard MSI) | `ViewRS-v*-windows-x64.zip` |
+   | **macOS (Apple Silicon)** | `ViewRS-v*-macos-arm64.dmg` (`ViewRS.app`) | `ViewRS-v*-macos-arm64.tar.gz` |
+   | **Linux (x64)** | `ViewRS-v*-linux-x64.deb` (Debian / Ubuntu) | `ViewRS-v*-linux-x64.tar.gz` |
+
+2. *(Optional)* Verify SHA-256 checksums using the accompanying `.sha256` files.
+3. **Install & Launch**:
+   - **Windows**: Run `setup.exe` or `.msi` (per-user by default, no admin required, registers shortcuts and "Open with" menu), or extract `.zip` and launch `viewrs.exe`.
+   - **macOS**: Open the `.dmg` and drag `ViewRS.app` into `Applications`. (Since builds are ad-hoc signed, right-click → **Open** on first launch if Gatekeeper prompts.)
+   - **Linux**: Run `sudo apt install ./ViewRS-*-linux-x64.deb`.
 
 ## Keyboard Shortcuts
 

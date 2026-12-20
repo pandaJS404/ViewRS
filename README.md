@@ -118,21 +118,28 @@
 
 ### 方式一：下载预编译发行包（推荐）
 
-1. 前往 [**GitHub Releases**](https://github.com/pandaJS404/ViewRS/releases) 下载对应平台的压缩包：
-   - **Windows (x64)**：`ViewRS-v*-windows-x64.zip`
-   - **macOS (Apple Silicon)**：`ViewRS-v*-macos-arm64.tar.gz`
-   - **Linux (x64)**：`ViewRS-v*-linux-x64.tar.gz`
+1. 前往 [**GitHub Releases**](https://github.com/pandaJS404/ViewRS/releases) 下载对应平台的安装包或便携包：
+
+   | 平台 | 推荐安装包 | 绿色便携包 |
+   | --- | --- | --- |
+   | **Windows (x64)** | `ViewRS-v*-windows-x64-setup.exe`（安装向导）<br />`ViewRS-v*-windows-x64.msi`（标准 MSI） | `ViewRS-v*-windows-x64.zip` |
+   | **macOS (Apple Silicon)** | `ViewRS-v*-macos-arm64.dmg`（拖入 Applications） | `ViewRS-v*-macos-arm64.tar.gz` |
+   | **Linux (x64)** | `ViewRS-v*-linux-x64.deb`（Debian / Ubuntu） | `ViewRS-v*-linux-x64.tar.gz` |
+
 2. （可选）校验 SHA-256 完整性：
    ```powershell
    # Windows PowerShell
-   Get-FileHash .\ViewRS-*-windows-x64.zip -Algorithm SHA256
-   Get-Content .\ViewRS-*-windows-x64.zip.sha256
+   Get-FileHash .\ViewRS-*-windows-x64* -Algorithm SHA256
+   Get-Content .\ViewRS-*-windows-x64*.sha256
    ```
    ```bash
    # macOS / Linux
-   sha256sum -c ViewRS-*.tar.gz.sha256
+   sha256sum -c ViewRS-*.sha256
    ```
-3. 解压后直接运行 `viewrs.exe`（或 `./viewrs`）。无需安装运行库，单文件即可独立运行。
+3. **安装说明**：
+   - **Windows**：双击 `setup.exe` 或 `.msi` 即可安装（默认安装到当前用户目录，无需管理员权限，自动创建快捷方式并注册「打开方式」）；若下载的是 `.zip`，解压后直接运行 `viewrs.exe`。
+   - **macOS**：打开 `.dmg`，将 `ViewRS.app` 拖入 `Applications` 即可；首次打开若提示未公证，右键点击 `ViewRS.app` → **打开**。
+   - **Linux**：运行 `sudo apt install ./ViewRS-*-linux-x64.deb`（自动注册应用菜单图标与文件关联）。
 
 ### 方式二：常用启动方式
 
