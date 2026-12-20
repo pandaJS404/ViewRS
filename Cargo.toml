@@ -70,7 +70,7 @@ log = "0.4"
 env_logger = "0.11"
 
 # 可选格式解码器（默认关闭，避免阻塞首次编译）
-resvg = { version = "0.45", optional = true }
+resvg = { version = "0.51", optional = true }
 jxl-oxide = { version = "0.12", optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
