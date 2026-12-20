@@ -33,7 +33,7 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 
 # 跨平台原生文件/文件夹选择对话框（Windows IFileOpenDialog / macOS NSOpenPanel / Linux XDG Portal）
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 # 通用光栅图片解码（JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA 等）
 # 关闭默认 feature 以减少不必要依赖；如需 AVIF 请启用 `--features avif`。
