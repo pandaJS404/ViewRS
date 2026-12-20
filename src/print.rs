@@ -212,13 +212,11 @@ fn dispatch_to_system_print(path: &Path) -> Result<String, PrintError> {
     if preview_output.status.success() {
         Ok("未找到默认打印机，已在「预览」中打开以便打印".to_owned())
     } else {
-        let stderr = String::from_utf8_lossy(&preview_output.stderr)
-            .trim()
-            .to_owned();
-        Err(PrintError::CommandFailed(if stderr.is_empty() {
+        let stderr = String::from_utf8_lossy(&preview_output.stderr);
+        Err(PrintError::CommandFailed(if stderr.trim().is_empty() {
             "打开「预览」失败".to_owned()
         } else {
-            stderr
+            first_line_error(&stderr)
         }))
     }
 }
@@ -247,11 +245,11 @@ fn dispatch_to_system_print(path: &Path) -> Result<String, PrintError> {
     match build_lpr_command(path).output() {
         Ok(output) if output.status.success() => Ok("已发送到系统打印队列（lpr）".to_owned()),
         Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            Err(PrintError::CommandFailed(if stderr.is_empty() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(PrintError::CommandFailed(if stderr.trim().is_empty() {
                 format!("lpr 退出码 {}", output.status)
             } else {
-                stderr
+                first_line_error(&stderr)
             }))
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound && lp_missing => Err(

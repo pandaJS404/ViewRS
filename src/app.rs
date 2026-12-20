@@ -863,6 +863,7 @@ impl ViewRsApp {
         #[cfg(target_os = "macos")]
         let right_pad = px(20.0);
 
+        #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut actions = div()
             .flex()
             .items_center()
