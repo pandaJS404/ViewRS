@@ -1,7 +1,8 @@
 <div align="center">
-  <img src="assets/icon.png" alt="ViewRS Icon" width="96" height="96" />
+  <img src="assets/icon.png" alt="ViewRS Logo" width="96" height="96" />
   <h1>ViewRS</h1>
-  <p>A minimalist, cross-platform, GPU-accelerated image viewer built with Rust and <a href="https://github.com/zed-industries/gpui">GPUI</a>.</p>
+  <p><strong>A Fast, Minimalist, GPU-Accelerated Cross-Platform Image Viewer</strong></p>
+  <p>Built with Rust &amp; <a href="https://github.com/zed-industries/gpui">GPUI</a> · Zero <code>unsafe</code> · Single-binary embedded assets · Windows Photos shortcuts</p>
 
   <p>
     <a href="README.md">简体中文</a> ·
@@ -11,62 +12,147 @@
 
   <p>
     <a href="https://github.com/pandaJS404/ViewRS/actions/workflows/ci.yml"><img src="https://github.com/pandaJS404/ViewRS/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/v/release/pandaJS404/ViewRS?include_prereleases&label=version" alt="Version" /></a>
+    <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/v/release/pandaJS404/ViewRS?include_prereleases&label=release&color=blue" alt="Release" /></a>
+    <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/downloads/pandaJS404/ViewRS/total?label=downloads&color=brightgreen" alt="Downloads" /></a>
     <img src="https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust" alt="Rust 2024" />
-    <img src="https://img.shields.io/badge/GPUI-0.3.0-blue" alt="GPUI 0.3.0" />
+    <img src="https://img.shields.io/badge/GPUI-0.3.0-1A73E8" alt="GPUI 0.3.0" />
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platforms" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-green" alt="License MITNC-1.0" /></a>
   </p>
+
+  <p>
+    <a href="#download--quick-start">Download</a> •
+    <a href="#screenshots">Screenshots</a> •
+    <a href="#features">Features</a> •
+    <a href="#supported-formats">Formats</a> •
+    <a href="#keyboard-shortcuts">Shortcuts</a> •
+    <a href="#building-from-source">Build</a> •
+    <a href="#faq">FAQ</a>
+  </p>
 </div>
+
+<p align="center">
+  <img src="docs/images/screenshot-dark.webp" alt="ViewRS Dark Theme" width="100%" />
+</p>
 
 ---
 
-ViewRS features a clean, matte Gemini-inspired dual theme (flat solid surfaces, subtle `1px` borders, no glass blur overhead), Simplified Chinese UI, and full compatibility with **Windows Photo Viewer / Windows Photos** shortcuts.
+**ViewRS** is an open-source image viewer designed to stay fast, calm, and distraction-free. It pairs a matte Gemini-inspired dual theme (flat solid surfaces, `1px` borders, zero blur overhead) with an integrated single-row titlebar, background thumbnail & image preloading, and muscle-memory **Windows Photo Viewer / Windows Photos** shortcuts.
 
-## Key Features
+## Screenshots
 
-- **Matte Dual Theme**: Press `L` to toggle dark/light theme and `T` to toggle transparency checkerboard background.
-- **Integrated Single-Row Titlebar**: Transparent titlebar merged into the `52px` top toolbar. Reserves `76px` for macOS traffic lights, renders crisp SVG window controls on Windows/Linux (`#E81123` close hover), enables drag/double-click only on empty spacer space, and switches to pure `#000000` edge-to-edge fullscreen (`F11` / `F`).
-- **Icon-First Chrome with Tooltips**: 21 embedded Lucide 24×24 wireframe SVG icons and a transparent-background app icon (`gpui::AssetSource`, zero external file dependencies), all paired with shortcut tooltips.
-- **Folder-Aware Opening**: Opening or dropping a single image or folder automatically scans all supported images in natural order (e.g., `img2.png < img10.png`).
-- **Filmstrip (`G`) & Background Workers**: Filmstrip starts collapsed (`show_filmstrip = false`) to keep the canvas unobstructed. Dedicated `ThumbnailLoader` decodes thumbnails (`160px` max edge) outward from the active index; `Preloader` decodes ±2 neighbor full-size images into a rotation-aware LRU cache (12 entries / 512 MiB cap).
-- **Edge-to-Edge Fit & Strict Centering**: Fits the image cleanly against available stage space; zooming back down after panning re-centers strictly to `(0, 0)` per axis.
-- **Multi-Format Decoding & EXIF**: Supports JPEG, PNG, WebP, GIF, BMP, TIFF, ICO, QOI, PNM, and TGA out of the box with automatic EXIF orientation correction. Optional Cargo features enable `svg` (`resvg`), `jxl` (`jxl-oxide`), and `avif`. Metadata overlay (`I` / `Alt+Enter`) displays camera, lens, aperture, shutter speed, ISO, capture time, and orientation via `kamadak-exif`.
-- **Safe Cross-Platform Printing (`Ctrl/Cmd+P`)**: Executed on a background thread with zero shell string interpolation. Windows uses `Start-Process -FilePath $env:VIEWRS_PRINT_PATH -Verb Print` with automatic `mspaint.exe /p` fallback; macOS tries `lp --` and falls back to Preview; Linux tries `lp --` then `lpr --`. Rotated or non-native images are exported to a temporary PNG for WYSIWYG output.
-- **Clipboard, Trash & Slideshow**: Copy image pixels (`Ctrl/Cmd+C`), move to Recycle Bin / Trash (`Delete`), run 3-second slideshows (`F5`), and auto-dismissing single-line toast notifications (`2.8s` info / `4.5s` error, click or `Esc` to dismiss).
-- **Auto-Hiding Chrome**: Top and bottom bars fade out after `2.6s` of inactivity (kept visible during slideshow or while info overlay is open).
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-dark.webp" alt="Dark Theme" />
+      <br /><sub><b>Dark Theme (default)</b> — <code>#131314</code> canvas for distraction-free viewing</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-light.webp" alt="Light Theme" />
+      <br /><sub><b>Light Theme (press <code>L</code>)</b> — <code>#F8F9FA</code> canvas for crisp daylight browsing</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/screenshot-filmstrip-exif.webp" alt="Filmstrip and EXIF Info Overlay" width="100%" />
+  <br /><sub><b>Filmstrip (<code>G</code>) + EXIF Info Overlay (<code>I</code> / <code>Alt+Enter</code>)</b> — collapsed by default so photos fill the stage</sub>
+</p>
+
+## Why ViewRS
+
+| Aspect | Approach |
+| --- | --- |
+| **Rendering** | Native Rust + GPUI GPU acceleration (Direct3D 11 / Metal / Vulkan), no webview bloat |
+| **Chrome** | Integrated `52px` titlebar + `40px` status bar; auto-hides after `2.6s`; pure `#000000` fullscreen |
+| **Responsiveness** | Dedicated `Preloader` (±2 full-size neighbors) + `ThumbnailLoader` (all `160px` thumbnails) + rotation-aware LRU cache |
+| **Shortcuts** | Full compatibility with Windows Photo Viewer / Windows Photos (`Ctrl` maps to `Cmd` on macOS) |
+| **Safety** | Zero `unsafe`, zero `catch_unwind`, zero shell string interpolation in print commands |
+| **Portability** | All 21 Lucide SVG icons and the transparent app icon are embedded in the single binary |
+
+## Features
+
+- **Folder-Aware Opening**: Opening or dropping a single image or folder scans all supported images in natural order (e.g., `img2.png < img10.png`).
+- **Edge-to-Edge Fit & Strict Centering**: Fits images cleanly without wasted margins; zooming back out after panning strictly re-centers to `(0, 0)` per axis.
+- **Smooth Zoom & Rotation**: Cursor-anchored scroll zoom (`10%`–`1000%`), left-drag panning, double-click Fit ↔ 1:1 toggle, and CW/CCW `90°` rotation cached per `(path, rotation)`.
+- **Filmstrip (`G`)**: Starts collapsed (`show_filmstrip = false`). Press `G` or click the bottom-left icon to reveal thumbnails decoded outward from the current image.
+- **EXIF Info Overlay (`I` / `Alt+Enter`)**: Displays file name, dimensions, size, format, camera, lens, aperture, shutter speed, ISO, capture time, and orientation via `kamadak-exif`.
+- **Safe Cross-Platform Printing (`Ctrl/Cmd+P`)**: Background-threaded printing with zero shell interpolation. Windows uses `Start-Process -FilePath $env:VIEWRS_PRINT_PATH -Verb Print` with `mspaint.exe /p` fallback; macOS tries `lp --` then Preview; Linux tries `lp --` then `lpr --`. Rotated/non-native images are exported to a temporary PNG for WYSIWYG output.
+- **Slideshow, Clipboard & Trash**: 3-second slideshow (`F5`), clipboard image copy (`Ctrl/Cmd+C`), and Recycle Bin / Trash removal (`Delete`).
+- **Auto-Dismissing Toasts**: `2.8s` for info, `4.5s` for errors, click or press `Esc` to dismiss, sanitized single-line truncation.
+- **Complete Shortcut Tooltips**: Every top-bar, window-control, and status-bar icon button includes a descriptive tooltip with shortcut hints.
+
+> [!NOTE]
+> The native UI is currently written in **Simplified Chinese**. Community contributions for UI localization are welcome via Issues/PRs.
+
+## Supported Formats
+
+| Format | Extensions | Enabled By | EXIF Orientation |
+| --- | --- | --- | --- |
+| JPEG | `.jpg`, `.jpeg` | Default | ✅ |
+| PNG | `.png` | Default | ✅ |
+| WebP | `.webp` | Default | ✅ |
+| GIF | `.gif` | Default | — |
+| BMP | `.bmp` | Default | — |
+| TIFF | `.tif`, `.tiff` | Default | ✅ |
+| ICO | `.ico` | Default | — |
+| QOI | `.qoi` | Default | — |
+| PNM | `.pnm`, `.ppm`, `.pgm`, `.pbm` | Default | — |
+| TGA | `.tga` | Default | — |
+| SVG | `.svg`, `.svgz` | `--features svg` (`resvg`) | — |
+| JPEG XL | `.jxl` | `--features jxl` (`jxl-oxide`) | — |
+| AVIF | `.avif` | `--features avif` (`image/avif`) | — |
+
+## Download & Quick Start
+
+1. Download the archive for your OS from [**GitHub Releases**](https://github.com/pandaJS404/ViewRS/releases):
+   - **Windows (x64)**: `ViewRS-v*-windows-x64.zip`
+   - **macOS (Apple Silicon)**: `ViewRS-v*-macos-arm64.tar.gz`
+   - **Linux (x64)**: `ViewRS-v*-linux-x64.tar.gz`
+2. *(Optional)* Verify SHA-256:
+   ```powershell
+   Get-FileHash .\ViewRS-*-windows-x64.zip -Algorithm SHA256
+   Get-Content .\ViewRS-*-windows-x64.zip.sha256
+   ```
+   ```bash
+   sha256sum -c ViewRS-*.tar.gz.sha256
+   ```
+3. Extract and launch:
+   ```powershell
+   .\viewrs.exe
+   .\viewrs.exe "C:\Pictures\album"
+   ```
+4. **No install? Try the web preview**: open [`preview/viewrs-preview.html`](preview/viewrs-preview.html) directly in a modern browser.
 
 ## Keyboard Shortcuts
 
-On macOS, `Ctrl` maps to `Cmd` automatically at compile time (`sec!()`).
+On macOS, `Ctrl` automatically maps to `Cmd`.
 
 | Category | Shortcut | Action |
 | --- | --- | --- |
-| Navigation | `Left` / `Right` (`PageUp` / `PageDown`, `A` / `D`) | Previous / Next image |
-| Navigation | `Home` / `End` | First / Last image |
-| Zoom | `Ctrl` + `+` / `=` (or `+` / `=`, scroll up) | Zoom in |
-| Zoom | `Ctrl` + `-` (or `-`, scroll down) | Zoom out |
-| Zoom | `Ctrl` + `0` (or `0`) | Fit window |
-| Zoom | `Ctrl` + `1` (or `1`) | 1:1 actual size |
-| Zoom | Double-click image | Toggle Fit ↔ 1:1 |
-| Rotate | `Ctrl` + `R` (or `R`) | Rotate 90° clockwise |
-| Rotate | `Ctrl` + `Shift` + `R` (or `Shift` + `R`) | Rotate 90° counter-clockwise |
-| View & Playback | `F11` (or `F`) | Toggle fullscreen |
-| View & Playback | `F5` | Toggle slideshow (3s interval) |
-| View & Playback | `Esc` | Exit slideshow → fullscreen → info overlay → toast |
-| File & Info | `Alt` + `Enter` (or `I`) | Toggle EXIF info overlay |
-| File & Info | `Ctrl` + `O` | Open image (loads full folder) |
-| File & Info | `Ctrl` + `Shift` + `O` | Open folder |
-| File & Info | `Ctrl` + `C` | Copy image to clipboard |
-| File & Info | `Ctrl` + `P` | Print current image |
-| File & Info | `Delete` | Move to Recycle Bin / Trash |
-| Appearance | `G` / `T` / `L` | Toggle filmstrip / checkerboard / dark-light theme |
+| **Navigation** | `Left` / `Right` (`PageUp` / `PageDown`, `A` / `D`) | Previous / Next image |
+| **Navigation** | `Home` / `End` | First / Last image |
+| **Zoom** | `Ctrl` + `+` / `=` (or `+` / `=`, scroll up) | Zoom in |
+| **Zoom** | `Ctrl` + `-` (or `-`, scroll down) | Zoom out |
+| **Zoom** | `Ctrl` + `0` (or `0`) | Fit window |
+| **Zoom** | `Ctrl` + `1` (or `1`) | 1:1 actual size |
+| **Zoom** | Double-click image | Toggle Fit ↔ 1:1 |
+| **Rotate** | `Ctrl` + `R` (or `R`) | Rotate 90° clockwise |
+| **Rotate** | `Ctrl` + `Shift` + `R` (or `Shift` + `R`) | Rotate 90° counter-clockwise |
+| **View & Playback** | `F11` (or `F`) | Toggle pure-black fullscreen |
+| **View & Playback** | `F5` | Toggle slideshow (3s interval) |
+| **View & Playback** | `Esc` | Exit slideshow → fullscreen → info → toast |
+| **File & Info** | `Alt` + `Enter` (or `I`) | Toggle EXIF info overlay |
+| **File & Info** | `Ctrl` + `O` / `Ctrl` + `Shift` + `O` | Open image / Open folder |
+| **File & Info** | `Ctrl` + `C` | Copy image to clipboard |
+| **File & Info** | `Ctrl` + `P` | Print current image |
+| **File & Info** | `Delete` | Move to Recycle Bin / Trash |
+| **Appearance** | `G` / `T` / `L` | Toggle filmstrip / checkerboard / dark-light theme |
 
 ## Building from Source
 
-### System Prerequisites
-
-- **Windows**: Visual Studio Build Tools 2022 ("Desktop development with C++" + Windows 10/11 SDK)
+- **Rust**: Stable toolchain (`edition = "2024"`). Run `rustup update stable`.
+- **Windows**: Visual Studio Build Tools 2022 ("Desktop development with C++" + Windows 10/11 SDK).
 - **macOS**: `xcode-select --install`
 - **Linux (Ubuntu / Debian)**:
   ```bash
@@ -76,40 +162,69 @@ On macOS, `Ctrl` maps to `Cmd` automatically at compile time (`sec!()`).
     libfontconfig1-dev libfreetype6-dev libvulkan-dev libasound2-dev
   ```
 
-### Build & Run
-
 ```bash
-rustup update stable
+git clone https://github.com/pandaJS404/ViewRS.git
+cd ViewRS
+
 cargo run --release
-cargo run --release -- "C:\Pictures\album"
-
-# Optional format decoders
 cargo build --release --features "svg,jxl,avif"
-```
 
-### Checks & Tests
-
-```bash
+# Checks
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-> [!TIP]
-> On Windows machines without the optional **Graphics Tools** capability installed, **Debug builds** may log `0x887A002D` (`DXGI_ERROR_SDK_COMPONENT_MISSING`) while probing DirectX debug layers. This is harmless and does not occur in **Release builds**.
+## Architecture
 
-## Zero-Build Web Preview
+```mermaid
+flowchart LR
+    Input["CLI / Drop / Dialog"] --> Scanner["scanner.rs<br/>Natural-Order Scan"]
+    Scanner --> App["app.rs<br/>GPUI View & Controller"]
+    App --> Cache["cache.rs<br/>Rotation-Aware LRU"]
+    App --> Preloader["Preloader Thread<br/>±2 Full-Size Neighbors"]
+    App --> Thumbs["ThumbnailLoader Thread<br/>All 160px Thumbnails"]
+    Preloader --> Decoder["decoder.rs<br/>Decode / EXIF / Rotate"]
+    Thumbs --> Decoder
+    Cache --> Decoder
+    App --> Viewer["viewer.rs<br/>Zoom / Center / Clamp"]
+    App --> Meta["metadata.rs<br/>EXIF Metadata"]
+    App --> Print["print.rs<br/>No-Shell Native Print"]
+```
 
-Open [`preview/viewrs-preview.html`](preview/viewrs-preview.html) in any modern browser to preview the dual theme, folder drag-and-drop, shortcuts, and slideshow interaction.
+## FAQ
 
-## Documentation
+<details>
+<summary><b>Why do Debug builds on Windows log <code>0x887A002D</code>?</b></summary>
 
-- [Changelog](CHANGELOG.md)
-- [Testing & Verification Guide](TESTING.md)
-- [Contributing Guide](CONTRIBUTING.md)
-- [Security Policy](SECURITY.md)
-- [Code of Conduct](CODE_OF_CONDUCT.md)
-- [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+`gpui_renderer_d3d11` probes the optional Windows **Graphics Tools** debug layer only in Debug builds. If not installed, Windows returns `DXGI_ERROR_SDK_COMPONENT_MISSING` (`0x887A002D`) and GPUI gracefully falls back to normal GPU rendering. Use **Release builds** (no message), or install Graphics Tools via `Add-WindowsCapability -Online -Name Tools.Graphics.DirectX~~~~0.0.1.0`.
+</details>
+
+<details>
+<summary><b>Cargo hangs at "Updating crates.io index"</b></summary>
+
+Disable HTTP/2 multiplexing temporarily:
+```powershell
+$env:CARGO_HTTP_MULTIPLEXING = "false"
+cargo build --release
+```
+</details>
+
+<details>
+<summary><b>How do I refresh a cached Windows taskbar icon after upgrading?</b></summary>
+
+```powershell
+taskkill /f /im explorer.exe
+del /a /q "$env:LOCALAPPDATA\IconCache.db"
+del /a /q "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\iconcache_*.db"
+start explorer.exe
+```
+</details>
+
+## Documentation & Community
+
+- [Changelog](CHANGELOG.md) · [Testing Guide](TESTING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+- Report bugs or suggest features in [Issues](https://github.com/pandaJS404/ViewRS/issues), or chat in [Discussions](https://github.com/pandaJS404/ViewRS/discussions).
 
 ## License
 

@@ -1,7 +1,8 @@
 <div align="center">
-  <img src="assets/icon.png" alt="ViewRS Icon" width="96" height="96" />
+  <img src="assets/icon.png" alt="ViewRS Logo" width="96" height="96" />
   <h1>ViewRS</h1>
-  <p>极简、跨平台、GPU 加速的图片查看器，基于 Rust 与 <a href="https://github.com/zed-industries/gpui">GPUI</a> 构建。</p>
+  <p><strong>极简、跨平台、GPU 加速的桌面图片查看器</strong></p>
+  <p>基于 Rust 与 <a href="https://github.com/zed-industries/gpui">GPUI</a> 构建 · 零 <code>unsafe</code> · 单文件内嵌资源 · 兼容 Windows 照片标准快捷键</p>
 
   <p>
     <strong>简体中文</strong> ·
@@ -11,30 +12,77 @@
 
   <p>
     <a href="https://github.com/pandaJS404/ViewRS/actions/workflows/ci.yml"><img src="https://github.com/pandaJS404/ViewRS/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/v/release/pandaJS404/ViewRS?include_prereleases&label=version" alt="Version" /></a>
+    <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/v/release/pandaJS404/ViewRS?include_prereleases&label=release&color=blue" alt="Release" /></a>
+    <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/downloads/pandaJS404/ViewRS/total?label=downloads&color=brightgreen" alt="Downloads" /></a>
     <img src="https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust" alt="Rust 2024" />
-    <img src="https://img.shields.io/badge/GPUI-0.3.0-blue" alt="GPUI 0.3.0" />
+    <img src="https://img.shields.io/badge/GPUI-0.3.0-1A73E8" alt="GPUI 0.3.0" />
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platforms" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-green" alt="License MITNC-1.0" /></a>
   </p>
+
+  <p>
+    <a href="#下载与快速上手">下载安装</a> •
+    <a href="#界面预览">界面预览</a> •
+    <a href="#核心特性">核心特性</a> •
+    <a href="#支持的图片格式">格式支持</a> •
+    <a href="#快捷键速查">快捷键</a> •
+    <a href="#从源码构建">源码构建</a> •
+    <a href="#常见问题faq">FAQ</a>
+  </p>
 </div>
+
+<p align="center">
+  <img src="docs/images/screenshot-dark.webp" alt="ViewRS 深色主题主界面" width="100%" />
+</p>
 
 ---
 
-ViewRS 界面全简体中文，采用克制的 Gemini 极简哑光双主题（无玻璃光晕、哑光纯色、1px 细边框），完整兼容 **Windows 图片查看器 / Windows 照片（Photos）** 标准快捷键。
+**ViewRS** 是一款专注于「打开即看、轻量克制、丝滑顺手」的开源图片查看器。采用哑光纯色 Gemini 极简双主题（零玻璃模糊开销、`1px` 细边框），将系统标题栏与 `52px` 单行工具栏融为一体，并在后台自动完成目录扫描、缩略图渲染与邻近原图预加载。
+
+> 如果你厌倦了启动缓慢、广告冗余或功能臃肿的看图软件，ViewRS 提供了一套干净、原生、跨平台的替代方案。
+
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-dark.webp" alt="深色主题" />
+      <br /><sub><b>深色主题（默认）</b> — 画布 <code>#131314</code>，护眼耐看，适合暗光与修图审片</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-light.webp" alt="浅色主题" />
+      <br /><sub><b>浅色主题（按 <code>L</code> 切换）</b> — 画布 <code>#F8F9FA</code>，清爽通透，适合日常浏览</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/screenshot-filmstrip-exif.webp" alt="缩略图栏与 EXIF 信息浮层" width="100%" />
+  <br /><sub><b>缩略图栏（<code>G</code>）+ 图片信息浮层（<code>I</code> / <code>Alt+Enter</code>）</b> — 后台全量辐射解码缩略图，默认收起不挡画面</sub>
+</p>
+
+## 为什么选择 ViewRS
+
+| 维度 | ViewRS 的做法 |
+| --- | --- |
+| **启动与渲染** | 原生 Rust + GPUI GPU 渲染（Direct3D 11 / Metal / Vulkan），零浏览器内核开销 |
+| **界面与专注度** | 一体化单层顶栏 + 通栏 `40px` 底栏，鼠标静置 `2.6s` 自动淡出，全屏强制纯黑零占位 |
+| **翻图速度** | 独立后台 `Preloader`（前后 ±2 张原图）+ `ThumbnailLoader`（全目录 `160px` 缩略图）+ 旋转感知 LRU 缓存 |
+| **操作习惯** | 完整兼容 Windows 图片查看器 / Windows 照片（Photos）标准快捷键，macOS 自动映射 `Cmd` |
+| **安全性** | 项目源码零 `unsafe`、零 `catch_unwind`、打印模块严禁 shell 字符串拼接 |
+| **分发体积** | 21 个 Lucide SVG 与透明底应用图标编译内嵌，单文件 `.exe` 解压即用，零外部资源目录依赖 |
 
 ## 核心特性
 
-- **Gemini 极简哑光双主题**：按 `L` 一键切换深浅主题，按 `T` 切换透明背景棋盘格。
-- **单层一体化标题栏**：`TitlebarOptions` 开启 `appears_transparent: true`，将系统标题栏与 `52px` 顶部工具栏合二为一。macOS 左侧预留 `76px` 交通灯安全区；Windows / Linux 右侧内置几何居中的最小化 / 最大化 / 关闭三键（关闭悬停 `#E81123`）；仅中间空白区启用拖拽与双击最大化；全屏（`F11` / `F`）时自动纯黑零占位。
-- **全图标化顶栏与通栏底栏**：内嵌 21 个 Lucide 24×24 线框 SVG 图标与透明底应用图标（零外部路径依赖），所有图标按钮均配有中文 Tooltip 与快捷键提示。
-- **打开即加载整个文件夹**：命令行传参、拖放单图 / 文件夹、打开文件或文件夹都会自动扫描同目录全部受支持图片，按自然序排列（如 `img2.png < img10.png`）。
-- **缩略图栏（`G`）与全量后台队列**：默认收起以保持画面干净满框；按 `G` 或点击底部左下角图标展开。独立 `ThumbnailLoader` 从当前索引向两侧辐射加载全部缩略图（最长边 `160px`），`Preloader` 在后台提前解码前后各 2 张原图，配合旋转感知 LRU 缓存（上限 12 张 / 512 MiB）。
-- **100% 满框等比适配与严格居中**：打开或旋转后无多余留白自动贴满可用画布；放大拖拽后缩回窗口尺寸内时逐轴严格归零居中。
-- **多格式解码与 EXIF**：默认支持 JPEG、PNG、WebP、GIF、BMP、TIFF、ICO、QOI、PNM、TGA（自动 EXIF 方向纠偏）；通过 Cargo 可选 feature 支持 `svg`（`resvg`）、`jxl`（`jxl-oxide`）、`avif`；内置 `kamadak-exif` 解析相机、镜头、光圈、快门、ISO、拍摄时间与方向。
-- **跨平台原生打印（`Ctrl/Cmd+P`）**：后台线程执行零阻塞，严禁 shell 拼接防命令注入。Windows 通过环境变量调用 `Start-Process -FilePath $env:VIEWRS_PRINT_PATH -Verb Print`（失败自动回退 `mspaint.exe /p`）；macOS 优先 `lp --`（无默认打印机回退「预览」）；Linux 优先 `lp --` 并回退 `lpr --`。旋转或非原生格式图片会自动导出临时 PNG 确保所见即所得。
-- **剪贴板、回收站与幻灯片**：`Ctrl/Cmd+C` 复制图片像素；`Delete` 移入系统回收站 / 废纸篓；`F5` 每 3 秒自动播放幻灯片；底部 Toast 支持定时自动消失（普通 `2.8s` / 错误 `4.5s`）、点击关闭与单行截断。
-- **静置自动淡出**：鼠标静置 `2.6s` 自动隐藏顶栏与底栏（幻灯片播放或信息浮层打开时保持可见）。
+- **打开即加载整个文件夹**：无论双击、命令行传参、拖放单图 / 文件夹还是对话框选择，均自动扫描同目录全部受支持图片，并按自然序排列（如 `img2.png < img10.png`）。
+- **100% 满框等比适配与严格居中**：打开或旋转后无多余留白自动贴满可用画布；放大拖拽偏离中心后，连续缩小回窗口范围内时逐轴严格归零居中。
+- **缩放与旋转体验**：支持光标为中心滚轮缩放（`10%`–`1000%`）、左键拖拽平移、双击 `适应 ↔ 1:1` 切换、顺/逆时针 `90°` 旋转（按 `(路径, 旋转次数)` 缓存，来回旋转秒切）。
+- **缩略图栏（`G`）**：默认收起以把最大面积留给图片；按 `G` 或点击底栏左下角按钮展开，当前图片 `2px` 强调色高亮，支持点击直达。
+- **EXIF 信息浮层（`I` / `Alt+Enter`）**：通过 `kamadak-exif` 解析并展示文件名、分辨率、体积、格式、相机型号、镜头、光圈、快门、ISO、拍摄时间与原始方向。
+- **跨平台原生打印（`Ctrl/Cmd+P`）**：后台线程零阻塞执行。Windows 通过 `$env:VIEWRS_PRINT_PATH` 调用 `Start-Process -FilePath ... -Verb Print`（失败自动回退 `mspaint.exe /p`）；macOS 优先 `lp --`（无默认打印机回退「预览」）；Linux 优先 `lp --` 并回退 `lpr --`。旋转或非原生格式会自动导出临时 PNG 确保所见即所得。
+- **幻灯片、剪贴板与回收站**：`F5` 每 3 秒自动轮播；`Ctrl/Cmd+C` 复制图像像素到剪贴板；`Delete` 安全移入系统回收站 / 废纸篓并自动切到下一张。
+- **自动消失提示气泡（Toast）**：普通提示 `2.8s`、错误提示 `4.5s` 自动消失，支持点击气泡或按 `Esc` 立即关闭，多行超长报错自动清洗为单行截断。
+- **全按钮中文 Tooltip**：顶栏、窗口三键与底栏全部 20+ 图标按钮均附中文名称与快捷键提示。
 
 ### 双主题色板
 
@@ -48,37 +96,95 @@ ViewRS 界面全简体中文，采用克制的 Gemini 极简哑光双主题（�
 | 次文字 | `#9AA0A6` | `#5F6368` |
 | 强调色 | `#8AB4F8` | `#1A73E8` |
 
-## 快捷键一览
+## 支持的图片格式
+
+| 格式 | 扩展名 | 启用方式 | EXIF 方向纠偏 |
+| --- | --- | --- | --- |
+| JPEG | `.jpg`, `.jpeg` | 默认内置 | ✅ |
+| PNG | `.png` | 默认内置 | ✅ |
+| WebP | `.webp` | 默认内置 | ✅ |
+| GIF | `.gif` | 默认内置 | — |
+| BMP | `.bmp` | 默认内置 | — |
+| TIFF | `.tif`, `.tiff` | 默认内置 | ✅ |
+| ICO | `.ico` | 默认内置 | — |
+| QOI | `.qoi` | 默认内置 | — |
+| PNM | `.pnm`, `.ppm`, `.pgm`, `.pbm` | 默认内置 | — |
+| TGA | `.tga` | 默认内置 | — |
+| SVG | `.svg`, `.svgz` | `--features svg`（基于 `resvg`） | — |
+| JPEG XL | `.jxl` | `--features jxl`（基于 `jxl-oxide`） | — |
+| AVIF | `.avif` | `--features avif`（基于 `image/avif`） | — |
+
+## 下载与快速上手
+
+### 方式一：下载预编译发行包（推荐）
+
+1. 前往 [**GitHub Releases**](https://github.com/pandaJS404/ViewRS/releases) 下载对应平台的压缩包：
+   - **Windows (x64)**：`ViewRS-v*-windows-x64.zip`
+   - **macOS (Apple Silicon)**：`ViewRS-v*-macos-arm64.tar.gz`
+   - **Linux (x64)**：`ViewRS-v*-linux-x64.tar.gz`
+2. （可选）校验 SHA-256 完整性：
+   ```powershell
+   # Windows PowerShell
+   Get-FileHash .\ViewRS-*-windows-x64.zip -Algorithm SHA256
+   Get-Content .\ViewRS-*-windows-x64.zip.sha256
+   ```
+   ```bash
+   # macOS / Linux
+   sha256sum -c ViewRS-*.tar.gz.sha256
+   ```
+3. 解压后直接运行 `viewrs.exe`（或 `./viewrs`）。无需安装运行库，单文件即可独立运行。
+
+### 方式二：常用启动方式
+
+- **双击打开**：进入空状态界面后，点击「打开图片…」/「打开文件夹…」，或直接拖入任意图片/文件夹。
+- **命令行打开指定图片或目录**：
+  ```powershell
+  # Windows
+  .\viewrs.exe "C:\Pictures\album"
+  .\viewrs.exe "C:\Pictures\album\cover.jpg"
+  ```
+  ```bash
+  # macOS / Linux
+  ./viewrs ~/Pictures/album
+  ```
+- **Windows 设为默认看图程序**：右键任意 `.jpg` / `.png` → **打开方式** → **选择其他应用** → 选中 `viewrs.exe` 并勾选 **始终使用此应用打开**。
+
+### 方式三：零构建浏览器预览
+
+不想下载安装？直接用现代浏览器打开 [`preview/viewrs-preview.html`](preview/viewrs-preview.html)，即可体验同款双主题界面、拖放文件夹递归读取、快捷键与幻灯片播放。
+
+## 快捷键速查
 
 在 macOS 上，`Ctrl` 自动映射为 `Cmd`。
 
 | 分类 | 快捷键 | 功能 |
 | --- | --- | --- |
-| 翻图与跳转 | `Left` / `Right`（或 `PageUp` / `PageDown`、`A` / `D`） | 上一张 / 下一张 |
-| 翻图与跳转 | `Home` / `End` | 跳到第一张 / 最后一张 |
-| 缩放 | `Ctrl` + `+` / `=`（或单按 `+` / `=`、滚轮上） | 放大 |
-| 缩放 | `Ctrl` + `-`（或单按 `-`、滚轮下） | 缩小 |
-| 缩放 | `Ctrl` + `0`（或单按 `0`） | 适应窗口 |
-| 缩放 | `Ctrl` + `1`（或单按 `1`） | 1:1 实际尺寸 |
-| 缩放 | 双击图片 | 适应窗口 ↔ 1:1 切换 |
-| 旋转 | `Ctrl` + `R`（或单按 `R`） | 顺时针旋转 90° |
-| 旋转 | `Ctrl` + `Shift` + `R`（或 `Shift` + `R`） | 逆时针旋转 90° |
-| 查看与播放 | `F11`（或 `F`） | 切换全屏 |
-| 查看与播放 | `F5` | 幻灯片播放 / 暂停（每 3 秒） |
-| 查看与播放 | `Esc` | 退出幻灯片 → 全屏 → 信息浮层 → 提示 |
-| 文件与信息 | `Alt` + `Enter`（或 `I`） | 切换 EXIF 图片信息浮层 |
-| 文件与信息 | `Ctrl` + `O` | 打开图片（自动加载同文件夹全部图片） |
-| 文件与信息 | `Ctrl` + `Shift` + `O` | 打开文件夹 |
-| 文件与信息 | `Ctrl` + `C` | 复制图片到剪贴板 |
-| 文件与信息 | `Ctrl` + `P` | 打印当前图片（所见即所得） |
-| 文件与信息 | `Delete` | 移入系统回收站 / 废纸篓 |
-| 外观 | `G` / `T` / `L` | 切换缩略图栏 / 透明棋盘格 / 深浅双主题 |
+| **翻图与跳转** | `Left` / `Right`（或 `PageUp` / `PageDown`、`A` / `D`） | 上一张 / 下一张 |
+| **翻图与跳转** | `Home` / `End` | 跳到第一张 / 最后一张 |
+| **缩放** | `Ctrl` + `+` / `=`（或单按 `+` / `=`、滚轮上） | 放大 |
+| **缩放** | `Ctrl` + `-`（或单按 `-`、滚轮下） | 缩小 |
+| **缩放** | `Ctrl` + `0`（或单按 `0`） | 适应窗口 |
+| **缩放** | `Ctrl` + `1`（或单按 `1`） | 1:1 实际尺寸 |
+| **缩放** | 双击图片 | 适应窗口 ↔ 1:1 切换 |
+| **旋转** | `Ctrl` + `R`（或单按 `R`） | 顺时针旋转 90° |
+| **旋转** | `Ctrl` + `Shift` + `R`（或 `Shift` + `R`） | 逆时针旋转 90° |
+| **查看与播放** | `F11`（或 `F`） | 切换沉浸式纯黑全屏 |
+| **查看与播放** | `F5` | 幻灯片播放 / 暂停（每 3 秒） |
+| **查看与播放** | `Esc` | 退出幻灯片 → 全屏 → 信息浮层 → 提示 |
+| **文件与信息** | `Alt` + `Enter`（或 `I`） | 切换 EXIF 图片信息浮层 |
+| **文件与信息** | `Ctrl` + `O` | 打开图片（自动加载同目录全部图片） |
+| **文件与信息** | `Ctrl` + `Shift` + `O` | 打开文件夹 |
+| **文件与信息** | `Ctrl` + `C` | 复制当前图片到剪贴板 |
+| **文件与信息** | `Ctrl` + `P` | 打印当前图片（所见即所得） |
+| **文件与信息** | `Delete` | 移入系统回收站 / 废纸篓 |
+| **外观** | `G` / `T` / `L` | 切换缩略图栏 / 透明棋盘格 / 深浅双主题 |
 
-## 安装与构建
+## 从源码构建
 
-### 环境依赖
+### 系统依赖
 
-- **Windows**：Visual Studio Build Tools 2022（「使用 C++ 的桌面开发」与 Windows 10/11 SDK）
+- **Rust**：Stable 工具链（`edition = "2024"`），建议先执行 `rustup update stable`。
+- **Windows**：安装 Visual Studio Build Tools 2022（勾选「使用 C++ 的桌面开发」与 Windows 10/11 SDK）。
 - **macOS**：`xcode-select --install`
 - **Linux（Ubuntu / Debian）**：
   ```bash
@@ -88,18 +194,23 @@ ViewRS 界面全简体中文，采用克制的 Gemini 极简哑光双主题（�
     libfontconfig1-dev libfreetype6-dev libvulkan-dev libasound2-dev
   ```
 
-### 从源码构建
+### 编译与运行
 
 ```bash
-rustup update stable
+git clone https://github.com/pandaJS404/ViewRS.git
+cd ViewRS
+
+# 构建并运行 Release 版本（启用 thin LTO、strip 与 panic=abort）
 cargo run --release
+
+# 启动时直接打开文件夹或图片
 cargo run --release -- "C:\Pictures\album"
 
 # 可选：启用 SVG / JPEG XL / AVIF 解码
 cargo build --release --features "svg,jxl,avif"
 ```
 
-### 开发与验收检查
+### 本地开发检查
 
 ```bash
 cargo fmt --check
@@ -107,35 +218,84 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-> [!TIP]
-> 在未安装 Windows「图形工具」可选功能时，**Debug 构建**可能会打印 `0x887A002D`（`DXGI_ERROR_SDK_COMPONENT_MISSING`），这是 `gpui_renderer_d3d11` 探测调试层产生的无害日志，**Release 构建不会出现**。
+## 架构概览
 
-## 零构建浏览器预览
-
-直接用现代浏览器打开 [`preview/viewrs-preview.html`](preview/viewrs-preview.html) 即可体验与原生端一致的双主题界面、文件夹拖放读取、快捷键与幻灯片交互。
-
-## 项目结构
+```mermaid
+flowchart LR
+    Input["命令行 / 拖放 / 对话框"] --> Scanner["scanner.rs<br/>自然序扫描目录"]
+    Scanner --> App["app.rs<br/>GPUI 主视图与交互"]
+    App --> Cache["cache.rs<br/>旋转感知 LRU 缓存"]
+    App --> Preloader["Preloader 线程<br/>前后 ±2 张原图预读"]
+    App --> Thumbs["ThumbnailLoader 线程<br/>全量 160px 缩略图"]
+    Preloader --> Decoder["decoder.rs<br/>解码 / EXIF 纠偏 / 旋转"]
+    Thumbs --> Decoder
+    Cache --> Decoder
+    App --> Viewer["viewer.rs<br/>缩放 / 居中 / 边界约束"]
+    App --> Meta["metadata.rs<br/>EXIF 元数据"]
+    App --> Print["print.rs<br/>无 shell 拼接原生打印"]
+```
 
 ```text
 ViewRS/
 ├── assets/          # 应用图标（svg/png/ico）与 21 个内嵌 Lucide SVG 图标
+├── docs/images/     # README 实机截图（WebP）
 ├── preview/         # 零构建 HTML 交互预览原型
 ├── src/
-│   ├── main.rs      # 应用入口与窗口/标题栏配置
-│   ├── app.rs       # 主视图、布局、主题、Tooltip、Toast 与交互控制器
-│   ├── actions.rs   # 动作定义与跨平台快捷键绑定（cmd/ctrl 自动映射）
+│   ├── main.rs      # 应用入口与一体化标题栏配置
+│   ├── app.rs       # 主视图、布局、双主题、Tooltip、Toast 与事件控制
+│   ├── actions.rs   # 动作定义与跨平台快捷键（cmd/ctrl 自动映射）
 │   ├── assets.rs    # GPUI EmbeddedAssets 静态资源提供器
-│   ├── cache.rs     # 旋转感知 LRU 主图缓存、缩略图缓存与后台加载队列
+│   ├── cache.rs     # 旋转感知 LRU 缓存、缩略图缓存与后台加载队列
 │   ├── decoder.rs   # 多格式解码、EXIF 方向纠偏、旋转与缩略图生成
-│   ├── metadata.rs  # EXIF 与文件元数据解析
-│   ├── print.rs     # 跨平台无 shell 拼接原生打印模块
+│   ├── metadata.rs  # EXIF 与文件元数据提取
+│   ├── print.rs     # 跨平台原生打印模块
 │   ├── scanner.rs   # 目录扫描与自然序排序
-│   └── viewer.rs    # 视口缩放、居中与平移边界数学模型
-├── build.rs         # Windows 构建时自动嵌入 exe 图标与版本信息
-└── TESTING.md       # 静态检查命令、审查要点与 Windows 实机验收清单
+│   └── viewer.rs    # 视口缩放、居中与平移数学模型
+├── build.rs         # Windows 构建时嵌入 exe 图标与版本信息
+└── TESTING.md       # 静态检查、审查要点与实机验收清单
 ```
 
-## 相关文档
+## 常见问题（FAQ）
+
+<details>
+<summary><b>Debug 模式启动时提示 <code>0x887A002D</code> 怎么办？</b></summary>
+
+这是 `gpui_renderer_d3d11` 在 Debug 构建下探测 Windows「图形工具（Graphics Tools）」调试层时产生的无害提示（`DXGI_ERROR_SDK_COMPONENT_MISSING`），随后会自动禁用调试层并正常使用 GPU 渲染。
+- **推荐使用 Release 构建**（`cargo run --release` 或下载 Releases 里的预编译包），不会出现该日志。
+- 若确需在 Debug 模式启用 DirectX 调试层，可在管理员 PowerShell 中运行：
+  `Add-WindowsCapability -Online -Name Tools.Graphics.DirectX~~~~0.0.1.0`
+</details>
+
+<details>
+<summary><b>升级后 Windows 任务栏仍显示旧图标怎么办？</b></summary>
+
+这是 Windows Explorer 图标缓存所致，可运行以下命令刷新：
+```powershell
+taskkill /f /im explorer.exe
+del /a /q "$env:LOCALAPPDATA\IconCache.db"
+del /a /q "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\iconcache_*.db"
+start explorer.exe
+```
+若仍未更新，请取消固定旧的快捷方式，重新从新版 `viewrs.exe` 打开并固定。
+</details>
+
+<details>
+<summary><b>为什么 <code>cargo build</code> 拉取 crates.io 索引很慢或卡住？</b></summary>
+
+部分网络环境下 Cargo 的 HTTP/2 多路复用会导致稀疏索引卡顿。可临时关闭多路复用后重试：
+```powershell
+$env:CARGO_HTTP_MULTIPLEXING = "false"
+cargo build --release
+```
+</details>
+
+<details>
+<summary><b>为什么打不开 <code>.svg</code> / <code>.jxl</code> / <code>.avif</code>？</b></summary>
+
+为控制默认编译时间与依赖体积，这三种格式作为可选 Cargo feature 提供。从源码构建时加上 `--features "svg,jxl,avif"` 即可启用。
+</details>
+
+## 相关文档与参与贡献
 
 - [更新日志（CHANGELOG.md）](CHANGELOG.md)
 - [验收与测试指南（TESTING.md）](TESTING.md)
@@ -144,7 +304,9 @@ ViewRS/
 - [行为准则（CODE_OF_CONDUCT.md）](CODE_OF_CONDUCT.md)
 - [第三方组件声明（THIRD_PARTY_NOTICES.md）](THIRD_PARTY_NOTICES.md)
 
+欢迎通过 [Issues](https://github.com/pandaJS404/ViewRS/issues) 提交 bug 反馈与功能建议，或在 [Discussions](https://github.com/pandaJS404/ViewRS/discussions) 参与交流。
+
 ## 开源协议
 
 - 原创源码采用 **`MITNC-1.0`（SPDX: `LicenseRef-MITNC-1.0`）**，详见 [`LICENSE`](LICENSE)。
-- 第三方依赖与参考项目协议见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+- 第三方依赖库及 Clean-Room 参考项目协议详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
