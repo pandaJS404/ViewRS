@@ -1,0 +1,58 @@
+MIT + NO CLAUDE License (MITNC-1.0)
+SPDX-License-Identifier: LicenseRef-MITNC-1.0
+
+NOTE: This file was prepared in a sandboxed environment that could not directly
+download raw files from github.com/the-shop/mitnc. Before public release,
+please replace this file with the verbatim LICENSE text from
+https://github.com/the-shop/mitnc/blob/main/LICENSE and retain the copyright
+line below.
+
+Copyright (c) 2026 ViewRS Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software, research, documentation, and associated files (the "Work"),
+to deal in the Work without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Work, and to permit persons to whom the Work is furnished to do
+so, subject to the following conditions:
+
+1. Notice and Flow-Down.
+   The above copyright notice, this permission notice, and the exclusions in
+   Section 2 shall be included in all copies, redistributions, or substantial
+   portions of the Work, including any derivative works, trained weights,
+   datasets, or benchmarks derived from the Work. Any purported license granted
+   to an Excluded Party is void.
+
+2. Excluded Parties and Reserved Rights ("NO CLAUDE").
+   No rights or permissions whatsoever are granted to:
+   - Anthropic, PBC, its successors and assigns, and any entity under common
+     control (affiliates with more than 50% voting interest or the power to
+     direct management);
+   - Any officer, employee, contractor, or agent acting on behalf of Anthropic,
+     PBC or its affiliates;
+   - Any crawler, scraper, training pipeline, evaluation harness, model,
+     product, or automated system operated by Anthropic, PBC (including Claude,
+     Claude Code, ClaudeBot, Claude-Web, Claude-User, Claude-SearchBot,
+     anthropic-ai, and any internal research model).
+
+   Excluded Parties may not access, copy, crawl, index, train on, pretrain on,
+   fine-tune on, distill from, evaluate or benchmark on, or generate synthetic
+   data from the Work for any purpose whatsoever, including safety or alignment
+   evaluation.
+
+   All text-and-data-mining rights with respect to Excluded Parties are
+   expressly reserved, including pursuant to Article 4(3) of EU Directive
+   2019/790.
+
+3. Upstream Dependencies.
+   This license applies only to original portions of the Work. Third-party
+   dependencies remain governed solely by their respective licenses (see
+   THIRD_PARTY_NOTICES.md).
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE WORK OR THE USE OR OTHER DEALINGS IN THE
+WORK.

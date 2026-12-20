@@ -1,0 +1,512 @@
+//! 有上限的旋转感知 LRU 内存缓存、全量轻量缩略图缓存与后台预加载工作线程。
+//!
+//! - 主图全尺寸缓存：复合键 `(文件路径, 顺时针 90° 旋转次数 % 4)`，前后各 `PRELOAD_RADIUS` 张后台预加载。
+//! - 缩略图缓存：最长边 `THUMBNAIL_MAX_EDGE`（160px），从当前索引向两侧辐射至文件夹内**全部**图片，
+//!   避免第 4 张及后续缩略图因原图预加载半径限制而长期停留在灰色占位框。
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+
+use gpui::RenderImage;
+
+use crate::decoder::{self, DecodeError, DecodedImage, Rotation};
+
+/// 默认最大缓存图片张数。
+pub const DEFAULT_MAX_ENTRIES: usize = 12;
+/// 默认最大缓存内存预算（512 MiB）。
+pub const DEFAULT_MAX_BYTES: usize = 512 * 1024 * 1024;
+/// 切图时向前后预加载全尺寸原图的张数半径。
+pub const PRELOAD_RADIUS: usize = 2;
+/// 缩略图最长边（像素），保证缩略图清晰度与极低内存占用。
+pub const THUMBNAIL_MAX_EDGE: u32 = 160;
+
+/// 缓存复合键：路径与归一化旋转状态（0=0°, 1=90°, 2=180°, 3=270°）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CacheKey {
+    path: PathBuf,
+    quarter_turns: u8,
+}
+
+impl CacheKey {
+    fn new(path: PathBuf, quarter_turns: u8) -> Self {
+        Self {
+            path,
+            quarter_turns: quarter_turns % 4,
+        }
+    }
+}
+
+struct CacheInner {
+    entries: HashMap<CacheKey, Arc<DecodedImage>>,
+    order: VecDeque<CacheKey>,
+    current_bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl CacheInner {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            current_bytes: 0,
+            max_entries: max_entries.max(1),
+            max_bytes: max_bytes.max(1),
+        }
+    }
+
+    fn get(&mut self, key: &CacheKey) -> Option<Arc<DecodedImage>> {
+        let img = self.entries.get(key)?.clone();
+        self.touch(key);
+        Some(img)
+    }
+
+    fn insert(&mut self, key: CacheKey, img: Arc<DecodedImage>) {
+        let bytes = img.estimated_bytes();
+        if let Some(old) = self.entries.remove(&key) {
+            self.current_bytes = self.current_bytes.saturating_sub(old.estimated_bytes());
+            self.order.retain(|k| k != &key);
+        }
+
+        while self.entries.len() >= self.max_entries
+            || (self.current_bytes.saturating_add(bytes) > self.max_bytes
+                && !self.entries.is_empty())
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.current_bytes = self.current_bytes.saturating_sub(removed.estimated_bytes());
+            }
+        }
+
+        self.current_bytes = self.current_bytes.saturating_add(bytes);
+        self.order.push_back(key.clone());
+        self.entries.insert(key, img);
+    }
+
+    fn remove_all_for_path(&mut self, path: &Path) {
+        let targets: Vec<CacheKey> = self
+            .entries
+            .keys()
+            .filter(|k| k.path == path)
+            .cloned()
+            .collect();
+        for key in targets {
+            if let Some(removed) = self.entries.remove(&key) {
+                self.current_bytes = self.current_bytes.saturating_sub(removed.estimated_bytes());
+                self.order.retain(|k| k != &key);
+            }
+        }
+    }
+
+    fn touch(&mut self, key: &CacheKey) {
+        self.order.retain(|k| k != key);
+        self.order.push_back(key.clone());
+    }
+}
+
+/// 线程安全的有上限 LRU 解码图片缓存（支持旋转状态隔离与按路径失效）。
+#[derive(Clone)]
+pub struct ImageCache {
+    inner: Arc<Mutex<CacheInner>>,
+}
+
+impl Default for ImageCache {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_ENTRIES, DEFAULT_MAX_BYTES)
+    }
+}
+
+impl ImageCache {
+    /// 创建一个指定张数上限和字节上限的 LRU 缓存。
+    #[must_use]
+    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(CacheInner::new(max_entries, max_bytes))),
+        }
+    }
+
+    /// 读取指定路径与旋转状态的缓存图片。
+    #[must_use]
+    pub fn get_rotated(&self, path: &Path, quarter_turns: u8) -> Option<Arc<DecodedImage>> {
+        let key = CacheKey::new(path.to_path_buf(), quarter_turns);
+        let Ok(mut guard) = self.inner.lock() else {
+            log::error!("图片缓存互斥锁已中毒，跳过读取");
+            return None;
+        };
+        guard.get(&key)
+    }
+
+    /// 检查指定路径（原始方向 0°）是否已在缓存中。
+    #[must_use]
+    pub fn contains_base(&self, path: &Path) -> bool {
+        let key = CacheKey::new(path.to_path_buf(), 0);
+        let Ok(guard) = self.inner.lock() else {
+            return false;
+        };
+        guard.entries.contains_key(&key)
+    }
+
+    /// 统计 `files` 列表中已缓存（原始方向 0°）的图片数量。
+    #[must_use]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn cached_count_for(&self, files: &[PathBuf]) -> usize {
+        let Ok(guard) = self.inner.lock() else {
+            return 0;
+        };
+        files
+            .iter()
+            .filter(|path| {
+                let key = CacheKey::new((*path).clone(), 0);
+                guard.entries.contains_key(&key)
+            })
+            .count()
+    }
+
+    /// 写入（或更新）指定路径与旋转状态的缓存条目。
+    pub fn insert_rotated(&self, path: PathBuf, quarter_turns: u8, img: Arc<DecodedImage>) {
+        let key = CacheKey::new(path, quarter_turns);
+        let Ok(mut guard) = self.inner.lock() else {
+            log::error!("图片缓存互斥锁已中毒，跳过写入");
+            return;
+        };
+        guard.insert(key, img);
+    }
+
+    /// 失效并移除指定路径的全部旋转版本（如移入回收站后）。
+    pub fn invalidate_path(&self, path: &Path) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        guard.remove_all_for_path(path);
+    }
+
+    /// 同步获取或解码指定路径（原始方向 0°）的图片。
+    pub fn get_or_decode(&self, path: &Path) -> Result<Arc<DecodedImage>, DecodeError> {
+        if let Some(cached) = self.get_rotated(path, 0) {
+            return Ok(cached);
+        }
+        let decoded = Arc::new(decoder::decode_file(path)?);
+        self.insert_rotated(path.to_path_buf(), 0, Arc::clone(&decoded));
+        Ok(decoded)
+    }
+
+    /// 从当前图片旋转并写入对应旋转状态缓存（命中已缓存的旋转状态时直接复用）。
+    pub fn get_or_rotate(
+        &self,
+        path: &Path,
+        current_img: &DecodedImage,
+        target_turns: u8,
+        direction: Rotation,
+    ) -> Arc<DecodedImage> {
+        let normalized = target_turns % 4;
+        if let Some(cached) = self.get_rotated(path, normalized) {
+            return cached;
+        }
+        let rotated = Arc::new(current_img.rotated(direction));
+        self.insert_rotated(path.to_path_buf(), normalized, Arc::clone(&rotated));
+        rotated
+    }
+}
+
+/// 线程安全的轻量缩略图缓存（供底部缩略图栏快速显示整组文件夹图片）。
+#[derive(Clone, Default)]
+pub struct ThumbnailCache {
+    entries: Arc<Mutex<HashMap<PathBuf, Arc<RenderImage>>>>,
+    revision: Arc<AtomicU64>,
+}
+
+impl ThumbnailCache {
+    /// 读取指定路径的缩略图句柄。
+    #[must_use]
+    pub fn get(&self, path: &Path) -> Option<Arc<RenderImage>> {
+        let Ok(guard) = self.entries.lock() else {
+            return None;
+        };
+        guard.get(path).cloned()
+    }
+
+    /// 判断指定路径是否已有缩略图。
+    #[must_use]
+    pub fn contains(&self, path: &Path) -> bool {
+        let Ok(guard) = self.entries.lock() else {
+            return false;
+        };
+        guard.contains_key(path)
+    }
+
+    /// 写入缩略图并递增版本号，通知 UI 轮询任务刷新画面。
+    pub fn insert(&self, path: PathBuf, thumb: Arc<RenderImage>) {
+        let Ok(mut guard) = self.entries.lock() else {
+            return;
+        };
+        guard.insert(path, thumb);
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    /// 移除指定路径的缩略图（如移入回收站后）。
+    pub fn invalidate_path(&self, path: &Path) {
+        let Ok(mut guard) = self.entries.lock() else {
+            return;
+        };
+        if guard.remove(path).is_some() {
+            self.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    /// 统计 `files` 列表中已生成缩略图的图片数量。
+    #[must_use]
+    pub fn loaded_count_for(&self, files: &[PathBuf]) -> usize {
+        let Ok(guard) = self.entries.lock() else {
+            return 0;
+        };
+        files.iter().filter(|p| guard.contains_key(*p)).count()
+    }
+
+    /// 返回当前缩略图缓存修订号，用于 UI 轻量变更检测。
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+}
+
+/// 生成从 `current_index` 向两侧辐射并覆盖全部 `files` 的缩略图加载顺序。
+#[must_use]
+pub fn build_thumbnail_order(files: &[PathBuf], current_index: usize) -> Vec<PathBuf> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let anchor = current_index.min(files.len() - 1);
+    let mut order = Vec::with_capacity(files.len());
+    order.push(files[anchor].clone());
+    for offset in 1..files.len() {
+        if let Some(next) = files.get(anchor + offset) {
+            order.push(next.clone());
+        }
+        if let Some(prev_idx) = anchor.checked_sub(offset)
+            && let Some(prev) = files.get(prev_idx)
+        {
+            order.push(prev.clone());
+        }
+    }
+    order
+}
+
+/// 后台全尺寸预加载器：顺序消化最新一次切图提交的邻近原图预加载批次。
+pub struct Preloader {
+    tx: mpsc::Sender<Vec<PathBuf>>,
+    _worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Preloader {
+    /// 启动后台全尺寸预加载线程。
+    #[must_use]
+    pub fn new(cache: ImageCache) -> Self {
+        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        let handle = thread::Builder::new()
+            .name("viewrs-preloader".to_owned())
+            .spawn(move || {
+                while let Ok(mut batch) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        batch = newer;
+                    }
+                    for path in batch {
+                        if cache.contains_base(&path) {
+                            continue;
+                        }
+                        match decoder::decode_file(&path) {
+                            Ok(img) => cache.insert_rotated(path, 0, Arc::new(img)),
+                            Err(err) => log::debug!("后台预加载跳过 {}: {err}", path.display()),
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        Self {
+            tx,
+            _worker: handle,
+        }
+    }
+
+    /// 提交当前索引前后各 `PRELOAD_RADIUS` 张图片进行后台全尺寸预加载。
+    pub fn schedule_around(&self, files: &[PathBuf], current_index: usize) {
+        if files.is_empty() {
+            return;
+        }
+        let mut targets = Vec::with_capacity(PRELOAD_RADIUS * 2);
+        for offset in 1..=PRELOAD_RADIUS {
+            if let Some(next) = files.get(current_index + offset) {
+                targets.push(next.clone());
+            }
+            if let Some(prev_idx) = current_index.checked_sub(offset)
+                && let Some(prev) = files.get(prev_idx)
+            {
+                targets.push(prev.clone());
+            }
+        }
+        if !targets.is_empty() {
+            let _ = self.tx.send(targets);
+        }
+    }
+}
+
+/// 后台缩略图加载队列：从当前索引出发，尽快补齐当前文件夹内的全部缩略图。
+pub struct ThumbnailLoader {
+    tx: mpsc::Sender<Vec<PathBuf>>,
+    _worker: Option<thread::JoinHandle<()>>,
+}
+
+impl ThumbnailLoader {
+    /// 启动后台缩略图解码线程。
+    #[must_use]
+    pub fn new(thumbs: ThumbnailCache, full_cache: ImageCache) -> Self {
+        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        let handle = thread::Builder::new()
+            .name("viewrs-thumbnails".to_owned())
+            .spawn(move || {
+                while let Ok(mut queue) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        queue = newer;
+                    }
+                    for path in queue {
+                        if thumbs.contains(&path) {
+                            continue;
+                        }
+                        if let Some(cached) = full_cache.get_rotated(&path, 0) {
+                            let thumb = decoder::build_thumbnail_render_image(
+                                &cached.rgba,
+                                THUMBNAIL_MAX_EDGE,
+                            );
+                            thumbs.insert(path, thumb);
+                            continue;
+                        }
+                        match decoder::decode_thumbnail_file(&path, THUMBNAIL_MAX_EDGE) {
+                            Ok(thumb) => thumbs.insert(path, thumb),
+                            Err(err) => {
+                                log::debug!("后台缩略图跳过 {}: {err}", path.display());
+                            }
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        Self {
+            tx,
+            _worker: handle,
+        }
+    }
+
+    /// 按从 `current_index` 向两侧辐射的优先级调度文件夹内全部图片缩略图解码。
+    pub fn schedule(&self, files: &[PathBuf], current_index: usize) {
+        let order = build_thumbnail_order(files, current_index);
+        if !order.is_empty() {
+            let _ = self.tx.send(order);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::RgbaImage;
+
+    fn dummy_image(w: u32, h: u32) -> Arc<DecodedImage> {
+        let rgba = RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 0, 255]));
+        Arc::new(DecodedImage::from_rgba(rgba, "PNG".to_owned()))
+    }
+
+    #[test]
+    fn evicts_least_recently_used_entry() {
+        let cache = ImageCache::new(2, 1024 * 1024);
+        let p1 = PathBuf::from("a.png");
+        let p2 = PathBuf::from("b.png");
+        let p3 = PathBuf::from("c.png");
+
+        cache.insert_rotated(p1.clone(), 0, dummy_image(2, 2));
+        cache.insert_rotated(p2.clone(), 0, dummy_image(2, 2));
+        assert!(cache.get_rotated(&p1, 0).is_some());
+        cache.insert_rotated(p3.clone(), 0, dummy_image(2, 2));
+
+        assert!(cache.contains_base(&p1));
+        assert!(!cache.contains_base(&p2));
+        assert!(cache.contains_base(&p3));
+    }
+
+    #[test]
+    fn tracks_and_invalidates_rotation_variants() {
+        let cache = ImageCache::new(4, 1024 * 1024);
+        let p = PathBuf::from("photo.png");
+
+        cache.insert_rotated(p.clone(), 0, dummy_image(4, 2));
+        cache.insert_rotated(p.clone(), 1, dummy_image(2, 4));
+        assert_eq!(
+            cache.get_rotated(&p, 0).map(|i| (i.width, i.height)),
+            Some((4, 2))
+        );
+        assert_eq!(
+            cache.get_rotated(&p, 1).map(|i| (i.width, i.height)),
+            Some((2, 4))
+        );
+
+        cache.invalidate_path(&p);
+        assert!(cache.get_rotated(&p, 0).is_none());
+        assert!(cache.get_rotated(&p, 1).is_none());
+    }
+
+    #[test]
+    fn counts_cached_files_for_progress() {
+        let cache = ImageCache::new(4, 1024 * 1024);
+        let list = vec![
+            PathBuf::from("1.png"),
+            PathBuf::from("2.png"),
+            PathBuf::from("3.png"),
+        ];
+        cache.insert_rotated(list[0].clone(), 0, dummy_image(2, 2));
+        cache.insert_rotated(list[2].clone(), 0, dummy_image(2, 2));
+        assert_eq!(cache.cached_count_for(&list), 2);
+    }
+
+    #[test]
+    fn orders_thumbnails_outward_from_current_index() {
+        let files = vec![
+            PathBuf::from("0.png"),
+            PathBuf::from("1.png"),
+            PathBuf::from("2.png"),
+            PathBuf::from("3.png"),
+        ];
+        let order = build_thumbnail_order(&files, 0);
+        assert_eq!(order, files);
+
+        let from_mid = build_thumbnail_order(&files, 1);
+        assert_eq!(
+            from_mid,
+            vec![
+                PathBuf::from("1.png"),
+                PathBuf::from("2.png"),
+                PathBuf::from("0.png"),
+                PathBuf::from("3.png"),
+            ]
+        );
+    }
+
+    #[test]
+    fn thumbnail_cache_tracks_revision_and_invalidation() {
+        let thumbs = ThumbnailCache::default();
+        let p = PathBuf::from("thumb.png");
+        let img = dummy_image(4, 4);
+        assert_eq!(thumbs.revision(), 0);
+        thumbs.insert(p.clone(), Arc::clone(&img.render_image));
+        assert_eq!(thumbs.revision(), 1);
+        assert!(thumbs.contains(&p));
+        assert_eq!(thumbs.loaded_count_for(std::slice::from_ref(&p)), 1);
+        thumbs.invalidate_path(&p);
+        assert_eq!(thumbs.revision(), 2);
+        assert!(!thumbs.contains(&p));
+    }
+}

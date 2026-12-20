@@ -1,0 +1,2167 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#131314" id="meta-theme-color" />
+  <title>ViewRS v0.2.14 交互预览</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --font-sans: "Google Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      --fs-sm: 13px;
+      --fs-body: 14px;
+      --fs-heading: 18px;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+      /* Gemini minimalist dark theme (default) */
+      --canvas-bg: #131314;
+      --surface-bg: #1e1f20;
+      --border-color: #2f3133;
+      --hover-bg: #2b2d30;
+      --active-bg: rgba(138, 180, 248, 0.16);
+      --text-primary: #e3e3e3;
+      --text-muted: #9aa0a6;
+      --accent: #8ab4f8;
+      --track-bg: #2f3133;
+      --focus-ring: #8ab4f8;
+      --checker-a: #202124;
+      --checker-b: #2b2d30;
+      --drop-bg: rgba(19, 19, 20, 0.88);
+    }
+
+    html[data-theme="light"] {
+      color-scheme: light;
+      --canvas-bg: #f8f9fa;
+      --surface-bg: #ffffff;
+      --border-color: #dadce0;
+      --hover-bg: #f0f4f9;
+      --active-bg: #e8f0fe;
+      --text-primary: #1f1f1f;
+      --text-muted: #5f6368;
+      --accent: #1a73e8;
+      --track-bg: #dadce0;
+      --focus-ring: #1a73e8;
+      --checker-a: #e8eaed;
+      --checker-b: #f8f9fa;
+      --drop-bg: rgba(248, 249, 250, 0.92);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: var(--font-sans);
+      font-size: var(--fs-body);
+      background-color: var(--canvas-bg);
+      color: var(--text-primary);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    @media (pointer: fine) {
+      html {
+        overscroll-behavior: none;
+      }
+    }
+
+    .app {
+      position: relative;
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background-color: var(--canvas-bg);
+      transition: background-color 180ms var(--ease-out), color 180ms var(--ease-out);
+      user-select: none;
+    }
+
+    /* Clean matte flat surface with 1px hairline border */
+    .surface {
+      background-color: var(--surface-bg);
+      border: 1px solid var(--border-color);
+      color: var(--text-primary);
+    }
+
+    /* Top single-line matte bar (52px comfortable height) */
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: calc(52px + env(safe-area-inset-top));
+      padding: env(safe-area-inset-top) max(20px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left));
+      border: 0;
+      border-bottom: 1px solid var(--border-color);
+      border-radius: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      z-index: 20;
+      opacity: 1;
+      transform: translateY(0);
+      transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out), background-color 180ms var(--ease-out), border-color 180ms var(--ease-out);
+    }
+
+    .topbar.is-hidden {
+      opacity: 0;
+      transform: translateY(-8px);
+      pointer-events: none;
+    }
+
+    .meta-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .meta-dot {
+      color: var(--text-muted);
+      opacity: 0.65;
+      font-size: var(--fs-sm);
+      flex-shrink: 0;
+    }
+
+    .action-cluster {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .brand {
+      font-weight: 600;
+      font-size: var(--fs-body);
+      letter-spacing: -0.015em;
+      flex-shrink: 0;
+    }
+
+    .filename {
+      font-weight: 500;
+      font-size: var(--fs-sm);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+
+    .stat {
+      font-size: var(--fs-sm);
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .actions-group {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .sep {
+      width: 1px;
+      height: 18px;
+      background-color: var(--border-color);
+      margin: 0 8px;
+      flex-shrink: 0;
+    }
+
+    button.icon-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-primary);
+      height: 32px;
+      min-width: 32px;
+      padding: 0 9px;
+      border-radius: 9999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-family: inherit;
+      font-size: var(--fs-sm);
+      font-weight: 500;
+      cursor: pointer;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+      transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+
+    button.icon-btn:hover {
+      background-color: var(--hover-bg);
+    }
+
+    button.icon-btn.text-btn {
+      padding: 0 11px;
+    }
+
+    button.icon-btn[aria-pressed="true"] {
+      background-color: var(--active-bg);
+      color: var(--accent);
+    }
+
+    button.icon-btn:focus-visible,
+    button.primary-btn:focus-visible,
+    button.toast-action:focus-visible,
+    .nav-btn:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    button.icon-btn svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+    }
+
+    .win-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .win-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      width: 36px;
+      height: 32px;
+      padding: 0;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: inherit;
+      font-size: 14px;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+
+    .win-btn:hover {
+      background-color: var(--hover-bg);
+      color: var(--text-primary);
+    }
+
+    .win-btn.is-close:hover {
+      background-color: #e81123;
+      color: #ffffff;
+    }
+
+    .win-btn:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    @media (max-width: 1024px) {
+      .win-controls,
+      .win-sep {
+        display: none;
+      }
+    }
+
+    /* Main viewing canvas */
+    .stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    .stage.is-dragging {
+      cursor: grabbing;
+    }
+
+    .image-frame {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform-origin: center center;
+      will-change: transform;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .image-frame.checkerboard {
+      background-image:
+        linear-gradient(45deg, var(--checker-a) 25%, transparent 25%),
+        linear-gradient(-45deg, var(--checker-a) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, var(--checker-a) 75%),
+        linear-gradient(-45deg, transparent 75%, var(--checker-a) 75%);
+      background-size: 24px 24px;
+      background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+      background-color: var(--checker-b);
+      border: 1px solid var(--border-color);
+    }
+
+    .image-frame img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+    }
+
+    /* Minimal Prev / Next navigation buttons */
+    .nav-btn {
+      position: fixed;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 15;
+      opacity: 0.92;
+      touch-action: manipulation;
+      transition: opacity 200ms var(--ease-out), background-color 140ms var(--ease-out), border-color 180ms var(--ease-out);
+    }
+
+    .nav-btn.prev {
+      left: max(16px, env(safe-area-inset-left));
+    }
+
+    .nav-btn.next {
+      right: max(16px, env(safe-area-inset-right));
+    }
+
+    .nav-btn:hover {
+      opacity: 1;
+      background-color: var(--hover-bg);
+    }
+
+    .nav-btn.is-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Centered Filmstrip (Windows Photos style, Gemini minimalist matte) */
+    .filmstrip {
+      position: fixed;
+      bottom: calc(40px + env(safe-area-inset-bottom) + 8px);
+      left: 50%;
+      transform: translateX(-50%) translateY(0);
+      max-width: min(760px, calc(100vw - 32px));
+      padding: 6px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      z-index: 18;
+      opacity: 1;
+      overscroll-behavior-x: contain;
+      transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out), background-color 180ms var(--ease-out), border-color 180ms var(--ease-out);
+    }
+
+    .filmstrip::-webkit-scrollbar {
+      display: none;
+    }
+
+    .filmstrip.is-hidden {
+      opacity: 0;
+      transform: translateX(-50%) translateY(8px);
+      pointer-events: none;
+    }
+
+    .filmstrip[hidden] {
+      display: none;
+    }
+
+    .filmstrip-item {
+      appearance: none;
+      padding: 0;
+      border: 2px solid transparent;
+      background-color: var(--checker-a);
+      width: 64px;
+      height: 44px;
+      border-radius: 6px;
+      overflow: hidden;
+      flex-shrink: 0;
+      cursor: pointer;
+      opacity: 0.78;
+      touch-action: manipulation;
+      transition: opacity 140ms var(--ease-out), border-color 140ms var(--ease-out);
+    }
+
+    .filmstrip-item:hover {
+      opacity: 1;
+    }
+
+    .filmstrip-item.is-active {
+      border-color: var(--accent);
+      opacity: 1;
+    }
+
+    .filmstrip-item:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    .filmstrip-item img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      pointer-events: none;
+    }
+
+    .pill-toggle {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: 9999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      touch-action: manipulation;
+      transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+
+    .pill-toggle:hover {
+      background-color: var(--hover-bg);
+      color: var(--text-primary);
+    }
+
+    .pill-toggle[aria-pressed="true"] {
+      background-color: var(--active-bg);
+      color: var(--accent);
+    }
+
+    .pill-toggle:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    /* Fullscreen pure-black zero-inset override */
+    :fullscreen,
+    :fullscreen body,
+    :fullscreen .app,
+    :fullscreen .stage,
+    .app.is-fullscreen,
+    .app.is-fullscreen .stage {
+      background-color: #000000 !important;
+    }
+
+    .app.is-fullscreen .stage {
+      padding: 0;
+    }
+
+    /* Full-width minimalist bottom status bar (40px, matching 52px topbar) */
+    .progress-bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: calc(40px + env(safe-area-inset-bottom));
+      padding: 0 12px env(safe-area-inset-bottom) 12px;
+      border-radius: 0;
+      border-left: none;
+      border-right: none;
+      border-bottom: none;
+      border-top: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      z-index: 18;
+      opacity: 1;
+      background-color: var(--surface-bg);
+      transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out), background-color 180ms var(--ease-out), border-color 180ms var(--ease-out);
+    }
+
+    .progress-bar.is-hidden {
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+    }
+
+    .bar-left,
+    .bar-center,
+    .bar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .bar-left {
+      flex: 1 1 0%;
+    }
+
+    .bar-center {
+      flex: 0 0 auto;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    .bar-right {
+      flex: 1 1 0%;
+      justify-content: flex-end;
+      gap: 2px;
+    }
+
+    .bar-icon-btn {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-primary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 140ms var(--ease-out);
+    }
+
+    .bar-icon-btn:hover {
+      background-color: var(--hover-bg);
+    }
+
+    .zoom-pill-btn {
+      height: 28px;
+      width: 56px;
+      min-width: 56px;
+      padding: 0;
+      text-align: center;
+      flex-shrink: 0;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: var(--fs-sm);
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      transition: background-color 140ms var(--ease-out);
+    }
+
+    .zoom-pill-btn:hover {
+      background-color: var(--hover-bg);
+    }
+
+    @media (max-width: 720px) {
+      .pill-meta {
+        display: none;
+      }
+    }
+
+    .progress-bar[hidden] {
+      display: none;
+    }
+
+    .progress-text {
+      font-size: var(--fs-sm);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      min-width: 48px;
+      text-align: right;
+      color: var(--text-muted);
+    }
+
+    .progress-track {
+      position: relative;
+      width: 120px;
+      height: 3px;
+      border-radius: 9999px;
+      background-color: var(--track-bg);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .pill-sep {
+      width: 1px;
+      height: 12px;
+      background-color: var(--border-color);
+      flex-shrink: 0;
+    }
+
+    .pill-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: var(--fs-sm);
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .pill-dot {
+      opacity: 0.6;
+    }
+
+    .progress-fill {
+      position: absolute;
+      inset: 0;
+      border-radius: 9999px;
+      background-color: var(--accent);
+      transform-origin: left center;
+      transform: scaleX(0);
+      transition: transform 180ms var(--ease-out);
+    }
+
+    /* Info side panel */
+    .info-panel {
+      position: fixed;
+      top: calc(52px + env(safe-area-inset-top) + 14px);
+      right: max(16px, env(safe-area-inset-right));
+      width: min(300px, calc(100vw - 32px));
+      padding: 16px;
+      border-radius: 12px;
+      z-index: 25;
+      overscroll-behavior: contain;
+      transition: opacity 160ms var(--ease-out), background-color 180ms var(--ease-out), border-color 180ms var(--ease-out);
+    }
+
+    .info-panel[hidden] {
+      display: none;
+    }
+
+    .info-title {
+      margin: 0 0 12px 0;
+      font-size: var(--fs-body);
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .info-list {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 8px 14px;
+      margin: 0;
+      font-size: var(--fs-sm);
+    }
+
+    .info-list dt {
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .info-list dd {
+      margin: 0;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    /* Empty state */
+    .empty-state {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 24px;
+      text-align: center;
+    }
+
+    .empty-state[hidden] {
+      display: none;
+    }
+
+    .empty-state h1 {
+      margin: 0;
+      font-size: var(--fs-heading);
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      text-wrap: balance;
+    }
+
+    .empty-state p {
+      margin: 0;
+      font-size: var(--fs-body);
+      color: var(--text-muted);
+      max-width: 46ch;
+    }
+
+    .primary-btn {
+      margin-top: 6px;
+      border-radius: 9999px;
+      padding: 10px 22px;
+      font-family: inherit;
+      font-size: var(--fs-body);
+      font-weight: 500;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: background-color 140ms var(--ease-out);
+    }
+
+    .primary-btn:hover {
+      background-color: var(--hover-bg);
+    }
+
+    /* Drag overlay */
+    .drop-overlay {
+      position: fixed;
+      inset: 16px;
+      border-radius: 16px;
+      border: 2px dashed var(--accent);
+      background-color: var(--drop-bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: var(--fs-heading);
+      font-weight: 500;
+      z-index: 40;
+      pointer-events: none;
+    }
+
+    .drop-overlay[hidden] {
+      display: none;
+    }
+
+    /* Toast with undo */
+    .toast {
+      position: fixed;
+      bottom: calc(max(16px, env(safe-area-inset-bottom)) + 112px);
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 16px;
+      border-radius: 9999px;
+      font-size: var(--fs-sm);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      z-index: 35;
+      max-width: calc(100vw - 32px);
+      transition: opacity 160ms var(--ease-out), background-color 180ms var(--ease-out);
+    }
+
+    .toast[hidden] {
+      display: none;
+    }
+
+    .toast-action {
+      border: 0;
+      background: transparent;
+      color: var(--accent);
+      font-family: inherit;
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      cursor: pointer;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      transition: background-color 140ms var(--ease-out);
+    }
+
+    .toast-action:hover {
+      background-color: var(--hover-bg);
+    }
+
+    @media (max-width: 1024px) {
+      .meta-dot.dim-dot,
+      .stat.dim {
+        display: none;
+      }
+    }
+
+    @media (max-width: 840px) {
+      .meta-dot,
+      .stat.zoom,
+      .btn-label {
+        display: none;
+      }
+      button.icon-btn.text-btn {
+        padding: 0 8px;
+      }
+      .topbar {
+        padding: env(safe-area-inset-top) 12px 0 14px;
+        gap: 8px;
+      }
+      .sep {
+        margin: 0 4px;
+      }
+      .progress-track {
+        width: 84px;
+      }
+      .pm-size,
+      .pm-size-dot,
+      .pm-fmt,
+      .pm-fmt-dot {
+        display: none;
+      }
+    }
+
+    @media (max-width: 520px) {
+      .pm-dim,
+      .pm-dim-dot,
+      .pm-rot,
+      .pm-rot-dot {
+        display: none;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .app,
+      .topbar,
+      .nav-btn,
+      .filmstrip,
+      .filmstrip,
+      .filmstrip-item,
+      .pill-toggle,
+      .win-btn,
+      .progress-bar,
+      .progress-fill,
+      .info-panel,
+      .toast,
+      button.icon-btn,
+      .primary-btn,
+      .toast-action {
+        transition: none;
+      }
+    }
+
+    @media print {
+      .topbar,
+      .nav-btn,
+      .filmstrip,
+      .progress-bar,
+      .info-panel,
+      .toast,
+      .drop-overlay,
+      .empty-state {
+        display: none !important;
+      }
+      html, body, .app, .stage {
+        background: #ffffff !important;
+        height: auto !important;
+        overflow: visible !important;
+      }
+      .image-frame {
+        position: static !important;
+        transform: none !important;
+        width: 100% !important;
+        height: auto !important;
+        background: none !important;
+        border: 0 !important;
+      }
+      .image-frame img {
+        max-width: 100% !important;
+        max-height: 95vh !important;
+        margin: 0 auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="topbar surface" id="topbar" role="toolbar" aria-label="图片查看工具栏">
+      <div class="meta-group">
+        <span class="brand" translate="no">ViewRS</span>
+        <span class="sep" aria-hidden="true"></span>
+        <span class="filename" id="meta-filename">正在载入…</span>
+        <span class="meta-dot dim-dot" aria-hidden="true">·</span>
+        <span class="stat dim" id="meta-dim">--</span>
+        <span class="meta-dot" aria-hidden="true">·</span>
+        <span class="stat zoom" id="meta-zoom">100%</span>
+      </div>
+
+      <div class="actions-group">
+        <div class="action-cluster" role="group" aria-label="文件与播放">
+          <button type="button" class="icon-btn" id="btn-open" aria-label="打开本地图片 (Ctrl/Cmd+O)" title="打开图片 (Ctrl/Cmd+O)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><circle cx="10" cy="12" r="2"/><path d="m20 17-1.296-1.296a2.41 2.41 0 0 0-3.408 0L9 22"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-open-folder" aria-label="打开文件夹 (Ctrl/Cmd+Shift+O)" title="打开文件夹 (Ctrl/Cmd+Shift+O)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-slideshow" aria-label="幻灯片播放或暂停 (F5)" aria-pressed="false" title="幻灯片播放 / 暂停 (F5)">
+            <svg id="slideshow-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          </button>
+        </div>
+
+        <span class="sep" aria-hidden="true"></span>
+
+        <div class="action-cluster" role="group" aria-label="画面控制">
+          <button type="button" class="icon-btn" id="btn-rot-ccw" aria-label="逆时针旋转 90° (Ctrl/Shift+R)" title="逆时针旋转 90° (Ctrl/Shift+R)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-rot-cw" aria-label="顺时针旋转 90° (Ctrl+R / R)" title="顺时针旋转 90° (Ctrl+R / R)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-fit" aria-label="切换适应窗口与 1:1 实际尺寸 (Ctrl+0 / 1)" title="适应窗口 (Ctrl+0) / 1:1 (Ctrl+1)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M7.5 9.5 6 11"/><path d="M7.5 9.5V15"/><path d="M6.2 15h2.6"/><circle cx="12" cy="10.2" r="0.6" fill="currentColor" stroke="none"/><circle cx="12" cy="13.8" r="0.6" fill="currentColor" stroke="none"/><path d="M16.8 9.5 15.3 11"/><path d="M16.8 9.5V15"/><path d="M15.5 15h2.6"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-checker" aria-label="切换透明背景棋盘格 (T)" aria-pressed="false" title="透明棋盘格 (T)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 12h18M12 3v18"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-info" aria-label="切换图片信息浮层 (Alt+Enter / I)" aria-pressed="false" title="图片信息 (Alt+Enter / I)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+          </button>
+        </div>
+
+        <span class="sep" aria-hidden="true"></span>
+
+        <div class="action-cluster" role="group" aria-label="实用与窗口">
+          <button type="button" class="icon-btn" id="btn-theme" aria-label="切换深色与浅色主题 (L)" title="切换主题 (L)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-copy" aria-label="复制当前图片 (Ctrl/Cmd+C)" title="复制图片 (Ctrl/Cmd+C)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-print" aria-label="打印当前图片 (Ctrl/Cmd+P)" title="打印图片 (Ctrl/Cmd+P)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-delete" aria-label="移除当前图片 (Delete)" title="移除当前图片 (Delete)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-full" aria-label="切换全屏 (F11 / F)" title="全屏 (F11 / F)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+          </button>
+        </div>
+
+        <span class="sep win-sep" id="win-sep" aria-hidden="true"></span>
+
+        <div class="win-controls" id="win-controls" role="group" aria-label="桌面端窗口控制示意（原生 GPUI 生效）">
+          <button type="button" class="win-btn" id="btn-win-min" aria-label="最小化窗口（桌面端生效）" title="最小化（桌面端生效）">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button type="button" class="win-btn" id="btn-win-max" aria-label="切换全屏或最大化（桌面端为最大化）" title="最大化 / 还原（预览版切换全屏）">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+          </button>
+          <button type="button" class="win-btn is-close" id="btn-win-close" aria-label="关闭窗口（桌面端生效）" title="关闭窗口（桌面端生效）">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="stage" id="stage" aria-label="图片查看画布">
+      <div class="image-frame" id="image-frame">
+        <img id="viewer-img" alt="当前查看的图片" width="1200" height="800" />
+      </div>
+
+      <section class="empty-state" id="empty-state" hidden aria-live="polite">
+        <h1>当前列表已为空</h1>
+        <p>拖放任意图片或整个文件夹到此窗口，或选择本地文件夹继续浏览。</p>
+        <button type="button" class="primary-btn surface" id="btn-empty-open">打开文件夹…</button>
+      </section>
+    </main>
+
+    <button type="button" class="nav-btn prev surface" id="btn-prev" aria-label="上一张图片">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <button type="button" class="nav-btn next surface" id="btn-next" aria-label="下一张图片">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+    </button>
+
+    <div class="filmstrip surface" id="filmstrip" role="listbox" aria-label="缩略图栏" hidden></div>
+
+    <footer class="progress-bar surface" id="progress-bar" role="status" aria-live="polite" aria-label="底部状态栏">
+      <div class="bar-left">
+        <button type="button" class="pill-toggle" id="btn-filmstrip" aria-label="缩略图 (G)" aria-pressed="false" title="缩略图 (G)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 22H4a2 2 0 0 1-2-2V6"/><path d="m22 13-1.296-1.296a2.41 2.41 0 0 0-3.408 0L11 18"/><circle cx="12" cy="8" r="2"/><rect width="16" height="16" x="6" y="2" rx="2"/></svg>
+        </button>
+        <span class="pill-sep" id="pill-sep" hidden aria-hidden="true"></span>
+        <div class="pill-meta" id="pill-meta">
+          <span class="pm-fmt" id="pm-fmt">--</span>
+          <span class="pill-dot pm-fmt-dot" aria-hidden="true">·</span>
+          <span class="pm-dim" id="pm-dim">--</span>
+          <span class="pill-dot pm-size-dot" aria-hidden="true">·</span>
+          <span class="pm-size" id="pm-size">--</span>
+          <span class="pill-dot pm-rot-dot" id="pm-rot-dot" hidden aria-hidden="true">·</span>
+          <span class="pm-rot" id="pm-rot" hidden>0°</span>
+        </div>
+      </div>
+
+      <div class="bar-center">
+        <span class="progress-text" id="progress-text">0 / 0</span>
+        <div class="progress-track" aria-hidden="true">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="bar-right" role="group" aria-label="缩放控制">
+        <button type="button" class="bar-icon-btn" id="btn-zoom-out" aria-label="缩小 (-)" title="缩小 (Ctrl+-)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <button type="button" class="zoom-pill-btn" id="pm-zoom" aria-label="切换适应窗口与 1:1 实际尺寸" title="点击切换适应窗口 / 1:1 (Ctrl+0 / 1)">100%</button>
+        <button type="button" class="bar-icon-btn" id="btn-zoom-in" aria-label="放大 (+)" title="放大 (Ctrl++)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+        </button>
+      </div>
+    </footer>
+
+    <aside class="info-panel surface" id="info-panel" hidden aria-label="图片信息">
+      <h2 class="info-title">图片信息</h2>
+      <dl class="info-list" id="info-list"></dl>
+    </aside>
+
+    <div class="drop-overlay" id="drop-overlay" hidden>松开以打开图片或文件夹</div>
+
+    <div class="toast surface" id="toast" hidden role="status" aria-live="polite">
+      <span id="toast-text"></span>
+      <button type="button" class="toast-action" id="toast-undo" hidden>撤销</button>
+    </div>
+
+    <input type="file" id="file-input" accept="image/*" multiple hidden />
+    <input type="file" id="folder-input" webkitdirectory multiple accept="image/*" hidden />
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      /* ---------------------------------------------------------------
+       * 1. Built-in Canvas Sample Images (3 clean test visuals)
+       * --------------------------------------------------------------- */
+      const createSampleTransparent = () => {
+        const c = document.createElement("canvas");
+        c.width = 1024;
+        c.height = 1024;
+        const ctx = c.getContext("2d");
+        ctx.clearRect(0, 0, 1024, 1024);
+
+        const grad = ctx.createRadialGradient(420, 360, 40, 512, 512, 360);
+        grad.addColorStop(0, "rgba(186, 230, 253, 0.92)");
+        grad.addColorStop(0.55, "rgba(96, 165, 250, 0.65)");
+        grad.addColorStop(1, "rgba(30, 64, 175, 0.25)");
+
+        ctx.beginPath();
+        ctx.arc(512, 512, 340, 0, Math.PI * 2);
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        ctx.lineWidth = 14;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+        ctx.stroke();
+
+        ctx.globalCompositeOperation = "destination-out";
+        ctx.beginPath();
+        ctx.arc(512, 512, 130, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalCompositeOperation = "source-over";
+
+        return {
+          name: "01-透明通道测试.png",
+          url: c.toDataURL("image/png"),
+          width: 1024,
+          height: 1024,
+          sizeBytes: 184320,
+          format: "PNG",
+          camera: "内置测试图",
+          lens: "透明通道 Alpha 验证",
+          aperture: "f/2.0",
+          shutter: "1/500 s",
+          iso: "ISO 100",
+          takenAt: "2026-12-20 09:30",
+          orientation: "正常 (1)",
+          isTransparentSample: true,
+        };
+      };
+
+      const createSampleHorizon = () => {
+        const c = document.createElement("canvas");
+        c.width = 1600;
+        c.height = 960;
+        const ctx = c.getContext("2d");
+
+        const sky = ctx.createLinearGradient(0, 0, 0, 600);
+        sky.addColorStop(0, "#131826");
+        sky.addColorStop(0.5, "#1f3a5f");
+        sky.addColorStop(0.82, "#7da8dc");
+        sky.addColorStop(1, "#f2dec0");
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, 1600, 600);
+
+        const sun = ctx.createRadialGradient(1080, 510, 18, 1080, 510, 260);
+        sun.addColorStop(0, "rgba(255, 251, 235, 0.94)");
+        sun.addColorStop(0.3, "rgba(253, 224, 130, 0.42)");
+        sun.addColorStop(1, "rgba(253, 224, 130, 0)");
+        ctx.fillStyle = sun;
+        ctx.fillRect(0, 0, 1600, 600);
+
+        ctx.fillStyle = "#182436";
+        ctx.beginPath();
+        ctx.moveTo(0, 600);
+        ctx.lineTo(220, 490);
+        ctx.lineTo(440, 540);
+        ctx.lineTo(720, 430);
+        ctx.lineTo(940, 515);
+        ctx.lineTo(1260, 465);
+        ctx.lineTo(1600, 550);
+        ctx.lineTo(1600, 600);
+        ctx.closePath();
+        ctx.fill();
+
+        const sea = ctx.createLinearGradient(0, 600, 0, 960);
+        sea.addColorStop(0, "#214b66");
+        sea.addColorStop(0.5, "#122c3e");
+        sea.addColorStop(1, "#0b1824");
+        ctx.fillStyle = sea;
+        ctx.fillRect(0, 600, 1600, 360);
+
+        for (let i = 0; i < 32; i++) {
+          const y = 612 + i * 10;
+          const w = 160 + i * 10 + Math.sin(i * 1.9) * 32;
+          ctx.fillStyle = `rgba(254, 243, 199, ${Math.max(0.04, 0.30 - i * 0.008)})`;
+          ctx.fillRect(1080 - w / 2, y, w, 3);
+        }
+
+        return {
+          name: "02-海岸晨曦.jpg",
+          url: c.toDataURL("image/jpeg", 0.92),
+          width: 1600,
+          height: 960,
+          sizeBytes: 412640,
+          format: "JPEG",
+          camera: "Sony A7C II",
+          lens: "FE 35mm F1.4 GM",
+          aperture: "f/5.6",
+          shutter: "1/320 s",
+          iso: "ISO 100",
+          takenAt: "2026-12-19 06:42",
+          orientation: "正常 (1)",
+        };
+      };
+
+      const createSampleArchitecture = () => {
+        const c = document.createElement("canvas");
+        c.width = 1400;
+        c.height = 1050;
+        const ctx = c.getContext("2d");
+
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillRect(0, 0, 1400, 1050);
+
+        ctx.fillStyle = "#f8fafc";
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(960, 0);
+        ctx.lineTo(420, 1050);
+        ctx.lineTo(0, 1050);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = "#1e293b";
+        ctx.beginPath();
+        ctx.moveTo(960, 0);
+        ctx.lineTo(1400, 0);
+        ctx.lineTo(1400, 1050);
+        ctx.lineTo(680, 1050);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = "rgba(15, 23, 42, 0.18)";
+        ctx.lineWidth = 2;
+        for (let x = 70; x < 1400; x += 70) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, 1050);
+          ctx.stroke();
+        }
+        for (let y = 70; y < 1050; y += 70) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(1400, y);
+          ctx.stroke();
+        }
+
+        ctx.fillStyle = "#334155";
+        ctx.fillRect(540, 140, 28, 770);
+        ctx.fillStyle = "#1a73e8";
+        ctx.fillRect(568, 280, 10, 490);
+
+        return {
+          name: "03-极简建筑立面.png",
+          url: c.toDataURL("image/png"),
+          width: 1400,
+          height: 1050,
+          sizeBytes: 296810,
+          format: "PNG",
+          camera: "Fujifilm X-T5",
+          lens: "XF 23mm F1.4 R LM WR",
+          aperture: "f/8.0",
+          shutter: "1/1000 s",
+          iso: "ISO 125",
+          takenAt: "2026-12-18 14:15",
+          orientation: "正常 (1)",
+        };
+      };
+
+      /* ---------------------------------------------------------------
+       * 2. Natural Sorting & Folder Entry Reader
+       * --------------------------------------------------------------- */
+      const SUPPORTED_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|tiff?|ico|avif|svg)$/i;
+
+      const isSupportedImageFile = (file) =>
+        Boolean(file) && (file.type.startsWith("image/") || SUPPORTED_EXT_RE.test(file.name));
+
+      const naturalCmp = (a, b) => {
+        const re = /(\d+)|(\D+)/g;
+        const ax = String(a).match(re) || [];
+        const bx = String(b).match(re) || [];
+        const len = Math.min(ax.length, bx.length);
+        for (let i = 0; i < len; i++) {
+          const ap = ax[i];
+          const bp = bx[i];
+          const an = /^\d+$/.test(ap);
+          const bn = /^\d+$/.test(bp);
+          if (an && bn) {
+            const diff = Number(ap) - Number(bp);
+            if (diff !== 0) return diff;
+          } else {
+            const diff = ap.toLowerCase().localeCompare(bp.toLowerCase());
+            if (diff !== 0) return diff;
+          }
+        }
+        return ax.length - bx.length;
+      };
+
+      const readEntryFiles = (entry) =>
+        new Promise((resolve) => {
+          if (entry.isFile) {
+            entry.file(
+              (file) => resolve([file]),
+              () => resolve([])
+            );
+            return;
+          }
+          if (entry.isDirectory) {
+            const reader = entry.createReader();
+            const allEntries = [];
+            const readBatch = () => {
+              reader.readEntries(
+                async (batch) => {
+                  if (!batch.length) {
+                    const nested = await Promise.all(allEntries.map(readEntryFiles));
+                    resolve(nested.flat());
+                    return;
+                  }
+                  allEntries.push(...batch);
+                  readBatch();
+                },
+                () => resolve([])
+              );
+            };
+            readBatch();
+            return;
+          }
+          resolve([]);
+        });
+
+      const extractDroppedFiles = async (dataTransfer) => {
+        const items = dataTransfer?.items;
+        if (items && items.length && typeof items[0].webkitGetAsEntry === "function") {
+          const entries = Array.from(items)
+            .map((item) => item.webkitGetAsEntry())
+            .filter(Boolean);
+          if (entries.length) {
+            const hasDirectory = entries.some((entry) => entry.isDirectory);
+            const nested = await Promise.all(entries.map(readEntryFiles));
+            return { files: nested.flat(), replaceGroup: hasDirectory };
+          }
+        }
+        const files = Array.from(dataTransfer?.files || []);
+        return { files, replaceGroup: false };
+      };
+
+      /* ---------------------------------------------------------------
+       * 3. App State & Viewport Math
+       * --------------------------------------------------------------- */
+      const MIN_ZOOM = 0.1;
+      const MAX_ZOOM = 10.0;
+      const MIN_MARGIN = 64;
+      const IDLE_MS = 2600;
+      const SLIDESHOW_MS = 3000;
+
+      const state = {
+        images: [
+          createSampleTransparent(),
+          createSampleHorizon(),
+          createSampleArchitecture(),
+        ],
+        index: 0,
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        mode: "fit", // "fit" | "actual" | "manual"
+        rotation: 0,
+        checkerboard: true,
+        showFilmstrip: false,
+        showInfo: false,
+        slideshowActive: false,
+        slideshowTimer: 0,
+        loadingDone: 0,
+        loadingTotal: 0,
+        dragging: false,
+        lastX: 0,
+        lastY: 0,
+        lastDeleted: null,
+        toastTimer: 0,
+        idleTimer: 0,
+      };
+
+      const el = {
+        topbar: document.getElementById("topbar"),
+        stage: document.getElementById("stage"),
+        frame: document.getElementById("image-frame"),
+        img: document.getElementById("viewer-img"),
+        empty: document.getElementById("empty-state"),
+        filename: document.getElementById("meta-filename"),
+        dim: document.getElementById("meta-dim"),
+        zoom: document.getElementById("meta-zoom"),
+        fitLabel: document.getElementById("fit-label"),
+        filmstrip: document.getElementById("filmstrip"),
+        btnFilmstrip: document.getElementById("btn-filmstrip"),
+        progressBar: document.getElementById("progress-bar"),
+        progressText: document.getElementById("progress-text"),
+        progressFill: document.getElementById("progress-fill"),
+        pillSep: document.getElementById("pill-sep"),
+        pillMeta: document.getElementById("pill-meta"),
+        pmFmt: document.getElementById("pm-fmt"),
+        pmDim: document.getElementById("pm-dim"),
+        pmSize: document.getElementById("pm-size"),
+        pmZoom: document.getElementById("pm-zoom"),
+        pmRotDot: document.getElementById("pm-rot-dot"),
+        pmRot: document.getElementById("pm-rot"),
+        infoPanel: document.getElementById("info-panel"),
+        infoList: document.getElementById("info-list"),
+        btnSlideshow: document.getElementById("btn-slideshow"),
+        slideshowLabel: document.getElementById("slideshow-label"),
+        slideshowIcon: document.getElementById("slideshow-icon"),
+        btnChecker: document.getElementById("btn-checker"),
+        btnInfo: document.getElementById("btn-info"),
+        btnPrev: document.getElementById("btn-prev"),
+        btnNext: document.getElementById("btn-next"),
+        dropOverlay: document.getElementById("drop-overlay"),
+        toast: document.getElementById("toast"),
+        toastText: document.getElementById("toast-text"),
+        toastUndo: document.getElementById("toast-undo"),
+        fileInput: document.getElementById("file-input"),
+        folderInput: document.getElementById("folder-input"),
+        metaTheme: document.getElementById("meta-theme-color"),
+      };
+
+      const formatBytes = (bytes) => {
+        if (!bytes) return "未知";
+        const kb = 1024;
+        const mb = kb * 1024;
+        if (bytes >= mb) return `${(bytes / mb).toFixed(2)} MB`;
+        if (bytes >= kb) return `${(bytes / kb).toFixed(1)} KB`;
+        return `${bytes} B`;
+      };
+
+      const currentItem = () => state.images[state.index] || null;
+
+      const rotatedDims = (item) => {
+        if (!item) return { w: 0, h: 0 };
+        const turns = ((state.rotation / 90) % 4 + 4) % 4;
+        return turns % 2 === 1
+          ? { w: item.height, h: item.width }
+          : { w: item.width, h: item.height };
+      };
+
+      const fitZoomFor = (item) => {
+        if (!item || !item.width || !item.height) return 1;
+        const vw = el.stage.clientWidth || window.innerWidth;
+        const vh = el.stage.clientHeight || window.innerHeight;
+        const isFs = Boolean(document.fullscreenElement);
+        const stripVisible = state.showFilmstrip && state.images.length >= 2;
+        const topInset = isFs ? 0 : 52;
+        const bottomInset = isFs ? 0 : (stripVisible ? 104 : 40);
+        const safeW = Math.max(1, vw);
+        const safeH = Math.max(1, vh - topInset - bottomInset);
+        const { w, h } = rotatedDims(item);
+        return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.min(safeW / w, safeH / h, 1)));
+      };
+
+      const clampPan = () => {
+        const item = currentItem();
+        if (!item || !item.width || !item.height) return;
+        const isFs = Boolean(document.fullscreenElement);
+        const stripVisible = state.showFilmstrip && state.images.length >= 2;
+        const topInset = isFs ? 0 : 52;
+        const bottomInset = isFs ? 0 : (stripVisible ? 104 : 40);
+        const vw = el.stage.clientWidth || window.innerWidth;
+        const vh = Math.max(1, (el.stage.clientHeight || window.innerHeight) - topInset - bottomInset);
+        const { w, h } = rotatedDims(item);
+        const drawW = w * state.zoom;
+        const drawH = h * state.zoom;
+        const maxX = Math.max(0, (drawW - vw) * 0.5);
+        const maxY = Math.max(0, (drawH - vh) * 0.5);
+        state.panX = Math.max(-maxX, Math.min(maxX, state.panX));
+        state.panY = Math.max(-maxY, Math.min(maxY, state.panY));
+      };
+
+      const applyTransform = () => {
+        const item = currentItem();
+        if (!item) return;
+        el.frame.style.width = `${item.width || 1}px`;
+        el.frame.style.height = `${item.height || 1}px`;
+        el.frame.style.transform = `translate(-50%, -50%) translate(${state.panX}px, ${state.panY}px) scale(${state.zoom}) rotate(${state.rotation}deg)`;
+        const zText = `${Math.round(state.zoom * 100)}%`;
+        el.zoom.textContent = zText;
+        el.pmZoom.textContent = zText;
+        if (el.fitLabel) el.fitLabel.textContent = state.mode === "actual" ? "适应" : "1:1";
+      };
+
+      const updateProgress = () => {
+        const total = state.images.length;
+        if (total === 0) {
+          el.progressBar.hidden = true;
+          el.progressText.textContent = "0 / 0";
+          el.progressFill.style.transform = "scaleX(0)";
+          el.pillSep.hidden = true;
+          el.pillMeta.hidden = true;
+          return;
+        }
+        el.progressBar.hidden = false;
+        const isLoading = state.loadingTotal > 0 && state.loadingDone < state.loadingTotal;
+        if (isLoading) {
+          el.progressText.textContent = `正在加载 ${state.loadingDone} / ${state.loadingTotal}…`;
+          const ratio = Math.max(0, Math.min(1, state.loadingDone / state.loadingTotal));
+          el.progressFill.style.transform = `scaleX(${ratio})`;
+        } else if (state.slideshowActive) {
+          el.progressText.textContent = `幻灯片播放 · ${state.index + 1} / ${total}`;
+          const ratio = Math.max(0, Math.min(1, (state.index + 1) / total));
+          el.progressFill.style.transform = `scaleX(${ratio})`;
+        } else {
+          el.progressText.textContent = `${state.index + 1} / ${total}`;
+          const ratio = Math.max(0, Math.min(1, (state.index + 1) / total));
+          el.progressFill.style.transform = `scaleX(${ratio})`;
+        }
+
+        const item = currentItem();
+        if (item) {
+          el.pillSep.hidden = false;
+          el.pillMeta.hidden = false;
+          const dims = rotatedDims(item);
+          el.pmFmt.textContent = item.format || "IMG";
+          el.pmDim.textContent = dims.w && dims.h ? `${dims.w} × ${dims.h}` : "--";
+          el.pmSize.textContent = formatBytes(item.sizeBytes);
+          el.pmZoom.textContent = `${Math.round(state.zoom * 100)}%`;
+          const rot = ((state.rotation % 360) + 360) % 360;
+          el.pmRotDot.hidden = rot === 0;
+          el.pmRot.hidden = rot === 0;
+          if (rot !== 0) {
+            el.pmRot.textContent = `${rot}°`;
+          }
+        } else {
+          el.pillSep.hidden = true;
+          el.pillMeta.hidden = true;
+        }
+      };
+
+      const renderInfo = (item) => {
+        if (!item) {
+          el.infoList.innerHTML = "";
+          return;
+        }
+        const rows = [
+          ["文件名", item.name],
+          ["尺寸", item.width && item.height ? `${item.width} × ${item.height} px` : "读取中…"],
+          ["体积", formatBytes(item.sizeBytes)],
+          ["格式", item.format],
+          ["相机", item.camera || "未记录"],
+          ["镜头", item.lens || "未记录"],
+          ["光圈", item.aperture || "未记录"],
+          ["快门", item.shutter || "未记录"],
+          ["ISO", item.iso || "未记录"],
+          ["拍摄时间", item.takenAt || "未记录"],
+          ["原始方向", item.orientation || "正常 (1)"],
+        ];
+        el.infoList.innerHTML = rows
+          .map(([k, v]) => `<dt>${k}</dt><dd title="${String(v).replace(/"/g, "&quot;")}">${v}</dd>`)
+          .join("");
+      };
+
+      const renderFilmstrip = () => {
+        const visible = state.showFilmstrip && state.images.length >= 2;
+        el.btnFilmstrip.setAttribute("aria-pressed", String(state.showFilmstrip));
+        el.filmstrip.hidden = !visible;
+        if (!visible) return;
+
+        el.filmstrip.innerHTML = "";
+        let activeBtn = null;
+        state.images.forEach((item, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "filmstrip-item" + (idx === state.index ? " is-active" : "");
+          btn.setAttribute("role", "option");
+          btn.setAttribute("aria-selected", String(idx === state.index));
+          btn.setAttribute("aria-label", `查看第 ${idx + 1} 张：${item.name}`);
+          btn.title = `${idx + 1} / ${state.images.length} · ${item.name}`;
+
+          const thumb = document.createElement("img");
+          thumb.src = item.url;
+          thumb.alt = "";
+          thumb.loading = "lazy";
+          btn.appendChild(thumb);
+
+          btn.addEventListener("click", () => jumpToIndex(idx));
+          el.filmstrip.appendChild(btn);
+          if (idx === state.index) activeBtn = btn;
+        });
+
+        if (activeBtn) {
+          const prefersReduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          activeBtn.scrollIntoView({
+            inline: "center",
+            block: "nearest",
+            behavior: prefersReduced ? "auto" : "smooth",
+          });
+        }
+      };
+
+      const render = () => {
+        const item = currentItem();
+        const hasImages = Boolean(item);
+        el.empty.hidden = hasImages;
+        el.frame.style.display = hasImages ? "flex" : "none";
+        el.btnPrev.style.display = state.images.length > 1 ? "inline-flex" : "none";
+        el.btnNext.style.display = state.images.length > 1 ? "inline-flex" : "none";
+
+        el.btnChecker.setAttribute("aria-pressed", String(state.checkerboard));
+        el.btnInfo.setAttribute("aria-pressed", String(state.showInfo));
+        el.btnSlideshow.setAttribute("aria-pressed", String(state.slideshowActive));
+        el.slideshowLabel.textContent = state.slideshowActive ? "暂停" : "播放";
+        el.slideshowIcon.innerHTML = state.slideshowActive
+          ? '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'
+          : '<polygon points="6 4 20 12 6 20 6 4"/>';
+
+        el.frame.classList.toggle("checkerboard", state.checkerboard);
+        el.infoPanel.hidden = !(state.showInfo && hasImages);
+
+        if (!item) {
+          el.filename.textContent = "未打开图片";
+          el.dim.textContent = "--";
+          el.zoom.textContent = "--";
+          renderFilmstrip();
+          updateProgress();
+          showChrome();
+          return;
+        }
+
+        el.img.src = item.url;
+        el.img.alt = item.name;
+        el.filename.textContent = item.name;
+        el.filename.title = item.name;
+        const dims = rotatedDims(item);
+        el.dim.textContent = dims.w && dims.h ? `${dims.w} × ${dims.h}` : "--";
+        renderInfo(item);
+        renderFilmstrip();
+        updateProgress();
+        applyTransform();
+      };
+
+      const resetFit = () => {
+        const item = currentItem();
+        if (!item) return;
+        state.zoom = fitZoomFor(item);
+        state.panX = 0;
+        state.panY = 0;
+        state.mode = "fit";
+        applyTransform();
+      };
+
+      const setActualSize = () => {
+        const item = currentItem();
+        if (!item) return;
+        state.zoom = 1;
+        state.panX = 0;
+        state.panY = 0;
+        state.mode = "actual";
+        applyTransform();
+      };
+
+      const toggleFitActual = () => {
+        if (!currentItem()) return;
+        if (state.mode === "actual") resetFit();
+        else setActualSize();
+      };
+
+      const zoomAt = (factor, clientX, clientY) => {
+        const item = currentItem();
+        if (!item) return;
+        const rect = el.stage.getBoundingClientRect();
+        const relX = clientX - rect.left - rect.width * 0.5;
+        const relY = clientY - rect.top - rect.height * 0.5;
+        const oldZoom = state.zoom;
+        const newZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, oldZoom * factor));
+        if (Math.abs(newZoom - oldZoom) < 1e-4) return;
+        const ratio = newZoom / oldZoom;
+        state.panX = relX - (relX - state.panX) * ratio;
+        state.panY = relY - (relY - state.panY) * ratio;
+        state.zoom = newZoom;
+        state.mode = "manual";
+        clampPan();
+        applyTransform();
+      };
+
+      const jumpToIndex = (targetIdx) => {
+        if (!state.images.length) return;
+        const clamped = Math.max(0, Math.min(state.images.length - 1, targetIdx));
+        if (clamped === state.index) return;
+        state.index = clamped;
+        state.rotation = 0;
+        state.checkerboard = Boolean(currentItem()?.isTransparentSample) ? true : state.checkerboard;
+        resetFit();
+        render();
+        showChrome();
+      };
+
+      const stepImage = (delta) => {
+        if (state.images.length <= 1) return;
+        state.index = (state.index + delta + state.images.length) % state.images.length;
+        state.rotation = 0;
+        state.checkerboard = Boolean(currentItem()?.isTransparentSample) ? true : state.checkerboard;
+        resetFit();
+        render();
+        showChrome();
+      };
+
+      const stopSlideshow = (silent = false) => {
+        if (!state.slideshowActive) return;
+        state.slideshowActive = false;
+        clearInterval(state.slideshowTimer);
+        state.slideshowTimer = 0;
+        render();
+        if (!silent) showToast("已暂停幻灯片播放");
+      };
+
+      const toggleSlideshow = () => {
+        if (state.slideshowActive) {
+          stopSlideshow();
+          return;
+        }
+        if (state.images.length <= 1) {
+          showToast("至少需要 2 张图片才能播放幻灯片");
+          return;
+        }
+        state.slideshowActive = true;
+        clearInterval(state.slideshowTimer);
+        state.slideshowTimer = setInterval(() => {
+          if (state.images.length <= 1) {
+            stopSlideshow(true);
+            return;
+          }
+          stepImage(1);
+        }, SLIDESHOW_MS);
+        render();
+        showChrome();
+        showToast("已开启幻灯片播放（每 3 秒切换）");
+      };
+
+      const rotateBy = (deg) => {
+        if (!currentItem()) return;
+        state.rotation = (state.rotation + deg + 360) % 360;
+        resetFit();
+        render();
+        showToast(deg > 0 ? "已顺时针旋转 90°" : "已逆时针旋转 90°");
+      };
+
+      const toggleTheme = () => {
+        const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = next;
+        el.metaTheme.setAttribute("content", next === "dark" ? "#131314" : "#f8f9fa");
+        showToast(next === "dark" ? "已切换为深色极简主题" : "已切换为浅色极简主题");
+      };
+
+      const showToast = (message, undoFn = null, durationMs = 2400) => {
+        clearTimeout(state.toastTimer);
+        el.toastText.textContent = message;
+        el.toastUndo.hidden = !undoFn;
+        el.toastUndo.onclick = () => {
+          if (undoFn) undoFn();
+          el.toast.hidden = true;
+          clearTimeout(state.toastTimer);
+        };
+        el.toast.hidden = false;
+        state.toastTimer = setTimeout(() => {
+          el.toast.hidden = true;
+          state.lastDeleted = null;
+        }, durationMs);
+      };
+
+      const deleteCurrent = () => {
+        const item = currentItem();
+        if (!item) return;
+        const removedIndex = state.index;
+        const [removed] = state.images.splice(removedIndex, 1);
+        state.lastDeleted = { item: removed, index: removedIndex };
+        if (state.index >= state.images.length) {
+          state.index = Math.max(0, state.images.length - 1);
+        }
+        if (state.images.length <= 1 && state.slideshowActive) {
+          stopSlideshow(true);
+        }
+        state.rotation = 0;
+        resetFit();
+        render();
+        showToast(
+          `已移除「${removed.name}」`,
+          () => {
+            if (!state.lastDeleted) return;
+            state.images.splice(state.lastDeleted.index, 0, state.lastDeleted.item);
+            state.index = state.lastDeleted.index;
+            state.lastDeleted = null;
+            resetFit();
+            render();
+          },
+          4000
+        );
+      };
+
+      const copyCurrent = async () => {
+        const item = currentItem();
+        if (!item) return;
+        try {
+          if (navigator.clipboard && window.ClipboardItem) {
+            const resp = await fetch(item.url);
+            const blob = await resp.blob();
+            const pngBlob = blob.type === "image/png" ? blob : await convertToPngBlob(item.url);
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+            showToast("已复制图片到剪贴板");
+            return;
+          }
+          throw new Error("当前浏览器不支持图片剪贴板写入");
+        } catch {
+          showToast("剪贴板权限受限，已跳过复制");
+        }
+      };
+
+      const convertToPngBlob = (url) =>
+        new Promise((resolve, reject) => {
+          const temp = new Image();
+          temp.onload = () => {
+            const c = document.createElement("canvas");
+            c.width = temp.naturalWidth;
+            c.height = temp.naturalHeight;
+            c.getContext("2d").drawImage(temp, 0, 0);
+            c.toBlob((b) => (b ? resolve(b) : reject(new Error("blob failed"))), "image/png");
+          };
+          temp.onerror = reject;
+          temp.src = url;
+        });
+
+      const toggleFullscreen = async () => {
+        try {
+          if (!document.fullscreenElement) {
+            await document.documentElement.requestFullscreen();
+          } else {
+            await document.exitFullscreen();
+          }
+        } catch {
+          showToast("当前环境不支持切换全屏");
+        }
+      };
+
+      const revokeObjectUrls = (items) => {
+        items.forEach((item) => {
+          if (item.isObjectUrl && item.url) {
+            URL.revokeObjectURL(item.url);
+          }
+        });
+      };
+
+      const loadFiles = (fileList, { replaceGroup = false } = {}) => {
+        const files = Array.from(fileList)
+          .filter(isSupportedImageFile)
+          .sort((a, b) => naturalCmp(a.webkitRelativePath || a.name, b.webkitRelativePath || b.name));
+
+        if (!files.length) {
+          showToast("未检测到受支持的图片文件");
+          return;
+        }
+
+        const added = files.map((file) => {
+          const url = URL.createObjectURL(file);
+          const ext = (file.name.split(".").pop() || "IMG").toUpperCase();
+          return {
+            name: file.name,
+            url,
+            width: 0,
+            height: 0,
+            sizeBytes: file.size,
+            format: ext,
+            isObjectUrl: true,
+          };
+        });
+
+        stopSlideshow(true);
+
+        if (replaceGroup) {
+          revokeObjectUrls(state.images);
+          state.images = added;
+          state.index = 0;
+        } else {
+          const startIdx = state.images.length;
+          state.images.push(...added);
+          state.index = startIdx;
+        }
+
+        state.rotation = 0;
+        state.loadingDone = 0;
+        state.loadingTotal = added.length;
+
+        added.forEach((entry) => {
+          const finishOne = () => {
+            state.loadingDone = Math.min(state.loadingTotal, state.loadingDone + 1);
+            if (currentItem() === entry && entry.width > 0) {
+              resetFit();
+              render();
+            } else {
+              updateProgress();
+            }
+            if (state.loadingDone >= state.loadingTotal) {
+              state.loadingTotal = 0;
+              state.loadingDone = 0;
+              updateProgress();
+            }
+          };
+
+          const probe = new Image();
+          probe.onload = () => {
+            entry.width = probe.naturalWidth;
+            entry.height = probe.naturalHeight;
+            finishOne();
+          };
+          probe.onerror = finishOne;
+          probe.src = entry.url;
+        });
+
+        render();
+        showChrome();
+        showToast(
+          replaceGroup
+            ? `已打开文件夹，共 ${added.length} 张图片`
+            : `已载入 ${added.length} 张图片`
+        );
+      };
+
+      /* ---------------------------------------------------------------
+       * 4. Idle auto-fade for floating chrome
+       * --------------------------------------------------------------- */
+      const showChrome = () => {
+        el.topbar.classList.remove("is-hidden");
+        el.btnPrev.classList.remove("is-hidden");
+        el.btnNext.classList.remove("is-hidden");
+        el.progressBar.classList.remove("is-hidden");
+        el.filmstrip.classList.remove("is-hidden");
+        clearTimeout(state.idleTimer);
+        const keepVisible =
+          !currentItem() ||
+          state.showInfo ||
+          state.dragging ||
+          state.slideshowActive ||
+          (state.loadingTotal > 0 && state.loadingDone < state.loadingTotal);
+        if (!keepVisible) {
+          state.idleTimer = setTimeout(() => {
+            if (
+              !el.topbar.matches(":hover") &&
+              !el.topbar.contains(document.activeElement) &&
+              !el.progressBar.matches(":hover") &&
+              !el.filmstrip.matches(":hover")
+            ) {
+              el.topbar.classList.add("is-hidden");
+              el.btnPrev.classList.add("is-hidden");
+              el.btnNext.classList.add("is-hidden");
+              el.progressBar.classList.add("is-hidden");
+              el.filmstrip.classList.add("is-hidden");
+            }
+          }, IDLE_MS);
+        }
+      };
+
+      /* ---------------------------------------------------------------
+       * 5. Event Bindings
+       * --------------------------------------------------------------- */
+      document.getElementById("btn-open").addEventListener("click", () => el.fileInput.click());
+      document.getElementById("btn-open-folder").addEventListener("click", () => el.folderInput.click());
+      document.getElementById("btn-empty-open").addEventListener("click", () => el.folderInput.click());
+
+      el.fileInput.addEventListener("change", (e) => {
+        loadFiles(e.target.files, { replaceGroup: false });
+        e.target.value = "";
+      });
+      el.folderInput.addEventListener("change", (e) => {
+        loadFiles(e.target.files, { replaceGroup: true });
+        e.target.value = "";
+      });
+
+      document.getElementById("btn-filmstrip").addEventListener("click", () => {
+        state.showFilmstrip = !state.showFilmstrip;
+        render();
+        resetFit();
+        showChrome();
+      });
+
+      el.filmstrip.addEventListener("wheel", (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
+          el.filmstrip.scrollLeft += e.deltaY;
+        }
+      }, { passive: false });
+
+      document.getElementById("btn-prev").addEventListener("click", () => stepImage(-1));
+      document.getElementById("btn-next").addEventListener("click", () => stepImage(1));
+      document.getElementById("btn-slideshow").addEventListener("click", toggleSlideshow);
+      document.getElementById("btn-rot-ccw").addEventListener("click", () => rotateBy(-90));
+      document.getElementById("btn-rot-cw").addEventListener("click", () => rotateBy(90));
+      document.getElementById("btn-fit").addEventListener("click", toggleFitActual);
+      document.getElementById("pm-zoom")?.addEventListener("click", toggleFitActual);
+      document.getElementById("btn-zoom-out")?.addEventListener("click", () => zoomAt(1 / 1.25, window.innerWidth / 2, window.innerHeight / 2));
+      document.getElementById("btn-zoom-in")?.addEventListener("click", () => zoomAt(1.25, window.innerWidth / 2, window.innerHeight / 2));
+      document.getElementById("btn-checker").addEventListener("click", () => {
+        state.checkerboard = !state.checkerboard;
+        render();
+        showChrome();
+      });
+      document.getElementById("btn-theme").addEventListener("click", toggleTheme);
+      document.getElementById("btn-info").addEventListener("click", () => {
+        state.showInfo = !state.showInfo;
+        render();
+        showChrome();
+      });
+      document.getElementById("btn-copy").addEventListener("click", copyCurrent);
+      document.getElementById("btn-delete").addEventListener("click", deleteCurrent);
+      document.getElementById("btn-full").addEventListener("click", toggleFullscreen);
+
+      const winControls = document.getElementById("win-controls");
+      const winSep = document.getElementById("win-sep");
+      const syncWinControlsForFullscreen = () => {
+        const fs = Boolean(document.fullscreenElement);
+        document.querySelector(".app")?.classList.toggle("is-fullscreen", fs);
+        const cur = currentItem();
+        if (cur && state.mode === "fit") {
+          state.zoom = fitZoomFor(cur);
+          state.panX = 0;
+          state.panY = 0;
+          applyTransform();
+        }
+        if (winControls) winControls.style.display = fs ? "none" : "";
+        if (winSep) winSep.style.display = fs ? "none" : "";
+      };
+      document.addEventListener("fullscreenchange", syncWinControlsForFullscreen);
+      document.getElementById("btn-win-min").addEventListener("click", () => {
+        showToast("最小化仅在桌面原生客户端生效");
+      });
+      document.getElementById("btn-win-max").addEventListener("click", toggleFullscreen);
+      document.getElementById("btn-win-close").addEventListener("click", () => {
+        showToast("关闭窗口仅在桌面原生客户端生效");
+      });
+
+
+
+      el.stage.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        showChrome();
+        const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+        zoomAt(factor, e.clientX, e.clientY);
+      }, { passive: false });
+
+      el.stage.addEventListener("dblclick", () => {
+        toggleFitActual();
+        showChrome();
+      });
+
+      el.stage.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || !currentItem()) return;
+        state.dragging = true;
+        state.lastX = e.clientX;
+        state.lastY = e.clientY;
+        el.stage.classList.add("is-dragging");
+        el.stage.setPointerCapture(e.pointerId);
+        showChrome();
+      });
+
+      el.stage.addEventListener("pointermove", (e) => {
+        showChrome();
+        if (!state.dragging) return;
+        state.panX += e.clientX - state.lastX;
+        state.panY += e.clientY - state.lastY;
+        state.lastX = e.clientX;
+        state.lastY = e.clientY;
+        state.mode = "manual";
+        clampPan();
+        applyTransform();
+      });
+
+      const endDrag = () => {
+        state.dragging = false;
+        el.stage.classList.remove("is-dragging");
+        showChrome();
+      };
+      el.stage.addEventListener("pointerup", endDrag);
+      el.stage.addEventListener("pointercancel", endDrag);
+
+      // Drag and drop files or folders
+      let dragDepth = 0;
+      window.addEventListener("dragenter", (e) => {
+        e.preventDefault();
+        dragDepth++;
+        el.dropOverlay.hidden = false;
+      });
+      window.addEventListener("dragover", (e) => e.preventDefault());
+      window.addEventListener("dragleave", () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) el.dropOverlay.hidden = true;
+      });
+      window.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        dragDepth = 0;
+        el.dropOverlay.hidden = true;
+        const { files, replaceGroup } = await extractDroppedFiles(e.dataTransfer);
+        if (files.length) {
+          loadFiles(files, { replaceGroup: replaceGroup || files.length > 1 });
+        }
+      });
+
+      // Keyboard shortcuts (Windows Photo Viewer / Windows Photos compatible + macOS Cmd)
+      window.addEventListener("keydown", (e) => {
+        const mod = e.metaKey || e.ctrlKey;
+        const key = e.key.toLowerCase();
+        showChrome();
+
+        if (mod && e.shiftKey && key === "o") {
+          e.preventDefault();
+          el.folderInput.click();
+          return;
+        }
+        if (mod && key === "o") {
+          e.preventDefault();
+          el.fileInput.click();
+          return;
+        }
+        if (mod && key === "c") {
+          e.preventDefault();
+          copyCurrent();
+          return;
+        }
+        if (mod && key === "p") {
+          e.preventDefault();
+          showToast("正在发送到系统打印…");
+          window.print();
+          return;
+        }
+        if (mod && key === "r") {
+          e.preventDefault();
+          rotateBy(e.shiftKey ? -90 : 90);
+          return;
+        }
+        if (mod && key === "0") {
+          e.preventDefault();
+          resetFit();
+          return;
+        }
+        if (mod && key === "1") {
+          e.preventDefault();
+          setActualSize();
+          return;
+        }
+        if (mod && (e.key === "+" || e.key === "=" || e.code === "NumpadAdd")) {
+          e.preventDefault();
+          zoomAt(1.25, window.innerWidth / 2, window.innerHeight / 2);
+          return;
+        }
+        if (mod && (e.key === "-" || e.code === "NumpadSubtract")) {
+          e.preventDefault();
+          zoomAt(1 / 1.25, window.innerWidth / 2, window.innerHeight / 2);
+          return;
+        }
+        if (e.altKey && e.key === "Enter") {
+          e.preventDefault();
+          state.showInfo = !state.showInfo;
+          render();
+          return;
+        }
+
+        if (e.key === "ArrowLeft" || e.key === "PageUp" || key === "a") {
+          stepImage(-1);
+        } else if (e.key === "ArrowRight" || e.key === "PageDown" || key === "d") {
+          stepImage(1);
+        } else if (e.key === "Home") {
+          jumpToIndex(0);
+        } else if (e.key === "End") {
+          jumpToIndex(state.images.length - 1);
+        } else if (key === "0") {
+          resetFit();
+        } else if (key === "1") {
+          setActualSize();
+        } else if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") {
+          zoomAt(1.25, window.innerWidth / 2, window.innerHeight / 2);
+        } else if (e.key === "-" || e.code === "NumpadSubtract") {
+          zoomAt(1 / 1.25, window.innerWidth / 2, window.innerHeight / 2);
+        } else if (key === "r") {
+          rotateBy(e.shiftKey ? -90 : 90);
+        } else if (key === "f" || e.key === "F11") {
+          e.preventDefault();
+          toggleFullscreen();
+        } else if (key === "F5") {
+          e.preventDefault();
+          toggleSlideshow();
+        } else if (key === "g") {
+          state.showFilmstrip = !state.showFilmstrip;
+          render();
+          resetFit();
+        } else if (key === "t") {
+          state.checkerboard = !state.checkerboard;
+          render();
+        } else if (key === "i") {
+          state.showInfo = !state.showInfo;
+          render();
+        } else if (key === "l") {
+          toggleTheme();
+        } else if (e.key === "Delete") {
+          deleteCurrent();
+        } else if (e.key === "Escape") {
+          if (state.slideshowActive) {
+            stopSlideshow();
+          } else if (document.fullscreenElement) {
+            document.exitFullscreen();
+          } else if (state.showInfo) {
+            state.showInfo = false;
+            render();
+          }
+        }
+      });
+
+      window.addEventListener("resize", () => {
+        if (state.mode === "fit") resetFit();
+        else {
+          clampPan();
+          applyTransform();
+        }
+      });
+
+      resetFit();
+      render();
+      showChrome();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="gMain" x1="80" y1="64" x2="432" y2="448" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4C8DF6"/>
+      <stop offset="1" stop-color="#1A73E8"/>
+    </linearGradient>
+    <linearGradient id="gSun" x1="150" y1="138" x2="218" y2="206" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6EA5FA"/>
+      <stop offset="1" stop-color="#2D7CF0"/>
+    </linearGradient>
+  </defs>
+  <!-- Pure transparent background; viewfinder brackets fill ~86% of canvas -->
+  <g stroke="url(#gMain)" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M52 156v-54a50 50 0 0 1 50-50h54"/>
+    <path d="M356 52h54a50 50 0 0 1 50 50v54"/>
+    <path d="M460 356v54a50 50 0 0 1-50 50h-54"/>
+    <path d="M156 460h-54a50 50 0 0 1-50-50v-54"/>
+  </g>
+  <!-- Sun dot -->
+  <circle cx="176" cy="186" r="38" fill="url(#gSun)"/>
+  <!-- Twin geometric mountains -->
+  <path d="M108 386l108-126 72 82 54-62 62 106H108Z" fill="url(#gMain)"/>
+</svg>

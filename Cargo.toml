@@ -1,0 +1,91 @@
+[package]
+name = "viewrs"
+version = "0.2.14"
+edition = "2024"
+# 自定义源码可用协议（SPDX 标识: LicenseRef-MITNC-1.0）。
+# 按 MITNC-1.0 规范要求，使用 license-file 且不填写 license 字段，避免 SPDX 校验器报错。
+license-file = "LICENSE"
+description = "极简跨平台 GPU 加速图片查看器（基于 Rust + GPUI，Gemini 极简哑光双主题）"
+authors = ["ViewRS Contributors"]
+publish = false
+
+[features]
+default = []
+# 启用 SVG 矢量图解码（基于 resvg，纯 Rust）
+svg = ["dep:resvg"]
+# 启用 JPEG XL (.jxl) 解码（基于 jxl-oxide，纯 Rust）
+jxl = ["dep:jxl-oxide"]
+# 启用 AVIF 解码（注意：在 Windows/Linux 上可能引入额外的依赖链）
+avif = ["image/avif"]
+
+[dependencies]
+# GPUI 已从 Zed 仓库独立发布（Apache-2.0）。
+# 因 pre-1.0 阶段 API 仍在演进，按官方建议锁定精确版本号。
+gpui = "=0.3.0"
+# gpui_platform 负责对接各操作系统窗口与文本后端：
+# - font-kit: macOS 文本渲染
+# - wayland / x11: Linux 与 FreeBSD 窗口后端
+# - Windows 上同时保留以上三个 feature 不会产生副作用（官方 quick-start 推荐写法）
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+
+# 跨平台原生文件/文件夹选择对话框（Windows IFileOpenDialog / macOS NSOpenPanel / Linux XDG Portal）
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
+
+# 通用光栅图片解码（JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA 等）
+# 关闭默认 feature 以减少不必要依赖；如需 AVIF 请启用 `--features avif`。
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "gif",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "tga",
+    "tiff",
+    "webp",
+] }
+
+# 读取 JPEG/TIFF/PNG 等格式的 EXIF 元数据
+kamadak-exif = "0.6"
+
+# 跨平台剪贴板（复制图片像素数据）
+arboard = "3"
+
+# 跨平台移入系统回收站 / 废纸篓（而非硬删除）
+trash = "5"
+
+# 配合 GPUI RenderImage::new(SmallVec<[Frame; 1]>) 构造渲染帧
+smallvec = "1"
+
+# 清晰的结构化错误类型
+thiserror = "2"
+
+# 日志门面与默认终端输出
+log = "0.4"
+env_logger = "0.11"
+
+# 可选格式解码器（默认关闭，避免阻塞首次编译）
+resvg = { version = "0.45", optional = true }
+jxl-oxide = { version = "0.12", optional = true }
+
+[target.'cfg(windows)'.build-dependencies]
+# Windows 构建时将 assets/icon.ico 嵌入 viewrs.exe（macOS / Linux 自动忽略）
+winresource = "0.1"
+
+# Release 优化配置（同时适用于 Windows / macOS / Linux，兼顾启动速度与二进制体积）
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+# ------------------------------------------------------------------------------
+# 可选传递依赖补丁（来自 https://github.com/zed-industries/gpui README）
+# Cargo 会忽略依赖方内部的 [patch] 段；如在 Linux 上遇到事件循环饥饿或 EGL 异常，
+# 可按需取消下方注释并复制到你的环境中验证。
+# ------------------------------------------------------------------------------
+# [patch.crates-io]
+# calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+# khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }

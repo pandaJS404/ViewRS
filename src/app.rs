@@ -1,0 +1,1930 @@
+//! ViewRS 主界面视图与交互控制器（v0.2.14 修复打印/缩放抖动/Toast 自动消失/左上角图标）。
+//!
+//! 采用干净克制的 Gemini 极简设计语言：深色主题（`#131314` 画布、`#1E1F20` 悬浮栏、
+//! `#2F3133` 1px 细边框、`#8AB4F8` 柔和蓝强调色）与浅色主题（`#F8F9FA` 画布、`#FFFFFF` 悬浮栏、
+//! `#DADCE0` 1px 细边框、`#1A73E8` 强调色）。支持静置自动淡出、底部极简进度条、
+//! 幻灯片播放（F5 每 3 秒自动翻图）、`rfd` 打开文件与文件夹、拖放文件/文件夹、
+//! 光标中心滚轮缩放、左键拖拽平移、旋转缓存、EXIF 信息浮层、剪贴板复制与回收站删除。
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use arboard::{Clipboard, ImageData};
+use gpui::{
+    AnyElement, AnyView, App, AppContext, Context, Div, ExternalPaths, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img, px, rgb, svg,
+};
+
+use crate::actions::{
+    ActualSize, CopyImage, Escape, FirstImage, FitWindow, LastImage, NextImage, OpenFile,
+    OpenFolder, PrevImage, PrintImage, RotateCcw, RotateCw, ToggleCheckerboard, ToggleFilmstrip,
+    ToggleFitOrActual, ToggleFullscreen, ToggleInfo, ToggleSlideshow, ToggleTheme, TrashImage,
+    ZoomIn, ZoomOut,
+};
+use crate::cache::{ImageCache, Preloader, THUMBNAIL_MAX_EDGE, ThumbnailCache, ThumbnailLoader};
+use crate::decoder::{self, DecodedImage, Rotation};
+use crate::metadata::ImageMetadata;
+use crate::print;
+use crate::scanner;
+use crate::viewer::{Viewport, ZOOM_STEP};
+
+/// 悬浮顶栏与底部进度条在鼠标静置后自动淡出的超时时间。
+const CHROME_IDLE_TIMEOUT: Duration = Duration::from_millis(2600);
+/// 幻灯片自动播放间隔（3 秒）。
+const SLIDESHOW_INTERVAL: Duration = Duration::from_secs(3);
+/// 普通提示自动消失时长。
+const TOAST_INFO_DURATION: Duration = Duration::from_millis(2800);
+/// 错误提示自动消失时长。
+const TOAST_ERROR_DURATION: Duration = Duration::from_millis(4500);
+
+/// 视觉主题模式（Gemini 极简哑光双主题）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeMode {
+    /// 深色护眼画布（默认 `#131314`）。
+    #[default]
+    Dark,
+    /// 浅色简洁画布（`#F8F9FA`）。
+    Light,
+}
+
+#[derive(Clone, Copy)]
+struct ThemePalette {
+    canvas_bg: u32,
+    surface_bg: u32,
+    border_color: u32,
+    hover_bg: u32,
+    active_bg: u32,
+    text_primary: u32,
+    text_muted: u32,
+    accent: u32,
+    track_bg: u32,
+    checker_bg: u32,
+}
+
+impl ThemeMode {
+    fn palette(self) -> ThemePalette {
+        match self {
+            Self::Dark => ThemePalette {
+                canvas_bg: 0x131314,
+                surface_bg: 0x1e1f20,
+                border_color: 0x2f3133,
+                hover_bg: 0x2b2d30,
+                active_bg: 0x28354a,
+                text_primary: 0xe3e3e3,
+                text_muted: 0x9aa0a6,
+                accent: 0x8ab4f8,
+                track_bg: 0x2f3133,
+                checker_bg: 0x232528,
+            },
+            Self::Light => ThemePalette {
+                canvas_bg: 0xf8f9fa,
+                surface_bg: 0xffffff,
+                border_color: 0xdadce0,
+                hover_bg: 0xf0f4f9,
+                active_bg: 0xe8f0fe,
+                text_primary: 0x1f1f1f,
+                text_muted: 0x5f6368,
+                accent: 0x1a73e8,
+                track_bg: 0xdadce0,
+                checker_bg: 0xe8eaed,
+            },
+        }
+    }
+
+    fn toggle(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
+}
+
+/// ViewRS 根视图状态。
+pub struct ViewRsApp {
+    focus_handle: FocusHandle,
+    files: Vec<PathBuf>,
+    current_index: usize,
+    rotation_turns: u8,
+    current_image: Option<Arc<DecodedImage>>,
+    metadata: Option<ImageMetadata>,
+    cache: ImageCache,
+    preloader: Preloader,
+    thumbs: ThumbnailCache,
+    thumb_loader: ThumbnailLoader,
+    last_thumb_revision: u64,
+    thumb_poll_generation: u64,
+    viewport: Viewport,
+    theme: ThemeMode,
+    show_info: bool,
+    show_checkerboard: bool,
+    show_filmstrip: bool,
+    slideshow_active: bool,
+    slideshow_generation: u64,
+    chrome_visible: bool,
+    last_activity: Instant,
+    is_dragging: bool,
+    last_mouse_pos: Option<Point<Pixels>>,
+    viewport_size: (f32, f32),
+    toast: Option<String>,
+    toast_seq: u64,
+}
+
+impl Focusable for ViewRsApp {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl ViewRsApp {
+    /// 创建主视图，可选传入启动时命令行指定的图片或目录路径。
+    pub fn new(initial_path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let cache = ImageCache::default();
+        let preloader = Preloader::new(cache.clone());
+        let thumbs = ThumbnailCache::default();
+        let thumb_loader = ThumbnailLoader::new(thumbs.clone(), cache.clone());
+        let last_thumb_revision = thumbs.revision();
+        let focus_handle = cx.focus_handle();
+        let viewport_size = current_viewport_size(window);
+
+        let mut app = Self {
+            focus_handle,
+            files: Vec::new(),
+            current_index: 0,
+            rotation_turns: 0,
+            current_image: None,
+            metadata: None,
+            cache,
+            preloader,
+            thumbs,
+            thumb_loader,
+            last_thumb_revision,
+            thumb_poll_generation: 0,
+            viewport: Viewport::new(),
+            theme: ThemeMode::Dark,
+            show_info: false,
+            show_checkerboard: false,
+            show_filmstrip: false,
+            slideshow_active: false,
+            slideshow_generation: 0,
+            chrome_visible: true,
+            last_activity: Instant::now(),
+            is_dragging: false,
+            last_mouse_pos: None,
+            viewport_size,
+            toast: None,
+            toast_seq: 0,
+        };
+
+        if let Some(path) = initial_path {
+            app.open_path(&path, window, cx);
+            app.start_thumb_watcher(window, cx);
+        }
+
+        window.focus(&app.focus_handle, cx);
+        app
+    }
+
+    /// 打开指定图片或文件夹路径。
+    ///
+    /// - 传入单张图片时：自动扫描其所在文件夹内的全部受支持图片，按自然序排列并定位到该图。
+    /// - 传入文件夹时：直接加载该文件夹内全部受支持图片并显示第 1 张。
+    pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.viewport_size = current_viewport_size(window);
+        match scanner::scan_directory(path) {
+            Ok((files, index)) => {
+                self.files = files;
+                self.current_index = index;
+                self.rotation_turns = 0;
+                self.clear_toast(cx);
+                self.mark_active();
+                self.load_current_image(true, cx);
+                self.thumb_loader.schedule(&self.files, self.current_index);
+            }
+            Err(err) => {
+                self.show_toast(format!("扫描目录失败：{err}"), true, cx);
+            }
+        }
+    }
+
+    fn stage_size(&self, window: &Window) -> (f32, f32) {
+        let size = window.viewport_size();
+        if window.is_fullscreen() {
+            return (
+                f32::from(size.width).max(1.0),
+                f32::from(size.height).max(1.0),
+            );
+        }
+        let top_inset = if self.chrome_visible || self.current_image.is_none() {
+            52.0
+        } else {
+            0.0
+        };
+        let bottom_inset = if self.chrome_visible && !self.files.is_empty() {
+            if self.show_filmstrip && self.files.len() >= 2 {
+                104.0
+            } else {
+                40.0
+            }
+        } else {
+            0.0
+        };
+        (
+            f32::from(size.width).max(1.0),
+            (f32::from(size.height) - top_inset - bottom_inset).max(1.0),
+        )
+    }
+
+    fn mark_active(&mut self) {
+        self.last_activity = Instant::now();
+        self.chrome_visible = true;
+    }
+
+    fn clear_toast(&mut self, cx: &mut Context<Self>) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        if self.toast.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn show_toast(&mut self, message: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
+        let raw = message.into();
+        let cleaned = sanitize_toast_message(&raw);
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        let duration = if is_error {
+            TOAST_ERROR_DURATION
+        } else {
+            TOAST_INFO_DURATION
+        };
+        self.toast = Some(cleaned);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(duration).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.toast_seq == seq {
+                    app.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_thumb_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.len() <= 1 || self.thumbs.loaded_count_for(&self.files) >= self.files.len() {
+            return;
+        }
+        self.thumb_poll_generation = self.thumb_poll_generation.wrapping_add(1);
+        let generation = self.thumb_poll_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let keep_going = this.update(cx, |app, cx| {
+                    if app.thumb_poll_generation != generation {
+                        return false;
+                    }
+                    let rev = app.thumbs.revision();
+                    if rev != app.last_thumb_revision {
+                        app.last_thumb_revision = rev;
+                        cx.notify();
+                    }
+                    app.thumbs.loaded_count_for(&app.files) < app.files.len()
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn load_current_image(&mut self, reset_viewport: bool, cx: &mut Context<Self>) {
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            self.current_image = None;
+            self.metadata = None;
+            return;
+        };
+
+        match self.cache.get_or_decode(&path) {
+            Ok(decoded) => {
+                let meta = ImageMetadata::from_path(
+                    &path,
+                    decoded.width,
+                    decoded.height,
+                    &decoded.format_label,
+                );
+                if reset_viewport {
+                    self.viewport.reset_fit(
+                        decoded.width as f32,
+                        decoded.height as f32,
+                        self.viewport_size.0,
+                        self.viewport_size.1,
+                    );
+                }
+                if !self.thumbs.contains(&path) {
+                    let thumb =
+                        decoder::build_thumbnail_render_image(&decoded.rgba, THUMBNAIL_MAX_EDGE);
+                    self.thumbs.insert(path, thumb);
+                }
+                self.current_image = Some(decoded);
+                self.metadata = Some(meta);
+                self.preloader
+                    .schedule_around(&self.files, self.current_index);
+            }
+            Err(err) => {
+                self.current_image = None;
+                self.metadata = None;
+                self.show_toast(err.to_string(), true, cx);
+            }
+        }
+    }
+
+    fn step_image(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.mark_active();
+        if self.files.is_empty() {
+            return;
+        }
+        let len = self.files.len() as isize;
+        let next = (self.current_index as isize + delta).rem_euclid(len) as usize;
+        if next != self.current_index {
+            self.current_index = next;
+            self.rotation_turns = 0;
+            self.clear_toast(cx);
+            self.load_current_image(true, cx);
+            cx.notify();
+        }
+    }
+
+    fn jump_to_index(&mut self, target: usize, cx: &mut Context<Self>) {
+        self.mark_active();
+        if self.files.is_empty() {
+            return;
+        }
+        let clamped = target.min(self.files.len() - 1);
+        if clamped != self.current_index {
+            self.current_index = clamped;
+            self.rotation_turns = 0;
+            self.clear_toast(cx);
+            self.load_current_image(true, cx);
+            cx.notify();
+        }
+    }
+
+    /// 打开单张图片对话框（选择后自动加载同文件夹内的全部受支持图片）。
+    fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        let exts = scanner::supported_extensions();
+        let task = cx.background_executor().spawn(async move {
+            rfd::FileDialog::new()
+                .set_title("打开图片")
+                .add_filter("受支持的图片", &exts)
+                .pick_file()
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(path) = task.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.open_path(&path, window, cx);
+                app.start_thumb_watcher(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 打开文件夹对话框并加载该文件夹内全部受支持图片。
+    fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        let task = cx
+            .background_executor()
+            .spawn(async move { rfd::FileDialog::new().set_title("打开文件夹").pick_folder() });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(path) = task.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.open_path(&path, window, cx);
+                app.start_thumb_watcher(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        if self.files.len() <= 1 {
+            self.show_toast("至少需要 2 张图片才能播放幻灯片", false, cx);
+            return;
+        }
+        self.slideshow_active = !self.slideshow_active;
+        self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
+        let generation = self.slideshow_generation;
+
+        if self.slideshow_active {
+            self.show_toast(
+                "已开始幻灯片播放（每 3 秒自动切换，按 F5 或 Esc 停止）",
+                false,
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(SLIDESHOW_INTERVAL).await;
+                    let keep_going = this.update(cx, |app, cx| {
+                        if !app.slideshow_active || app.slideshow_generation != generation {
+                            return false;
+                        }
+                        if app.files.len() > 1 {
+                            app.step_image(1, cx);
+                        }
+                        true
+                    });
+                    if !matches!(keep_going, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        } else {
+            self.show_toast("已暂停幻灯片播放", false, cx);
+        }
+        cx.notify();
+    }
+
+    fn rotate_current(&mut self, direction: Rotation, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(image) = self.current_image.as_ref().cloned() else {
+            return;
+        };
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+
+        let next_turns = match direction {
+            Rotation::Cw90 => (self.rotation_turns + 1) % 4,
+            Rotation::Ccw90 => (self.rotation_turns + 3) % 4,
+        };
+        let rotated = self
+            .cache
+            .get_or_rotate(&path, &image, next_turns, direction);
+        self.rotation_turns = next_turns;
+
+        // 旋转后重新测量实际可用画布尺寸，确保交换宽高后的自适应缩放与居中准确。
+        let stage_size = self.stage_size(window);
+        self.viewport_size = stage_size;
+        self.viewport.reset_fit(
+            rotated.width as f32,
+            rotated.height as f32,
+            stage_size.0,
+            stage_size.1,
+        );
+        if let Some(meta) = self.metadata.as_mut() {
+            meta.width = rotated.width;
+            meta.height = rotated.height;
+        }
+        self.current_image = Some(rotated);
+        self.show_toast(
+            match direction {
+                Rotation::Cw90 => "已顺时针旋转 90°",
+                Rotation::Ccw90 => "已逆时针旋转 90°",
+            },
+            false,
+            cx,
+        );
+        window.refresh();
+        cx.notify();
+    }
+
+    fn copy_current_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(image) = self.current_image.as_ref() else {
+            return;
+        };
+        let bytes = image.rgba.as_raw();
+        let img_data = ImageData {
+            width: image.width as usize,
+            height: image.height as usize,
+            bytes: Cow::Borrowed(bytes),
+        };
+        match Clipboard::new().and_then(|mut cb| cb.set_image(img_data)) {
+            Ok(()) => self.show_toast("已复制图片到剪贴板", false, cx),
+            Err(err) => {
+                log::warn!("复制图片到剪贴板失败: {err}");
+                self.show_toast(format!("剪贴板暂不可用：{err}"), true, cx);
+            }
+        }
+    }
+
+    fn print_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        let (Some(path), Some(image)) = (
+            self.files.get(self.current_index).cloned(),
+            self.current_image.clone(),
+        ) else {
+            self.show_toast(print::PrintError::NoImage.to_string(), true, cx);
+            return;
+        };
+        let rotation_turns = self.rotation_turns;
+        self.show_toast("正在发送到系统打印…", false, cx);
+
+        let task = cx
+            .background_executor()
+            .spawn(async move { print::print_image(&path, &image, rotation_turns) });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.mark_active();
+                match result {
+                    Ok(message) => app.show_toast(message, false, cx),
+                    Err(err) => app.show_toast(err.to_string(), true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn trash_current(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("图片")
+            .to_owned();
+
+        match trash::delete(&path) {
+            Ok(()) => {
+                self.cache.invalidate_path(&path);
+                self.thumbs.invalidate_path(&path);
+                self.files.remove(self.current_index);
+                self.rotation_turns = 0;
+                if self.files.is_empty() {
+                    self.slideshow_active = false;
+                    self.current_index = 0;
+                    self.current_image = None;
+                    self.metadata = None;
+                } else {
+                    if self.current_index >= self.files.len() {
+                        self.current_index = self.files.len() - 1;
+                    }
+                    self.load_current_image(true, cx);
+                }
+                self.show_toast(
+                    format!("已将「{name}」移入系统回收站，可在回收站中还原"),
+                    false,
+                    cx,
+                );
+            }
+            Err(err) => {
+                self.show_toast(format!("移入回收站失败：{err}"), true, cx);
+            }
+        }
+    }
+
+    fn set_fit_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        self.viewport_size = self.stage_size(window);
+        let Some(image) = self.current_image.as_ref() else {
+            return;
+        };
+        self.viewport.reset_fit(
+            image.width as f32,
+            image.height as f32,
+            self.viewport_size.0,
+            self.viewport_size.1,
+        );
+        cx.notify();
+    }
+
+    fn set_actual_size(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        self.viewport_size = self.stage_size(window);
+        let Some(image) = self.current_image.as_ref() else {
+            return;
+        };
+        self.viewport.reset_fit(
+            image.width as f32,
+            image.height as f32,
+            self.viewport_size.0,
+            self.viewport_size.1,
+        );
+        self.viewport.toggle_fit_or_actual(
+            image.width as f32,
+            image.height as f32,
+            self.viewport_size.0,
+            self.viewport_size.1,
+        );
+        cx.notify();
+    }
+
+    fn toggle_fit_actual(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        self.viewport_size = self.stage_size(window);
+        let Some(image) = self.current_image.as_ref() else {
+            return;
+        };
+        self.viewport.toggle_fit_or_actual(
+            image.width as f32,
+            image.height as f32,
+            self.viewport_size.0,
+            self.viewport_size.1,
+        );
+        cx.notify();
+    }
+
+    fn zoom_center(&mut self, factor: f32, window: &Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        self.viewport_size = self.stage_size(window);
+        let Some(image) = self.current_image.as_ref() else {
+            return;
+        };
+        let (view_w, view_h) = self.viewport_size;
+        self.viewport.zoom_at(
+            factor,
+            view_w * 0.5,
+            view_h * 0.5,
+            image.width as f32,
+            image.height as f32,
+            view_w,
+            view_h,
+        );
+        cx.notify();
+    }
+
+    /// Esc 优先级：退出幻灯片 → 退出全屏 → 关闭信息浮层 → 关闭提示。
+    fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        if self.slideshow_active {
+            self.slideshow_active = false;
+            self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
+            self.show_toast("已退出幻灯片播放", false, cx);
+            return;
+        }
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+            return;
+        }
+        if self.show_info {
+            self.show_info = false;
+            cx.notify();
+            return;
+        }
+        if self.toast.is_some() {
+            self.clear_toast(cx);
+        }
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(image) = self.current_image.as_ref() else {
+            return;
+        };
+        let stage_top = if !window.is_fullscreen() && self.chrome_visible {
+            52.0
+        } else {
+            0.0
+        };
+        self.viewport_size = self.stage_size(window);
+        let delta_y = match event.delta {
+            ScrollDelta::Lines(point) => point.y,
+            ScrollDelta::Pixels(point) => f32::from(point.y) / 40.0,
+        };
+        if delta_y.abs() < f32::EPSILON {
+            return;
+        }
+        let factor = if delta_y > 0.0 {
+            1.12_f32
+        } else {
+            1.0 / 1.12_f32
+        };
+        let stage_cursor_y =
+            (f32::from(event.position.y) - stage_top).clamp(0.0, self.viewport_size.1);
+        self.viewport.zoom_at(
+            factor,
+            f32::from(event.position.x),
+            stage_cursor_y,
+            image.width as f32,
+            image.height as f32,
+            self.viewport_size.0,
+            self.viewport_size.1,
+        );
+        cx.notify();
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mark_active();
+        if event.click_count >= 2 && self.current_image.is_some() {
+            self.toggle_fit_actual(_window, cx);
+            return;
+        }
+        self.is_dragging = true;
+        self.last_mouse_pos = Some(event.position);
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was_hidden = !self.chrome_visible;
+        self.mark_active();
+        if self.is_dragging
+            && let (Some(prev), Some(image)) = (self.last_mouse_pos, self.current_image.as_ref())
+        {
+            let dx = f32::from(event.position.x - prev.x);
+            let dy = f32::from(event.position.y - prev.y);
+            self.viewport.pan_by(
+                dx,
+                dy,
+                image.width as f32,
+                image.height as f32,
+                self.viewport_size.0,
+                self.viewport_size.1,
+            );
+            self.last_mouse_pos = Some(event.position);
+            cx.notify();
+            return;
+        }
+        self.last_mouse_pos = Some(event.position);
+        if was_hidden {
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.is_dragging = false;
+        self.last_mouse_pos = None;
+    }
+
+    fn render_top_bar(
+        &self,
+        palette: ThemePalette,
+        is_fullscreen: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let rot_deg = (self.rotation_turns % 4) as u16 * 90;
+        let active_meta = self.metadata.as_ref().map(|m| {
+            let summary = if rot_deg != 0 {
+                format!(
+                    "{} × {}  ·  {}%  ·  {rot_deg}°",
+                    m.width,
+                    m.height,
+                    self.viewport.zoom_percent()
+                )
+            } else {
+                format!(
+                    "{} × {}  ·  {}%",
+                    m.width,
+                    m.height,
+                    self.viewport.zoom_percent()
+                )
+            };
+            (m.file_name.clone(), summary)
+        });
+
+        let theme_icon = match self.theme {
+            ThemeMode::Dark => "icons/sun.svg",
+            ThemeMode::Light => "icons/moon.svg",
+        };
+        let theme_tip = match self.theme {
+            ThemeMode::Dark => "切换浅色主题（L）",
+            ThemeMode::Light => "切换深色主题（L）",
+        };
+        let play_icon = if self.slideshow_active {
+            "icons/pause.svg"
+        } else {
+            "icons/play.svg"
+        };
+        let play_tip = if self.slideshow_active {
+            "暂停幻灯片（F5）"
+        } else {
+            "幻灯片播放（F5）"
+        };
+        let full_icon = if is_fullscreen {
+            "icons/minimize.svg"
+        } else {
+            "icons/maximize.svg"
+        };
+        let full_tip = if is_fullscreen {
+            "退出全屏（F11）"
+        } else {
+            "全屏（F11）"
+        };
+        #[cfg(target_os = "macos")]
+        let open_tip = "打开图片（⌘O）";
+        #[cfg(not(target_os = "macos"))]
+        let open_tip = "打开图片（Ctrl+O）";
+        #[cfg(target_os = "macos")]
+        let open_dir_tip = "打开文件夹（⇧⌘O）";
+        #[cfg(not(target_os = "macos"))]
+        let open_dir_tip = "打开文件夹（Ctrl+Shift+O）";
+        #[cfg(target_os = "macos")]
+        let copy_tip = "复制图片（⌘C）";
+        #[cfg(not(target_os = "macos"))]
+        let copy_tip = "复制图片（Ctrl+C）";
+        #[cfg(target_os = "macos")]
+        let print_tip = "打印（⌘P）";
+        #[cfg(not(target_os = "macos"))]
+        let print_tip = "打印（Ctrl+P）";
+
+        let theme = self.theme;
+
+        #[cfg(target_os = "macos")]
+        let left_pad = if is_fullscreen { px(20.0) } else { px(76.0) };
+        #[cfg(not(target_os = "macos"))]
+        let left_pad = px(20.0);
+
+        #[cfg(not(target_os = "macos"))]
+        let right_pad = if is_fullscreen { px(20.0) } else { px(0.0) };
+        #[cfg(target_os = "macos")]
+        let right_pad = px(20.0);
+
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .h_full()
+            .gap_1()
+            .flex_shrink_0()
+            .child(toolbar_icon_button(
+                "open",
+                "icons/file-image.svg",
+                open_tip,
+                theme,
+                palette,
+                false,
+                cx.listener(|this, _, w, cx| {
+                    this.open_file_dialog(w, cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "open-dir",
+                "icons/folder.svg",
+                open_dir_tip,
+                theme,
+                palette,
+                false,
+                cx.listener(|this, _, w, cx| {
+                    this.open_folder_dialog(w, cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "play",
+                play_icon,
+                play_tip,
+                theme,
+                palette,
+                self.slideshow_active,
+                cx.listener(|this, _, w, cx| {
+                    this.toggle_slideshow(w, cx);
+                }),
+            ))
+            .child(toolbar_divider(palette))
+            .child(toolbar_icon_button(
+                "rot-ccw",
+                "icons/rotate-ccw.svg",
+                "逆时针旋转（Shift+R）",
+                theme,
+                palette,
+                false,
+                cx.listener(|this, _, w, cx| {
+                    this.rotate_current(Rotation::Ccw90, w, cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "rot-cw",
+                "icons/rotate-cw.svg",
+                "顺时针旋转（R）",
+                theme,
+                palette,
+                false,
+                cx.listener(|this, _, w, cx| {
+                    this.rotate_current(Rotation::Cw90, w, cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "fit",
+                "icons/actual-size.svg",
+                "实际尺寸 1:1 / 适应窗口（0 / 1）",
+                theme,
+                palette,
+                false,
+                cx.listener(|this, _, w, cx| {
+                    this.toggle_fit_actual(w, cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "grid",
+                "icons/grid-2x2.svg",
+                "透明底纹（T）",
+                theme,
+                palette,
+                self.show_checkerboard,
+                cx.listener(|this, _, _, cx| {
+                    this.show_checkerboard = !this.show_checkerboard;
+                    cx.notify();
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "info",
+                "icons/info.svg",
+                "图片信息（I / Alt+Enter）",
+                theme,
+                palette,
+                self.show_info,
+                cx.listener(|this, _, _, cx| {
+                    this.show_info = !this.show_info;
+                    cx.notify();
+                }),
+            ))
+            .child(toolbar_divider(palette))
+            .child(toolbar_icon_button(
+                "theme",
+                theme_icon,
+                theme_tip,
+                theme,
+                palette,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.theme = this.theme.toggle();
+                    cx.notify();
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "copy",
+                "icons/copy.svg",
+                copy_tip,
+                theme,
+                palette,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.copy_current_to_clipboard(cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "print",
+                "icons/printer.svg",
+                print_tip,
+                theme,
+                palette,
+                false,
+                cx.listener(|this, _, w, cx| {
+                    this.print_current(w, cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "trash",
+                "icons/trash-2.svg",
+                "移入回收站（Delete）",
+                theme,
+                palette,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.trash_current(cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "full",
+                full_icon,
+                full_tip,
+                theme,
+                palette,
+                is_fullscreen,
+                cx.listener(|_, _, w, _| {
+                    w.toggle_fullscreen();
+                }),
+            ));
+
+        #[cfg(not(target_os = "macos"))]
+        if !is_fullscreen {
+            actions = actions.child(toolbar_divider(palette)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h_full()
+                    .child(window_control_button(
+                        "win-min",
+                        "icons/minus.svg",
+                        "最小化",
+                        theme,
+                        WindowControlArea::Min,
+                        palette,
+                        false,
+                        cx.listener(|_, _, w, _| w.minimize_window()),
+                    ))
+                    .child(window_control_button(
+                        "win-max",
+                        "icons/square.svg",
+                        "最大化 / 还原",
+                        theme,
+                        WindowControlArea::Max,
+                        palette,
+                        false,
+                        cx.listener(|_, _, w, _| w.zoom_window()),
+                    ))
+                    .child(window_control_button(
+                        "win-close",
+                        "icons/x.svg",
+                        "关闭",
+                        theme,
+                        WindowControlArea::Close,
+                        palette,
+                        true,
+                        cx.listener(|_, _, w, _| w.remove_window()),
+                    )),
+            );
+        }
+
+        div()
+            .id("top-bar")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(52.0))
+            .pl(left_pad)
+            .pr(right_pad)
+            .flex()
+            .items_center()
+            .gap_3()
+            .bg(rgb(palette.surface_bg))
+            .border_b_1()
+            .border_color(rgb(palette.border_color))
+            .text_xs()
+            .text_color(rgb(palette.text_primary))
+            .child({
+                let mut left = div().flex().items_center().gap_3().min_w_0().child(
+                    div()
+                        .id("app-logo")
+                        .tooltip(build_tooltip("ViewRS", theme))
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(img("app-icon.png").w(px(20.0)).h(px(20.0)).flex_shrink_0()),
+                );
+                if let Some((file_name, meta_summary)) = active_meta {
+                    left = left
+                        .child(toolbar_divider(palette))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate()
+                                .child(file_name),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(palette.text_muted))
+                                .flex_shrink_0()
+                                .child(meta_summary),
+                        );
+                }
+                left
+            })
+            // 仅将中间空白区设为系统拖拽/双击区，避免误触发两侧按钮点击。
+            .child(
+                div()
+                    .id("titlebar-drag-region")
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(24.0))
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, |event, window, _cx| {
+                        if event.click_count >= 2 {
+                            window.titlebar_double_click();
+                        }
+                    }),
+            )
+            .child(actions)
+    }
+
+    fn render_bottom_progress(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let total = self.files.len().max(1);
+        let current = (self.current_index + 1).min(total);
+        let ratio = (current as f32 / total as f32).clamp(0.0, 1.0);
+        let thumb_loaded = self.thumbs.loaded_count_for(&self.files);
+        let bar_total_w = 112.0_f32;
+        let fill_w = (bar_total_w * ratio).max(4.0);
+        let zoom_pct = format!("{}%", self.viewport.zoom_percent());
+
+        let status_label = if self.slideshow_active {
+            format!("幻灯片播放 · {current} / {total}")
+        } else if self.files.len() >= 2 && thumb_loaded < total {
+            format!("缓冲 {thumb_loaded} / {total}")
+        } else {
+            format!("{current} / {total}")
+        };
+
+        let mut left_group = div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .gap_3()
+            .min_w_0()
+            .child(
+                div()
+                    .id("filmstrip-toggle")
+                    .tooltip(build_tooltip("缩略图（G）", self.theme))
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(move |style| {
+                        style.bg(rgb(if self.show_filmstrip && self.files.len() >= 2 {
+                            palette.active_bg
+                        } else {
+                            palette.hover_bg
+                        }))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.mark_active();
+                        this.show_filmstrip = !this.show_filmstrip;
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/images.svg")
+                            .size(px(15.0))
+                            .text_color(rgb(if self.show_filmstrip && self.files.len() >= 2 {
+                                palette.accent
+                            } else {
+                                palette.text_muted
+                            })),
+                    ),
+            );
+
+        if let Some(meta) = self.metadata.as_ref() {
+            let mut summary = format!(
+                "{}  ·  {} × {}  ·  {}",
+                meta.format_label, meta.width, meta.height, meta.file_size
+            );
+            let rot_deg = (self.rotation_turns % 4) as u16 * 90;
+            if rot_deg != 0 {
+                summary.push_str(&format!("  ·  {rot_deg}°"));
+            }
+            left_group = left_group.child(
+                div()
+                    .text_color(rgb(palette.text_muted))
+                    .truncate()
+                    .child(summary),
+            );
+        }
+
+        let center_group = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .min_w(px(48.0))
+                    .flex()
+                    .justify_end()
+                    .whitespace_nowrap()
+                    .text_color(rgb(palette.text_muted))
+                    .child(status_label),
+            )
+            .child(
+                div()
+                    .w(px(bar_total_w))
+                    .h(px(3.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(rgb(palette.track_bg))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(fill_w))
+                            .rounded_full()
+                            .bg(rgb(palette.accent)),
+                    ),
+            );
+
+        let right_group = div()
+            .flex()
+            .flex_1()
+            .min_w(px(120.0))
+            .items_center()
+            .justify_end()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("zoom-out-btn")
+                            .tooltip(build_tooltip("缩小（-）", self.theme))
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.zoom_center(1.0 / ZOOM_STEP, w, cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/minus.svg")
+                                    .size(px(14.0))
+                                    .flex_shrink_0()
+                                    .text_color(rgb(palette.text_primary)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("zoom-toggle-btn")
+                            .tooltip(build_tooltip("切换缩放比例（0 / 1）", self.theme))
+                            .h(px(28.0))
+                            .w(px(56.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                            .text_color(rgb(palette.text_primary))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.toggle_fit_actual(w, cx);
+                            }))
+                            .child(zoom_pct),
+                    )
+                    .child(
+                        div()
+                            .id("zoom-in-btn")
+                            .tooltip(build_tooltip("放大（+）", self.theme))
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.zoom_center(ZOOM_STEP, w, cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/plus.svg")
+                                    .size(px(14.0))
+                                    .flex_shrink_0()
+                                    .text_color(rgb(palette.text_primary)),
+                            ),
+                    ),
+            );
+
+        div()
+            .id("bottom-status-bar")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(40.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .bg(rgb(palette.surface_bg))
+            .border_t_1()
+            .border_color(rgb(palette.border_color))
+            .text_xs()
+            .text_color(rgb(palette.text_primary))
+            .child(left_group)
+            .child(center_group)
+            .child(right_group)
+    }
+
+    fn render_filmstrip(&self, palette: ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut strip = div()
+            .id("filmstrip")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .absolute()
+            .bottom(px(48.0))
+            .max_w(px(760.0))
+            .p(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .rounded_xl()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .overflow_hidden();
+
+        for (idx, path) in self.files.iter().enumerate() {
+            let is_active = idx == self.current_index;
+            let border_color = if is_active {
+                palette.accent
+            } else {
+                palette.border_color
+            };
+            let thumb = self.thumbs.get(path).or_else(|| {
+                self.cache
+                    .get_rotated(path, 0)
+                    .map(|d| Arc::clone(&d.render_image))
+            });
+
+            let mut item = div()
+                .id(("thumb", idx))
+                .w(px(64.0))
+                .h(px(44.0))
+                .flex_shrink_0()
+                .rounded(px(6.0))
+                .overflow_hidden()
+                .cursor_pointer()
+                .bg(rgb(palette.checker_bg))
+                .border_2()
+                .border_color(rgb(border_color))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.jump_to_index(idx, cx);
+                }));
+
+            if let Some(render_image) = thumb {
+                item = item.child(img(render_image).size_full());
+            }
+
+            strip = strip.child(item);
+        }
+
+        strip
+    }
+
+    fn render_info_overlay(&self, palette: ThemePalette) -> AnyElement {
+        let Some(meta) = self.metadata.as_ref() else {
+            return div().into_any_element();
+        };
+
+        let mut panel = div()
+            .id("info-overlay")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .absolute()
+            .top(px(68.0))
+            .right_4()
+            .w(px(276.0))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded_xl()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .text_xs()
+            .text_color(rgb(palette.text_primary))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .mb_1()
+                    .child("图片信息"),
+            )
+            .child(info_row("文件名", &meta.file_name, palette))
+            .child(info_row(
+                "尺寸",
+                &format!("{} × {} px", meta.width, meta.height),
+                palette,
+            ))
+            .child(info_row("体积", &meta.file_size, palette))
+            .child(info_row("格式", &meta.format_label, palette));
+
+        if let Some(ref camera) = meta.camera {
+            panel = panel.child(info_row("相机", camera, palette));
+        }
+        if let Some(ref lens) = meta.lens {
+            panel = panel.child(info_row("镜头", lens, palette));
+        }
+        if let Some(ref aperture) = meta.aperture {
+            panel = panel.child(info_row("光圈", aperture, palette));
+        }
+        if let Some(ref shutter) = meta.shutter_speed {
+            panel = panel.child(info_row("快门", shutter, palette));
+        }
+        if let Some(ref iso) = meta.iso {
+            panel = panel.child(info_row("ISO", iso, palette));
+        }
+        if let Some(ref taken_at) = meta.taken_at {
+            panel = panel.child(info_row("拍摄时间", taken_at, palette));
+        }
+        if let Some(ref orientation) = meta.orientation {
+            panel = panel.child(info_row("原始方向", orientation, palette));
+        }
+
+        panel.into_any_element()
+    }
+
+    fn render_empty_state(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .text_color(rgb(palette.text_muted))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(palette.text_primary))
+                    .child("拖放图片或文件夹到窗口，或点击下方按钮打开"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .child("打开单图自动加载同文件夹全部图片 · 兼容 Windows 照片全部标准快捷键"),
+            )
+            .child({
+                let primary_fg = match self.theme {
+                    ThemeMode::Dark => 0x131314,
+                    ThemeMode::Light => 0xffffff,
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .mt_1()
+                    .child(
+                        div()
+                            .id("empty-open-btn")
+                            .h(px(38.0))
+                            .px_5()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(rgb(palette.accent))
+                            .hover(move |style| style.opacity(0.9))
+                            .cursor_pointer()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(primary_fg))
+                            .on_click(cx.listener(|this, _, w, cx| this.open_file_dialog(w, cx)))
+                            .child("打开图片…"),
+                    )
+                    .child(
+                        div()
+                            .id("empty-folder-btn")
+                            .h(px(38.0))
+                            .px_5()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(rgb(palette.surface_bg))
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                            .cursor_pointer()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(palette.text_primary))
+                            .on_click(cx.listener(|this, _, w, cx| this.open_folder_dialog(w, cx)))
+                            .child("打开文件夹…"),
+                    )
+            })
+    }
+}
+
+impl Render for ViewRsApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.theme.palette();
+        let is_fullscreen = window.is_fullscreen();
+        let canvas_bg = if is_fullscreen {
+            0x000000
+        } else {
+            palette.canvas_bg
+        };
+
+        if self.current_image.is_some()
+            && !self.show_info
+            && !self.is_dragging
+            && !self.slideshow_active
+            && self.last_activity.elapsed() > CHROME_IDLE_TIMEOUT
+        {
+            self.chrome_visible = false;
+        }
+
+        let new_size = self.stage_size(window);
+        if (new_size.0 - self.viewport_size.0).abs() > 0.5
+            || (new_size.1 - self.viewport_size.1).abs() > 0.5
+        {
+            self.viewport_size = new_size;
+            if let Some(image) = self.current_image.as_ref() {
+                self.viewport.on_resize(
+                    image.width as f32,
+                    image.height as f32,
+                    new_size.0,
+                    new_size.1,
+                );
+            }
+        }
+
+        let mut canvas = div()
+            .id("viewrs-root")
+            .key_context("ViewRs")
+            .track_focus(&self.focus_handle)
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(canvas_bg))
+            .on_action(cx.listener(|this, _: &OpenFile, w, cx| this.open_file_dialog(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder_dialog(w, cx)))
+            .on_action(cx.listener(|this, _: &PrevImage, _, cx| this.step_image(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextImage, _, cx| this.step_image(1, cx)))
+            .on_action(cx.listener(|this, _: &FirstImage, _, cx| this.jump_to_index(0, cx)))
+            .on_action(cx.listener(|this, _: &LastImage, _, cx| {
+                let last = this.files.len().saturating_sub(1);
+                this.jump_to_index(last, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FitWindow, w, cx| this.set_fit_window(w, cx)))
+            .on_action(cx.listener(|this, _: &ActualSize, w, cx| this.set_actual_size(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleFitOrActual, w, cx| this.toggle_fit_actual(w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ZoomIn, w, cx| this.zoom_center(ZOOM_STEP, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &ZoomOut, w, cx| this.zoom_center(1.0 / ZOOM_STEP, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &RotateCw, w, cx| {
+                this.rotate_current(Rotation::Cw90, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RotateCcw, w, cx| {
+                this.rotate_current(Rotation::Ccw90, w, cx);
+            }))
+            .on_action(cx.listener(|_, _: &ToggleFullscreen, w, _| w.toggle_fullscreen()))
+            .on_action(cx.listener(|this, _: &ToggleSlideshow, w, cx| {
+                this.toggle_slideshow(w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Escape, w, cx| this.handle_escape(w, cx)))
+            .on_action(cx.listener(|this, _: &CopyImage, _, cx| {
+                this.copy_current_to_clipboard(cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrintImage, w, cx| this.print_current(w, cx)))
+            .on_action(cx.listener(|this, _: &TrashImage, _, cx| this.trash_current(cx)))
+            .on_action(cx.listener(|this, _: &ToggleInfo, _, cx| {
+                this.mark_active();
+                this.show_info = !this.show_info;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleCheckerboard, _, cx| {
+                this.mark_active();
+                this.show_checkerboard = !this.show_checkerboard;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| {
+                this.mark_active();
+                this.theme = this.theme.toggle();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFilmstrip, _, cx| {
+                this.mark_active();
+                this.show_filmstrip = !this.show_filmstrip;
+                cx.notify();
+            }))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, w, cx| {
+                if let Some(first) = paths.paths().first() {
+                    this.open_path(first, w, cx);
+                    this.start_thumb_watcher(w, cx);
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up));
+
+        if let Some(image) = self.current_image.as_ref() {
+            let top_inset = if is_fullscreen {
+                0.0
+            } else if self.chrome_visible {
+                52.0
+            } else {
+                0.0
+            };
+            let bottom_inset = if is_fullscreen {
+                0.0
+            } else if self.chrome_visible && !self.files.is_empty() {
+                if self.show_filmstrip && self.files.len() >= 2 {
+                    104.0
+                } else {
+                    40.0
+                }
+            } else {
+                0.0
+            };
+
+            let draw_w = image.width as f32 * self.viewport.zoom();
+            let draw_h = image.height as f32 * self.viewport.zoom();
+            // 使用唯一键 (当前索引, 旋转次数) 避免 GPUI 复用未旋转的旧布局或纹理节点。
+            let frame_id = (
+                "image-frame",
+                self.current_index.wrapping_mul(8) + usize::from(self.rotation_turns % 4),
+            );
+
+            let mut frame = div()
+                .id(frame_id)
+                .relative()
+                .flex_shrink_0()
+                .left(px(self.viewport.pan_x()))
+                .top(px(self.viewport.pan_y()))
+                .w(px(draw_w))
+                .h(px(draw_h));
+
+            if self.show_checkerboard {
+                frame = frame
+                    .bg(rgb(palette.checker_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color));
+            }
+
+            frame = frame.child(img(Arc::clone(&image.render_image)).size_full());
+
+            // 独立 Flex 画布舞台：pan_x / pan_y 为 0 时严格水平垂直居中，不再依赖易陈旧的绝对坐标。
+            let stage = div()
+                .absolute()
+                .top(px(top_inset))
+                .bottom(px(bottom_inset))
+                .left_0()
+                .right_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(frame);
+
+            canvas = canvas.child(stage);
+        } else {
+            canvas = canvas.child(self.render_empty_state(palette, cx));
+        }
+
+        if self.chrome_visible || self.current_image.is_none() {
+            canvas = canvas.child(self.render_top_bar(palette, window.is_fullscreen(), cx));
+            if !self.files.is_empty() {
+                if self.show_filmstrip && self.files.len() >= 2 {
+                    canvas = canvas.child(self.render_filmstrip(palette, cx));
+                }
+                canvas = canvas.child(self.render_bottom_progress(palette, cx));
+            }
+        }
+
+        if self.show_info && self.metadata.is_some() {
+            canvas = canvas.child(self.render_info_overlay(palette));
+        }
+
+        if let Some(ref message) = self.toast {
+            canvas = canvas.child(
+                div()
+                    .id("toast-pill")
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.clear_toast(cx);
+                    }))
+                    .absolute()
+                    .bottom(px(if self.show_filmstrip && self.files.len() >= 2 {
+                        112.0
+                    } else {
+                        48.0
+                    }))
+                    .max_w(px(560.0))
+                    .px_4()
+                    .py_2()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .rounded_full()
+                    .bg(rgb(palette.surface_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .text_xs()
+                    .text_color(rgb(palette.text_primary))
+                    .child(message.clone()),
+            );
+        }
+
+        canvas
+    }
+}
+
+/// 将多行或超长提示清洗为单行文本（最多 96 字符），避免错误日志撑爆底部气泡。
+fn sanitize_toast_message(raw: &str) -> String {
+    let line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut chars = line.chars();
+    let truncated: String = chars.by_ref().take(96).collect();
+    if chars.next().is_some() {
+        format!("{truncated}…")
+    } else {
+        truncated
+    }
+}
+
+fn current_viewport_size(window: &Window) -> (f32, f32) {
+    let size = window.viewport_size();
+    (
+        f32::from(size.width).max(1.0),
+        (f32::from(size.height) - 92.0).max(1.0),
+    )
+}
+
+fn toolbar_divider(palette: ThemePalette) -> Div {
+    div()
+        .w(px(1.0))
+        .h(px(18.0))
+        .mx_1()
+        .flex_shrink_0()
+        .bg(rgb(palette.border_color))
+}
+
+struct SimpleTooltip {
+    text: &'static str,
+    theme: ThemeMode,
+}
+
+impl Render for SimpleTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (bg, fg, border) = match self.theme {
+            ThemeMode::Dark => (0x282a2c, 0xe3e3e3, 0x3c4043),
+            ThemeMode::Light => (0x1f1f1f, 0xffffff, 0x1f1f1f),
+        };
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(rgb(bg))
+            .border_1()
+            .border_color(rgb(border))
+            .text_xs()
+            .text_color(rgb(fg))
+            .child(self.text)
+    }
+}
+
+fn build_tooltip(
+    text: &'static str,
+    theme: ThemeMode,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_window, cx| cx.new(|_| SimpleTooltip { text, theme }).into()
+}
+
+fn toolbar_icon_button(
+    id: &'static str,
+    icon_path: &'static str,
+    tooltip_text: &'static str,
+    theme: ThemeMode,
+    palette: ThemePalette,
+    active: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let icon_color = if active {
+        palette.accent
+    } else {
+        palette.text_primary
+    };
+    let mut btn = div()
+        .id(id)
+        .tooltip(build_tooltip(tooltip_text, theme))
+        .w(px(32.0))
+        .h(px(32.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .hover(move |style| {
+            style.bg(rgb(if active {
+                palette.active_bg
+            } else {
+                palette.hover_bg
+            }))
+        })
+        .on_click(on_click)
+        .child(
+            svg()
+                .path(icon_path)
+                .size(px(16.0))
+                .text_color(rgb(icon_color)),
+        );
+
+    if active {
+        btn = btn.bg(rgb(palette.active_bg));
+    }
+    btn
+}
+
+fn info_row(label: &'static str, value: &str, palette: ThemePalette) -> Div {
+    div()
+        .flex()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .text_color(rgb(palette.text_muted))
+                .flex_shrink_0()
+                .child(label),
+        )
+        .child(div().truncate().child(value.to_owned()))
+}
+
+#[cfg(not(target_os = "macos"))]
+#[allow(clippy::too_many_arguments)]
+fn window_control_button(
+    id: &'static str,
+    icon_path: &'static str,
+    tooltip_text: &'static str,
+    theme: ThemeMode,
+    area: WindowControlArea,
+    palette: ThemePalette,
+    is_close: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover_bg = if is_close { 0xe81123 } else { palette.hover_bg };
+    let hover_fg = if is_close {
+        0xffffff
+    } else {
+        palette.text_primary
+    };
+    div()
+        .id(id)
+        .tooltip(build_tooltip(tooltip_text, theme))
+        .w(px(44.0))
+        .h(px(52.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .window_control_area(area)
+        .hover(move |style| style.bg(rgb(hover_bg)).text_color(rgb(hover_fg)))
+        .on_click(on_click)
+        .child(
+            svg()
+                .path(icon_path)
+                .size(px(14.0))
+                .flex_shrink_0()
+                .text_color(rgb(palette.text_primary)),
+        )
+}
