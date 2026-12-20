@@ -1,5 +1,8 @@
 //! ViewRS v0.2.14 — 极简跨平台 GPU 加速图片查看器入口。
 
+// Windows Release 构建使用 GUI 子系统，避免双击启动时弹出空白控制台黑框。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod actions;
 mod app;
 mod assets;
