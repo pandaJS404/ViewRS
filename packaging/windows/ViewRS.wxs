@@ -2,7 +2,8 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*"
            Name="ViewRS"
-           Language="1033"
+           Language="2052"
+           Codepage="936"
            Version="$(var.Version)"
            Manufacturer="ViewRS Contributors"
            UpgradeCode="7D2A4E91-3C8B-4A65-B19F-6E2D8C4A0B33">
@@ -10,16 +11,22 @@
              Compressed="yes"
              InstallScope="perUser"
              Platform="x64"
-             Description="ViewRS - Minimalist GPU-accelerated image viewer"
+             Languages="2052"
+             SummaryCodepage="936"
+             Description="ViewRS - 极简跨平台 GPU 加速图片查看器"
              Comments="https://github.com/pandaJS404/ViewRS" />
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of ViewRS is already installed." />
+    <MajorUpgrade DowngradeErrorMessage="系统中已安装更高版本的 ViewRS。" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="ViewRSIcon" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="ViewRSIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/pandaJS404/ViewRS" />
     <Property Id="ARPHELPLINK" Value="https://github.com/pandaJS404/ViewRS/issues" />
+
+    <!-- 简体中文安装向导 UI -->
+    <UIRef Id="WixUI_Minimal" />
+    <UIRef Id="WixUI_ErrorProgressText" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
@@ -64,7 +71,7 @@
       <Component Id="StartMenuShortcut" Guid="A9F2D7C4-6B1E-4820-8D3A-5E4C1B9F2A67" Win64="yes">
         <Shortcut Id="ViewRSStartMenuShortcut"
                   Name="ViewRS"
-                  Description="Minimalist GPU-accelerated image viewer"
+                  Description="极简 GPU 加速图片查看器"
                   Target="[INSTALLFOLDER]viewrs.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="ViewRSIcon" />
@@ -76,7 +83,7 @@
       <Component Id="DesktopShortcut" Guid="C4E8B1A3-2F7D-4915-9A6C-8B2E4D1F7C90" Win64="yes">
         <Shortcut Id="ViewRSDesktopShortcut"
                   Name="ViewRS"
-                  Description="Minimalist GPU-accelerated image viewer"
+                  Description="极简 GPU 加速图片查看器"
                   Target="[INSTALLFOLDER]viewrs.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="ViewRSIcon" />
@@ -84,7 +91,7 @@
       </Component>
     </DirectoryRef>
 
-    <Feature Id="ProductFeature" Title="ViewRS" Level="1">
+    <Feature Id="ProductFeature" Title="ViewRS 图片查看器" Level="1">
       <ComponentRef Id="MainExecutable" />
       <ComponentRef Id="DocsComponent" />
       <ComponentRef Id="StartMenuShortcut" />

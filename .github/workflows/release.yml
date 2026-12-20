@@ -89,9 +89,9 @@ jobs:
           $exePath = (Resolve-Path "target/release/viewrs.exe").Path
           $iconPath = (Resolve-Path "assets/icon.ico").Path
           $msiName = "ViewRS-$tag-windows-x64.msi"
-          & "$wixBin\candle.exe" -nologo -arch x64 "-dVersion=$ver" "-dExePath=$exePath" "-dIconPath=$iconPath" "-dRepoRoot=$repoRoot" -out "dist/ViewRS.wixobj" "packaging/windows/ViewRS.wxs"
+          & "$wixBin\candle.exe" -nologo -arch x64 -ext WixUIExtension "-dVersion=$ver" "-dExePath=$exePath" "-dIconPath=$iconPath" "-dRepoRoot=$repoRoot" -out "dist/ViewRS.wixobj" "packaging/windows/ViewRS.wxs"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$wixBin\light.exe" -nologo -sice:ICE61 -sice:ICE91 -out "dist/$msiName" "dist/ViewRS.wixobj"
+          & "$wixBin\light.exe" -nologo -ext WixUIExtension -cultures:zh-cn -sice:ICE61 -sice:ICE91 -out "dist/$msiName" "dist/ViewRS.wixobj"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item -Force "dist/ViewRS.wixobj", "dist/ViewRS-$tag-windows-x64.wixpdb" -ErrorAction SilentlyContinue
           $msiHash = (Get-FileHash "dist/$msiName" -Algorithm SHA256).Hash.ToLower()

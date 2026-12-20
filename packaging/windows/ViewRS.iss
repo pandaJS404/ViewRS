@@ -28,11 +28,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 LicenseFile=..\..\LICENSE
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "associate"; Description: "Register ViewRS in Windows 'Open with' menu for image files"; GroupDescription: "File associations:"
+Name: "associate"; Description: "将 ViewRS 添加到 Windows 图片右键「打开方式」菜单"; GroupDescription: "文件关联："
 
 [Files]
 Source: "..\..\target\release\viewrs.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -47,11 +47,11 @@ Name: "{autoprograms}\ViewRS"; Filename: "{app}\viewrs.exe"
 Name: "{autodesktop}\ViewRS"; Filename: "{app}\viewrs.exe"; Tasks: desktopicon
 
 [Registry]
-; App Paths so users can run `viewrs.exe` from Run dialog
+; App Paths，支持通过运行框直接输入 viewrs.exe 启动
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\viewrs.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\viewrs.exe"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\viewrs.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"
 
-; Open With registration (non-intrusive: does not hijack user defaults)
+; 注册到「打开方式」菜单（不会强制修改用户的默认看图程序）
 Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "ViewRS"; Flags: uninsdeletekey; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\viewrs.exe"" ""%1"""; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".jpg"; ValueData: ""; Tasks: associate
