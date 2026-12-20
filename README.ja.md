@@ -69,7 +69,6 @@
    - **macOS (Apple Silicon)**：`ViewRS-v*-macos-arm64.tar.gz`
    - **Linux (x64)**：`ViewRS-v*-linux-x64.tar.gz`
 2. 展開して `viewrs.exe`（または `./viewrs`）を実行するだけで使えます。
-3. インストールなしで試す場合は [`preview/viewrs-preview.html`](preview/viewrs-preview.html) をブラウザで開いてください。
 
 ## ショートカット
 

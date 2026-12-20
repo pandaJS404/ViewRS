@@ -34,4 +34,3 @@ ViewRS 采用 clean-room 方式参考以下项目的公开设计与架构思路�
 ## Embedded SVG Icons (`assets/icons/`)
 
 - **Lucide-spec 24×24 wireframe SVG icons** (MIT License style, consistent with [morphicons.com](https://www.morphicons.com/)): 21 monochrome icons embedded directly via `include_bytes!` in `src/assets.rs` (`gpui::AssetSource`).
-- Optional web morphing companion reference: `morphicons` (MIT License) for interactive browser preview transitions.

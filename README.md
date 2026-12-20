@@ -149,10 +149,6 @@
   ```
 - **Windows 设为默认看图程序**：右键任意 `.jpg` / `.png` → **打开方式** → **选择其他应用** → 选中 `viewrs.exe` 并勾选 **始终使用此应用打开**。
 
-### 方式三：零构建浏览器预览
-
-不想下载安装？直接用现代浏览器打开 [`preview/viewrs-preview.html`](preview/viewrs-preview.html)，即可体验同款双主题界面、拖放文件夹递归读取、快捷键与幻灯片播放。
-
 ## 快捷键速查
 
 在 macOS 上，`Ctrl` 自动映射为 `Cmd`。
@@ -239,7 +235,6 @@ flowchart LR
 ViewRS/
 ├── assets/          # 应用图标（svg/png/ico）与 21 个内嵌 Lucide SVG 图标
 ├── docs/images/     # README 实机截图（WebP）
-├── preview/         # 零构建 HTML 交互预览原型
 ├── src/
 │   ├── main.rs      # 应用入口与一体化标题栏配置
 │   ├── app.rs       # 主视图、布局、双主题、Tooltip、Toast 与事件控制

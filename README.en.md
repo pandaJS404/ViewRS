@@ -122,7 +122,6 @@
    .\viewrs.exe
    .\viewrs.exe "C:\Pictures\album"
    ```
-4. **No install? Try the web preview**: open [`preview/viewrs-preview.html`](preview/viewrs-preview.html) directly in a modern browser.
 
 ## Keyboard Shortcuts
 
