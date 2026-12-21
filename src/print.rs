@@ -5,12 +5,21 @@
 //! 会先将当前可见像素编码为系统临时目录中的 PNG 文件，确保「所见即所得」。
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use thiserror::Error;
 
 use crate::decoder::DecodedImage;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Windows 原生「打印图片」向导脚本（通过 `$env:VIEWRS_PRINT_PATH` 传参，零字符串拼接）。
+///
+/// 不依赖图片扩展名的 `shell\print\command` 注册表项（Windows 11 默认关联为 UWP 照片时，
+/// `Start-Process -Verb Print` 会返回退出码 0 却不弹出任何对话框）。
+const WINDOWS_WIA_PRINT_SCRIPT: &str = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; $v = New-Object -ComObject WIA.Vector; $v.Add($env:VIEWRS_PRINT_PATH); $d = New-Object -ComObject WIA.CommonDialog; $null = $d.ShowPhotoPrintingWizard($v)";
 
 static TEMP_PRINT_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -74,17 +83,25 @@ pub fn prepare_print_path(
     Ok((temp_path, true))
 }
 
-/// 构造 Windows 原生打印命令（通过环境变量传递路径，杜绝单引号或特殊字符注入）。
+/// 构造 Windows 原生「打印图片」向导命令（通过环境变量传递路径，杜绝单引号或特殊字符注入）。
 #[allow(dead_code)]
 pub fn build_windows_print_command(path: &Path) -> Command {
     let mut cmd = Command::new("powershell");
     cmd.args([
         "-NoProfile",
         "-NonInteractive",
+        "-STA",
+        "-WindowStyle",
+        "Hidden",
         "-Command",
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; Start-Process -FilePath $env:VIEWRS_PRINT_PATH -Verb Print",
+        WINDOWS_WIA_PRINT_SCRIPT,
     ])
     .env("VIEWRS_PRINT_PATH", path);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd
 }
 
@@ -151,41 +168,58 @@ pub fn print_image(
 #[cfg(target_os = "windows")]
 fn dispatch_to_system_print(path: &Path) -> Result<String, PrintError> {
     let mut cmd = build_windows_print_command(path);
-    let ps_err = match cmd.output() {
-        Ok(output) if output.status.success() => {
-            return Ok("已唤起 Windows 打印对话框".to_owned());
-        }
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let detail = if stderr.trim().is_empty() {
-                format!("退出码 {}", output.status)
-            } else {
-                first_line_error(&stderr)
-            };
-            log::warn!("PowerShell Start-Process 打印失败，尝试回退 mspaint.exe /p：{detail}");
-            detail
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let ps_err = match cmd.spawn() {
+        Ok(mut child) => {
+            // ShowPhotoPrintingWizard 是模态窗口，正常会保持存活直到用户关闭打印对话框。
+            // 短暂等待以捕获 COM / 参数异常导致的立即退出。
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            match child.try_wait() {
+                Ok(None) => {
+                    return Ok("已打开 Windows 打印图片向导".to_owned());
+                }
+                Ok(Some(status)) if status.success() => {
+                    return Ok("已打开 Windows 打印图片向导".to_owned());
+                }
+                Ok(Some(status)) => {
+                    let mut stderr = String::new();
+                    if let Some(mut err_pipe) = child.stderr.take() {
+                        use std::io::Read;
+                        let mut buf = Vec::new();
+                        let _ = err_pipe.read_to_end(&mut buf);
+                        stderr = String::from_utf8_lossy(&buf).into_owned();
+                    }
+                    let detail = if stderr.trim().is_empty() {
+                        format!("退出码 {status}")
+                    } else {
+                        first_line_error(&stderr)
+                    };
+                    log::warn!(
+                        "WIA ShowPhotoPrintingWizard 打印失败，尝试回退 mspaint.exe /p：{detail}"
+                    );
+                    detail
+                }
+                Err(err) => {
+                    log::warn!("检查打印向导状态失败，尝试回退 mspaint.exe /p：{err}");
+                    err.to_string()
+                }
+            }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             log::warn!("未检测到 PowerShell，尝试回退 mspaint.exe /p");
             "未检测到 PowerShell".to_owned()
         }
         Err(err) => {
-            log::warn!("执行 PowerShell 打印出错，尝试回退 mspaint.exe /p：{err}");
+            log::warn!("启动 PowerShell 打印向导出错，尝试回退 mspaint.exe /p：{err}");
             err.to_string()
         }
     };
 
-    match build_windows_mspaint_print_command(path).output() {
-        Ok(output) if output.status.success() => Ok("已通过系统画图发送打印任务".to_owned()),
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let detail = if stderr.trim().is_empty() {
-                ps_err
-            } else {
-                first_line_error(&stderr)
-            };
-            Err(PrintError::CommandFailed(detail))
-        }
+    match build_windows_mspaint_print_command(path).spawn() {
+        Ok(_) => Ok("已通过系统画图发送打印任务".to_owned()),
         Err(_) => Err(PrintError::CommandFailed(ps_err)),
     }
 }
@@ -302,16 +336,14 @@ mod tests {
         let hostile = Path::new(r"C:\tmp\a'b;$(evil).png");
         let cmd = build_windows_print_command(hostile);
         let args: Vec<&OsStr> = cmd.get_args().collect();
-        assert_eq!(args.len(), 4);
+        assert_eq!(args.len(), 7);
         assert_eq!(args[0], OsStr::new("-NoProfile"));
         assert_eq!(args[1], OsStr::new("-NonInteractive"));
-        assert_eq!(args[2], OsStr::new("-Command"));
-        assert_eq!(
-            args[3],
-            OsStr::new(
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; Start-Process -FilePath $env:VIEWRS_PRINT_PATH -Verb Print"
-            )
-        );
+        assert_eq!(args[2], OsStr::new("-STA"));
+        assert_eq!(args[3], OsStr::new("-WindowStyle"));
+        assert_eq!(args[4], OsStr::new("Hidden"));
+        assert_eq!(args[5], OsStr::new("-Command"));
+        assert_eq!(args[6], OsStr::new(WINDOWS_WIA_PRINT_SCRIPT));
         let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
         assert!(envs.contains(&(OsStr::new("VIEWRS_PRINT_PATH"), Some(hostile.as_os_str()))));
     }

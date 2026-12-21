@@ -55,7 +55,7 @@
 - **エッジツーエッジ表示と厳密中央揃え**：画面に余白なくフィットさせ、パン後に縮小すると各軸を厳密に `(0, 0)` へ戻します。
 - **バックグラウンド先読み＆キャッシュ**：`Preloader`（前後 ±2 枚）＋ `ThumbnailLoader`（全 `160px` サムネイル）＋ 回転状態付き LRU キャッシュ（最大 12 枚 / 512 MiB）。
 - **マルチフォーマット対応**：JPEG / PNG / WebP / GIF / BMP / TIFF / ICO / QOI / PNM / TGA（EXIF 向き補正対応）。任意の Cargo feature で `svg`（`resvg`）、`jxl`（`jxl-oxide`）、`avif` に対応。
-- **安全な印刷（`Ctrl/Cmd+P`）**：シェル文字列結合を行わず、Windows は `$env:VIEWRS_PRINT_PATH` + `Start-Process -FilePath`（失敗時 `mspaint.exe /p`）、macOS は `lp --` / プレビュー、Linux は `lp --` / `lpr --`。
+- **安全な印刷（`Ctrl/Cmd+P`）**：シェル文字列結合を行わず、Windows は `$env:VIEWRS_PRINT_PATH` + `WIA.CommonDialog.ShowPhotoPrintingWizard`（既定アプリに依存せず表示、失敗時 `mspaint.exe /p`）、macOS は `lp --` / プレビュー、Linux は `lp --` / `lpr --`。
 - **21 種の内蔵 SVG アイコンとツールチップ**：外部ファイル依存なしで単一バイナリとして動作。
 - **スライドショー / コピー / ゴミ箱 / 自動消去トースト**：`F5` 3 秒スライドショー、`Ctrl/Cmd+C`、`Delete`、自動消去トースト（通常 `2.8s` / エラー `4.5s`）。
 
