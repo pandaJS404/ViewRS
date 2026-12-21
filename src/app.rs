@@ -131,6 +131,11 @@ pub struct ViewRsApp {
     viewport_size: (f32, f32),
     toast: Option<String>,
     toast_seq: u64,
+    show_print_dialog: bool,
+    print_settings: print::PrintSettings,
+    available_printers: Vec<String>,
+    printers_loading: bool,
+    print_submitting: bool,
 }
 
 impl Focusable for ViewRsApp {
@@ -177,6 +182,11 @@ impl ViewRsApp {
             viewport_size,
             toast: None,
             toast_seq: 0,
+            show_print_dialog: false,
+            print_settings: print::PrintSettings::default(),
+            available_printers: Vec::new(),
+            printers_loading: false,
+            print_submitting: false,
         };
 
         if let Some(path) = initial_path {
@@ -527,28 +537,84 @@ impl ViewRsApp {
 
     fn print_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
-        let (Some(path), Some(image)) = (
-            self.files.get(self.current_index).cloned(),
-            self.current_image.clone(),
-        ) else {
+        let Some(image) = self.current_image.as_ref() else {
             self.show_toast(print::PrintError::NoImage.to_string(), true, cx);
             return;
         };
-        let rotation_turns = self.rotation_turns;
-        self.show_toast("正在发送到系统打印…", false, cx);
+
+        let existing_default = self.available_printers.first().cloned();
+        self.print_settings = print::PrintSettings::for_image(
+            image.width,
+            image.height,
+            self.print_settings.printer.clone().or(existing_default),
+        );
+        self.show_print_dialog = true;
+        self.print_submitting = false;
+        self.printers_loading = true;
+        cx.notify();
 
         let task = cx
             .background_executor()
-            .spawn(async move { print::print_image(&path, &image, rotation_turns) });
+            .spawn(async move { print::list_printers() });
+        cx.spawn_in(window, async move |this, cx| {
+            let (printers, default_printer) = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.printers_loading = false;
+                app.available_printers = printers;
+                let still_valid = app
+                    .print_settings
+                    .printer
+                    .as_ref()
+                    .is_some_and(|p| app.available_printers.contains(p));
+                if !still_valid {
+                    app.print_settings.printer =
+                        default_printer.or_else(|| app.available_printers.first().cloned());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close_print_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.show_print_dialog {
+            self.show_print_dialog = false;
+            self.print_submitting = false;
+            cx.notify();
+        }
+    }
+
+    fn submit_print_job(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.print_submitting {
+            return;
+        }
+        let Some(image) = self.current_image.clone() else {
+            self.show_toast(print::PrintError::NoImage.to_string(), true, cx);
+            return;
+        };
+        let settings = self.print_settings.clone();
+        self.print_submitting = true;
+        cx.notify();
+
+        let task = cx
+            .background_executor()
+            .spawn(async move { print::print_image_with_settings(&image, &settings) });
 
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
+                app.print_submitting = false;
                 app.mark_active();
                 match result {
-                    Ok(message) => app.show_toast(message, false, cx),
-                    Err(err) => app.show_toast(err.to_string(), true, cx),
+                    Ok(message) => {
+                        app.show_print_dialog = false;
+                        app.show_toast(message, false, cx);
+                    }
+                    Err(err) => {
+                        app.show_toast(err.to_string(), true, cx);
+                    }
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -664,13 +730,17 @@ impl ViewRsApp {
         cx.notify();
     }
 
-    /// Esc 优先级：退出幻灯片 → 退出全屏 → 关闭信息浮层 → 关闭提示。
+    /// Esc 优先级：退出幻灯片 → 关闭打印弹窗 → 退出全屏 → 关闭信息浮层 → 关闭提示。
     fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
         if self.slideshow_active {
             self.slideshow_active = false;
             self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
             self.show_toast("已退出幻灯片播放", false, cx);
+            return;
+        }
+        if self.show_print_dialog {
+            self.close_print_dialog(cx);
             return;
         }
         if window.is_fullscreen() {
@@ -1467,6 +1537,536 @@ impl ViewRsApp {
         panel.into_any_element()
     }
 
+    fn render_print_dialog(
+        &self,
+        image: &Arc<DecodedImage>,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let settings = &self.print_settings;
+        let file_name = self
+            .metadata
+            .as_ref()
+            .map(|m| m.file_name.clone())
+            .unwrap_or_else(|| "图片".to_owned());
+        let primary_fg = match self.theme {
+            ThemeMode::Dark => 0x131314,
+            ThemeMode::Light => 0xffffff,
+        };
+        let overlay_bg = match self.theme {
+            ThemeMode::Dark => gpui::rgba(0x000000b0),
+            ThemeMode::Light => gpui::rgba(0x00000055),
+        };
+        let preview_stage_bg = match self.theme {
+            ThemeMode::Dark => 0x18191b,
+            ThemeMode::Light => 0xf0f2f5,
+        };
+
+        let layout =
+            print::compute_preview_layout(image.width, image.height, settings, 430.0, 360.0);
+        let content_w = (layout.sheet_w - layout.margin_px * 2.0).max(1.0);
+        let content_h = (layout.sheet_h - layout.margin_px * 2.0).max(1.0);
+        let (mm_w, mm_h) = settings.sheet_mm();
+        let preview_caption = format!(
+            "{} · {:.0} × {:.0} mm · {} · {} · {} 份",
+            settings.paper.label(),
+            mm_w,
+            mm_h,
+            settings.orientation.label(),
+            settings.fit.label(),
+            settings.copies
+        );
+
+        let selected_printer_label = settings.printer.clone().unwrap_or_else(|| {
+            if self.printers_loading {
+                "正在读取打印机…".to_owned()
+            } else {
+                "系统默认打印机".to_owned()
+            }
+        });
+
+        let mut printer_section = div().flex().flex_col().gap_1().child(
+            div()
+                .text_xs()
+                .text_color(rgb(palette.text_muted))
+                .child("打印机"),
+        );
+
+        if self.available_printers.is_empty() {
+            printer_section = printer_section.child(
+                div()
+                    .h(px(34.0))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .rounded_lg()
+                    .bg(rgb(palette.canvas_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .text_xs()
+                    .text_color(rgb(palette.text_primary))
+                    .child(selected_printer_label),
+            );
+        } else {
+            let mut list = div().flex().flex_col().gap_1();
+            for (idx, name) in self.available_printers.iter().enumerate() {
+                let is_selected = settings.printer.as_deref() == Some(name.as_str());
+                let name_owned = name.clone();
+                let border = if is_selected {
+                    palette.accent
+                } else {
+                    palette.border_color
+                };
+                let bg = if is_selected {
+                    palette.active_bg
+                } else {
+                    palette.canvas_bg
+                };
+                list = list.child(
+                    div()
+                        .id(("printer-item", idx))
+                        .h(px(32.0))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .rounded_lg()
+                        .bg(rgb(bg))
+                        .border_1()
+                        .border_color(rgb(border))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                        .text_xs()
+                        .text_color(rgb(palette.text_primary))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.print_settings.printer = Some(name_owned.clone());
+                            cx.notify();
+                        }))
+                        .child(div().truncate().child(name.clone()))
+                        .child(if is_selected {
+                            div()
+                                .text_color(rgb(palette.accent))
+                                .flex_shrink_0()
+                                .child("✓")
+                        } else {
+                            div()
+                        }),
+                );
+            }
+            printer_section = printer_section.child(list);
+        }
+
+        let orient_group = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child("方向"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(print_segment_btn(
+                        "print-orient-portrait",
+                        "纵向",
+                        settings.orientation == print::PrintOrientation::Portrait,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.print_settings.orientation = print::PrintOrientation::Portrait;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(print_segment_btn(
+                        "print-orient-landscape",
+                        "横向",
+                        settings.orientation == print::PrintOrientation::Landscape,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.print_settings.orientation = print::PrintOrientation::Landscape;
+                            cx.notify();
+                        }),
+                    )),
+            );
+
+        let mut paper_row = div().flex().gap_2();
+        for paper in print::PaperSize::ALL {
+            let active = settings.paper == paper;
+            paper_row = paper_row.child(print_segment_btn(
+                match paper {
+                    print::PaperSize::A4 => "print-paper-a4",
+                    print::PaperSize::A3 => "print-paper-a3",
+                    print::PaperSize::Letter => "print-paper-letter",
+                },
+                paper.label(),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.print_settings.paper = paper;
+                    cx.notify();
+                }),
+            ));
+        }
+        let paper_group = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child("纸张大小"),
+            )
+            .child(paper_row);
+
+        let fit_group = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child("适合方式"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(print_segment_btn(
+                        "print-fit-contain",
+                        "完整适合",
+                        settings.fit == print::PrintFit::Contain,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.print_settings.fit = print::PrintFit::Contain;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(print_segment_btn(
+                        "print-fit-cover",
+                        "填充页面",
+                        settings.fit == print::PrintFit::Cover,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.print_settings.fit = print::PrintFit::Cover;
+                            cx.notify();
+                        }),
+                    )),
+            );
+
+        let mut margin_row = div().flex().gap_2();
+        for margin in print::PrintMargin::ALL {
+            let active = settings.margin == margin;
+            margin_row = margin_row.child(print_segment_btn(
+                match margin {
+                    print::PrintMargin::Normal => "print-margin-normal",
+                    print::PrintMargin::Narrow => "print-margin-narrow",
+                    print::PrintMargin::None => "print-margin-none",
+                },
+                margin.label(),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.print_settings.margin = margin;
+                    cx.notify();
+                }),
+            ));
+        }
+        let margin_group = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child("页边距"),
+            )
+            .child(margin_row);
+
+        let copies_group = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child("份数"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("print-copies-dec")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .bg(rgb(palette.canvas_bg))
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.print_settings.copies =
+                                    this.print_settings.copies.saturating_sub(1).max(1);
+                                cx.notify();
+                            }))
+                            .child("−"),
+                    )
+                    .child(
+                        div()
+                            .w(px(32.0))
+                            .flex()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(rgb(palette.text_primary))
+                            .child(settings.copies.to_string()),
+                    )
+                    .child(
+                        div()
+                            .id("print-copies-inc")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .bg(rgb(palette.canvas_bg))
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.print_settings.copies =
+                                    this.print_settings.copies.saturating_add(1).min(99);
+                                cx.notify();
+                            }))
+                            .child("+"),
+                    ),
+            );
+
+        let left_panel = div()
+            .w(px(276.0))
+            .flex_shrink_0()
+            .pr_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .border_r_1()
+            .border_color(rgb(palette.border_color))
+            .child(printer_section)
+            .child(orient_group)
+            .child(paper_group)
+            .child(fit_group)
+            .child(margin_group)
+            .child(copies_group);
+
+        let sheet_preview = div()
+            .w(px(layout.sheet_w))
+            .h(px(layout.sheet_h))
+            .relative()
+            .bg(rgb(0xffffff))
+            .border_1()
+            .border_color(rgb(0xd0d4da))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(layout.margin_px))
+                    .top(px(layout.margin_px))
+                    .w(px(content_w))
+                    .h(px(content_h))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(if settings.margin == print::PrintMargin::None {
+                        0xffffff
+                    } else {
+                        0xe5e7eb
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(layout.draw_x))
+                            .top(px(layout.draw_y))
+                            .w(px(layout.draw_w))
+                            .h(px(layout.draw_h))
+                            .child(img(Arc::clone(&image.render_image)).size_full()),
+                    ),
+            );
+
+        let right_panel = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .rounded_xl()
+            .bg(rgb(preview_stage_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .child(sheet_preview)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child(preview_caption),
+            );
+
+        let submit_label = if self.print_submitting {
+            "正在打印…"
+        } else {
+            "打印"
+        };
+
+        let dialog = div()
+            .id("print-dialog-card")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .w(px(820.0))
+            .max_w(px(900.0))
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .rounded_2xl()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .text_color(rgb(palette.text_primary))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(format!("{file_name} - 打印")),
+                    )
+                    .child(
+                        div()
+                            .id("print-dialog-close")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_print_dialog(cx)))
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .size(px(14.0))
+                                    .flex_shrink_0()
+                                    .text_color(rgb(palette.text_primary)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(420.0))
+                    .flex()
+                    .gap_4()
+                    .child(left_panel)
+                    .child(right_panel),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(palette.text_muted))
+                            .child("按 Esc 关闭 · 默认「完整适合」避免裁切图表与文字"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("print-submit-btn")
+                                    .h(px(34.0))
+                                    .px_6()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .bg(rgb(palette.accent))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.opacity(0.9))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(primary_fg))
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.submit_print_job(w, cx);
+                                    }))
+                                    .child(submit_label),
+                            )
+                            .child(
+                                div()
+                                    .id("print-cancel-btn")
+                                    .h(px(34.0))
+                                    .px_6()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .bg(rgb(palette.canvas_bg))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.text_primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_print_dialog(cx);
+                                    }))
+                                    .child("取消"),
+                            ),
+                    ),
+            );
+
+        div()
+            .id("print-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(overlay_bg)
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_print_dialog(cx);
+                }),
+            )
+            .child(dialog)
+    }
+
     fn render_empty_state(
         &self,
         palette: ThemePalette,
@@ -1555,6 +2155,7 @@ impl Render for ViewRsApp {
 
         if self.current_image.is_some()
             && !self.show_info
+            && !self.show_print_dialog
             && !self.is_dragging
             && !self.slideshow_active
             && self.last_activity.elapsed() > CHROME_IDLE_TIMEOUT
@@ -1732,6 +2333,12 @@ impl Render for ViewRsApp {
             canvas = canvas.child(self.render_info_overlay(palette));
         }
 
+        if self.show_print_dialog
+            && let Some(image) = self.current_image.as_ref()
+        {
+            canvas = canvas.child(self.render_print_dialog(image, palette, cx));
+        }
+
         if let Some(ref message) = self.toast {
             canvas = canvas.child(
                 div()
@@ -1874,6 +2481,53 @@ fn toolbar_icon_button(
         btn = btn.bg(rgb(palette.active_bg));
     }
     btn
+}
+
+fn print_segment_btn(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    palette: ThemePalette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let bg = if active {
+        palette.active_bg
+    } else {
+        palette.canvas_bg
+    };
+    let border = if active {
+        palette.accent
+    } else {
+        palette.border_color
+    };
+    let fg = if active {
+        palette.accent
+    } else {
+        palette.text_primary
+    };
+    div()
+        .id(id)
+        .flex_1()
+        .h(px(30.0))
+        .px_2()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_lg()
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(border))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(palette.hover_bg)))
+        .text_xs()
+        .font_weight(if active {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(rgb(fg))
+        .on_click(on_click)
+        .child(label)
 }
 
 fn info_row(label: &'static str, value: &str, palette: ThemePalette) -> Div {

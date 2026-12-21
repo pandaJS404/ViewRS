@@ -1,27 +1,401 @@
-//! 跨平台原生图片打印模块（零 `unsafe`，防命令注入）。
+//! 跨平台现代图片打印模块（零 `unsafe`，防命令注入）。
 //!
-//! 所有外部命令均通过 `std::process::Command::new(program).arg(...)` 传递参数，
-//! 严禁拼接 shell 字符串。若用户对图片执行了旋转，或原文件格式并非系统原生可打印格式，
-//! 会先将当前可见像素编码为系统临时目录中的 PNG 文件，确保「所见即所得」。
+//! - 提供统一的打印参数模型（`PrintSettings`）、打印机列表枚举（`list_printers`）
+//!   以及所见即所得的纸张排版合成（`render_print_page_image`），同时驱动内置打印预览弹窗
+//!   与实际打印输出，彻底避免 Windows 11 经典 WIA 向导横图裁切、英文按钮与样式陈旧问题。
+//! - 所有外部命令均通过环境变量或直接 argv 传递参数，严禁拼接 shell 字符串。
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use image::{Rgba, RgbaImage, imageops};
 use thiserror::Error;
 
 use crate::decoder::DecodedImage;
 
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Windows 原生「打印图片」向导脚本（通过 `$env:VIEWRS_PRINT_PATH` 传参，零字符串拼接）。
-///
-/// 不依赖图片扩展名的 `shell\print\command` 注册表项（Windows 11 默认关联为 UWP 照片时，
-/// `Start-Process -Verb Print` 会返回退出码 0 却不弹出任何对话框）。
-const WINDOWS_WIA_PRINT_SCRIPT: &str = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; $v = New-Object -ComObject WIA.Vector; $v.Add($env:VIEWRS_PRINT_PATH); $d = New-Object -ComObject WIA.CommonDialog; $null = $d.ShowPhotoPrintingWizard($v)";
-
 static TEMP_PRINT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 打印纸张规格。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaperSize {
+    #[default]
+    A4,
+    A3,
+    Letter,
+}
+
+impl PaperSize {
+    /// 返回全部可选纸张规格。
+    pub const ALL: [Self; 3] = [Self::A4, Self::A3, Self::Letter];
+
+    /// 返回面向用户的简洁中文标签。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::A4 => "A4",
+            Self::A3 => "A3",
+            Self::Letter => "Letter",
+        }
+    }
+
+    /// 返回纵向状态下的物理宽高（毫米）。
+    #[must_use]
+    pub const fn portrait_mm(self) -> (f32, f32) {
+        match self {
+            Self::A4 => (210.0, 297.0),
+            Self::A3 => (297.0, 420.0),
+            Self::Letter => (215.9, 279.4),
+        }
+    }
+
+    /// 返回对应的 .NET `PaperKind` 名称或 CUPS media 名称。
+    #[cfg(target_os = "windows")]
+    #[must_use]
+    pub const fn dotnet_paper_name(self) -> &'static str {
+        match self {
+            Self::A4 => "A4",
+            Self::A3 => "A3",
+            Self::Letter => "Letter",
+        }
+    }
+
+    /// 返回对应的 CUPS media 名称。
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[must_use]
+    pub const fn cups_media(self) -> &'static str {
+        match self {
+            Self::A4 => "A4",
+            Self::A3 => "A3",
+            Self::Letter => "Letter",
+        }
+    }
+}
+
+/// 打印纸张方向。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrintOrientation {
+    #[default]
+    Portrait,
+    Landscape,
+}
+
+impl PrintOrientation {
+    /// 根据图片宽高比自动推荐最不易裁切的方向。
+    #[must_use]
+    pub const fn auto_for_image(width: u32, height: u32) -> Self {
+        if width > height {
+            Self::Landscape
+        } else {
+            Self::Portrait
+        }
+    }
+
+    /// 返回简洁中文标签。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Portrait => "纵向",
+            Self::Landscape => "横向",
+        }
+    }
+}
+
+/// 图片在纸张内容区内的适配模式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrintFit {
+    /// 完整适合页面（默认，绝不裁切图表或文字）。
+    #[default]
+    Contain,
+    /// 填充整个内容区（可能会裁切超出部分）。
+    Cover,
+}
+
+impl PrintFit {
+    /// 返回简洁中文标签。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Contain => "完整适合",
+            Self::Cover => "填充页面",
+        }
+    }
+}
+
+/// 纸张页边距预设。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrintMargin {
+    /// 正常边距（12 mm）。
+    #[default]
+    Normal,
+    /// 窄边距（6 mm）。
+    Narrow,
+    /// 无边距（0 mm）。
+    None,
+}
+
+impl PrintMargin {
+    /// 返回全部可选页边距预设。
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Narrow, Self::None];
+
+    /// 返回简洁中文标签。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "正常",
+            Self::Narrow => "窄",
+            Self::None => "无",
+        }
+    }
+
+    /// 返回四周边距毫米数。
+    #[must_use]
+    pub const fn mm(self) -> f32 {
+        match self {
+            Self::Normal => 12.0,
+            Self::Narrow => 6.0,
+            Self::None => 0.0,
+        }
+    }
+}
+
+/// 完整打印设置（驱动内置打印预览与实际打印输出）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrintSettings {
+    /// 目标打印机名称；`None` 表示系统默认打印机。
+    pub printer: Option<String>,
+    /// 纸张方向。
+    pub orientation: PrintOrientation,
+    /// 纸张规格。
+    pub paper: PaperSize,
+    /// 图片适配方式。
+    pub fit: PrintFit,
+    /// 页边距预设。
+    pub margin: PrintMargin,
+    /// 打印份数（`1..=99`）。
+    pub copies: u8,
+}
+
+impl Default for PrintSettings {
+    fn default() -> Self {
+        Self {
+            printer: None,
+            orientation: PrintOrientation::Portrait,
+            paper: PaperSize::A4,
+            fit: PrintFit::Contain,
+            margin: PrintMargin::Normal,
+            copies: 1,
+        }
+    }
+}
+
+impl PrintSettings {
+    /// 基于当前图片尺寸生成智能默认设置（横图自动横向、默认完整适合不裁切）。
+    #[must_use]
+    pub fn for_image(width: u32, height: u32, default_printer: Option<String>) -> Self {
+        Self {
+            printer: default_printer,
+            orientation: PrintOrientation::auto_for_image(width, height),
+            ..Self::default()
+        }
+    }
+
+    /// 返回应用方向后的纸张物理宽高（毫米）。
+    #[must_use]
+    pub const fn sheet_mm(&self) -> (f32, f32) {
+        let (w, h) = self.paper.portrait_mm();
+        match self.orientation {
+            PrintOrientation::Portrait => (w, h),
+            PrintOrientation::Landscape => (h, w),
+        }
+    }
+}
+
+/// 预览或排版所需的归一化纸张与图片几何信息（单位：逻辑像素）。
+#[derive(Clone, Copy, Debug)]
+pub struct PreviewLayout {
+    pub sheet_w: f32,
+    pub sheet_h: f32,
+    pub margin_px: f32,
+    pub draw_x: f32,
+    pub draw_y: f32,
+    pub draw_w: f32,
+    pub draw_h: f32,
+}
+
+/// 计算纸张及图片在指定预览区域内的等比居中排版。
+#[must_use]
+pub fn compute_preview_layout(
+    img_w: u32,
+    img_h: u32,
+    settings: &PrintSettings,
+    box_w: f32,
+    box_h: f32,
+) -> PreviewLayout {
+    let (mm_w, mm_h) = settings.sheet_mm();
+    let scale_sheet = (box_w / mm_w).min(box_h / mm_h).max(0.01);
+    let sheet_w = mm_w * scale_sheet;
+    let sheet_h = mm_h * scale_sheet;
+    let margin_px = (settings.margin.mm() * scale_sheet)
+        .min(sheet_w * 0.4)
+        .min(sheet_h * 0.4);
+    let content_w = (sheet_w - margin_px * 2.0).max(1.0);
+    let content_h = (sheet_h - margin_px * 2.0).max(1.0);
+
+    let iw = img_w.max(1) as f32;
+    let ih = img_h.max(1) as f32;
+    let img_scale = match settings.fit {
+        PrintFit::Contain => (content_w / iw).min(content_h / ih),
+        PrintFit::Cover => (content_w / iw).max(content_h / ih),
+    };
+    let draw_w = iw * img_scale;
+    let draw_h = ih * img_scale;
+    let draw_x = (content_w - draw_w) * 0.5;
+    let draw_y = (content_h - draw_h) * 0.5;
+
+    PreviewLayout {
+        sheet_w,
+        sheet_h,
+        margin_px,
+        draw_x,
+        draw_y,
+        draw_w,
+        draw_h,
+    }
+}
+
+/// 按所选纸张、方向、边距与适配方式合成一张白底高清整页打印图像。
+///
+/// 实际打印时直接将整页图像 1:1 铺满纸张输出，彻底避免驱动自行旋转或裁切。
+#[must_use]
+pub fn render_print_page_image(src: &RgbaImage, settings: &PrintSettings) -> RgbaImage {
+    // 150 DPI 兼顾清晰度与快速渲染/极小内存占用（A4 约 1240×1754 px）
+    const TARGET_DPI: f32 = 150.0;
+    const MM_PER_INCH: f32 = 25.4;
+
+    let (mm_w, mm_h) = settings.sheet_mm();
+    let sheet_w = ((mm_w / MM_PER_INCH) * TARGET_DPI).round().max(64.0) as u32;
+    let sheet_h = ((mm_h / MM_PER_INCH) * TARGET_DPI).round().max(64.0) as u32;
+    let margin_px = ((settings.margin.mm() / MM_PER_INCH) * TARGET_DPI)
+        .round()
+        .max(0.0) as u32;
+    let margin_x = margin_px.min(sheet_w / 3);
+    let margin_y = margin_px.min(sheet_h / 3);
+    let content_w = (sheet_w.saturating_sub(margin_x * 2)).max(1);
+    let content_h = (sheet_h.saturating_sub(margin_y * 2)).max(1);
+
+    let mut page = RgbaImage::from_pixel(sheet_w, sheet_h, Rgba([255, 255, 255, 255]));
+    let iw = src.width().max(1) as f32;
+    let ih = src.height().max(1) as f32;
+    let cw = content_w as f32;
+    let ch = content_h as f32;
+
+    match settings.fit {
+        PrintFit::Contain => {
+            let scale = (cw / iw).min(ch / ih);
+            let target_w = (iw * scale).round().max(1.0) as u32;
+            let target_h = (ih * scale).round().max(1.0) as u32;
+            let resized = imageops::resize(src, target_w, target_h, imageops::FilterType::Lanczos3);
+            let dst_x = margin_x + (content_w.saturating_sub(target_w)) / 2;
+            let dst_y = margin_y + (content_h.saturating_sub(target_h)) / 2;
+            imageops::overlay(&mut page, &resized, i64::from(dst_x), i64::from(dst_y));
+        }
+        PrintFit::Cover => {
+            let scale = (cw / iw).max(ch / ih);
+            let scaled_w = (iw * scale).round().max(cw) as u32;
+            let scaled_h = (ih * scale).round().max(ch) as u32;
+            let resized = imageops::resize(src, scaled_w, scaled_h, imageops::FilterType::Lanczos3);
+            let crop_x = (scaled_w.saturating_sub(content_w)) / 2;
+            let crop_y = (scaled_h.saturating_sub(content_h)) / 2;
+            let cropped = imageops::crop_imm(&resized, crop_x, crop_y, content_w, content_h);
+            imageops::overlay(
+                &mut page,
+                &cropped.to_image(),
+                i64::from(margin_x),
+                i64::from(margin_y),
+            );
+        }
+    }
+
+    page
+}
+
+/// 枚举本机已安装的打印机名称及默认打印机。
+pub fn list_printers() -> (Vec<String>, Option<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Drawing; [System.Drawing.Printing.PrinterSettings]::InstalledPrinters | ForEach-Object { $_ }; Write-Output '<<<DEFAULT>>>'; (New-Object System.Drawing.Printing.PrinterSettings).PrinterName";
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW);
+        let Ok(output) = cmd.output() else {
+            return (Vec::new(), None);
+        };
+        if !output.status.success() {
+            return (Vec::new(), None);
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut printers = Vec::new();
+        let mut default_printer = None;
+        let mut in_default = false;
+        for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if line == "<<<DEFAULT>>>" {
+                in_default = true;
+                continue;
+            }
+            if in_default {
+                if default_printer.is_none() {
+                    default_printer = Some(line.to_owned());
+                }
+            } else {
+                printers.push(line.to_owned());
+            }
+        }
+        if default_printer.is_none() {
+            default_printer = printers.first().cloned();
+        }
+        (printers, default_printer)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let mut printers = Vec::new();
+        let mut default_printer = None;
+        if let Ok(output) = Command::new("lpstat").arg("-a").output()
+            && output.status.success()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for line in text.lines() {
+                if let Some(name) = line.split_whitespace().next()
+                    && !name.is_empty()
+                {
+                    printers.push(name.to_owned());
+                }
+            }
+        }
+        if let Ok(output) = Command::new("lpstat").arg("-d").output()
+            && output.status.success()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(name) = text.split(':').nth(1).map(str::trim)
+                && !name.is_empty()
+            {
+                default_printer = Some(name.to_owned());
+            }
+        }
+        if default_printer.is_none() {
+            default_printer = printers.first().cloned();
+        }
+        (printers, default_printer)
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        (Vec::new(), None)
+    }
+}
 
 /// 打印流程错误类型。
 #[derive(Debug, Error)]
@@ -49,68 +423,6 @@ pub fn make_temp_print_path() -> PathBuf {
     let seq = TEMP_PRINT_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     std::env::temp_dir().join(format!("viewrs-print-{pid}-{seq}.png"))
-}
-
-/// 判断文件扩展名是否通常可被系统打印服务直接识别。
-pub fn is_natively_printable_extension(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff"
-    )
-}
-
-/// 准备实际传递给系统打印命令的文件路径。
-///
-/// 未旋转（`rotation_turns % 4 == 0`）且原格式系统原生支持时直接返回原路径；
-/// 否则将当前可见的 RGBA 像素保存为临时 PNG 文件再打印，保证旋转角度所见即所得。
-pub fn prepare_print_path(
-    source_path: &Path,
-    image: &DecodedImage,
-    rotation_turns: u8,
-) -> Result<(PathBuf, bool), PrintError> {
-    if rotation_turns.is_multiple_of(4) && is_natively_printable_extension(source_path) {
-        return Ok((source_path.to_path_buf(), false));
-    }
-
-    let temp_path = make_temp_print_path();
-    image
-        .rgba
-        .save(&temp_path)
-        .map_err(|err| PrintError::TempFileWrite(err.to_string()))?;
-    Ok((temp_path, true))
-}
-
-/// 构造 Windows 原生「打印图片」向导命令（通过环境变量传递路径，杜绝单引号或特殊字符注入）。
-#[allow(dead_code)]
-pub fn build_windows_print_command(path: &Path) -> Command {
-    let mut cmd = Command::new("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-STA",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        WINDOWS_WIA_PRINT_SCRIPT,
-    ])
-    .env("VIEWRS_PRINT_PATH", path);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
-
-/// 构造 Windows 画图兜底打印命令（当目标扩展名未注册 Print 动词时回退）。
-#[allow(dead_code)]
-pub fn build_windows_mspaint_print_command(path: &Path) -> Command {
-    let mut cmd = Command::new("mspaint.exe");
-    cmd.arg("/p").arg(path);
-    cmd
 }
 
 /// 提取错误输出的首条有效非空行并做长度截断，避免多行 stderr 撑满界面提示。
@@ -145,163 +457,194 @@ pub fn build_lpr_command(path: &Path) -> Command {
     cmd
 }
 
-/// 构造 macOS「预览」兜底命令，便于在无默认打印机时由用户在系统界面完成打印。
-#[allow(dead_code)]
-pub fn build_macos_preview_command(path: &Path) -> Command {
-    let mut cmd = Command::new("open");
-    cmd.args(["-a", "Preview"]).arg(path);
+/// 构造 Windows `.NET PrintDocument` 静默精准打印脚本命令（零字符串拼接，全部通过环境变量传参）。
+#[cfg(target_os = "windows")]
+fn build_dotnet_print_command(page_png: &Path, settings: &PrintSettings) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+
+$imgPath = $env:VIEWRS_PRINT_PATH
+$printer = $env:VIEWRS_PRINT_PRINTER
+$landscape = $env:VIEWRS_PRINT_LANDSCAPE -eq '1'
+$paperName = $env:VIEWRS_PRINT_PAPER
+$copies = [int]$env:VIEWRS_PRINT_COPIES
+
+$img = [System.Drawing.Image]::FromFile($imgPath)
+try {
+    $doc = New-Object System.Drawing.Printing.PrintDocument
+    $doc.DocumentName = 'ViewRS'
+    if (-not [string]::IsNullOrWhiteSpace($printer)) {
+        $doc.PrinterSettings.PrinterName = $printer
+    }
+    if (-not $doc.PrinterSettings.IsValid) {
+        throw "所选打印机不可用：$printer"
+    }
+    if ($copies -gt 1) {
+        $doc.PrinterSettings.Copies = [int16]$copies
+    }
+    $doc.DefaultPageSettings.Landscape = $landscape
+    foreach ($ps in $doc.PrinterSettings.PaperSizes) {
+        if ($ps.Kind.ToString() -eq $paperName) {
+            $doc.DefaultPageSettings.PaperSize = $ps
+            break
+        }
+    }
+    $doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
+    $doc.add_PrintPage({
+        param($sender, $e)
+        $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $bounds = $e.PageBounds
+        $e.Graphics.DrawImage($img, $bounds)
+        $e.HasMorePages = $false
+    })
+    $doc.Print()
+} finally {
+    $img.Dispose()
+}
+"#;
+
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+        .env("VIEWRS_PRINT_PATH", page_png)
+        .env(
+            "VIEWRS_PRINT_PRINTER",
+            settings.printer.as_deref().unwrap_or(""),
+        )
+        .env(
+            "VIEWRS_PRINT_LANDSCAPE",
+            if settings.orientation == PrintOrientation::Landscape {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env("VIEWRS_PRINT_PAPER", settings.paper.dotnet_paper_name())
+        .env(
+            "VIEWRS_PRINT_COPIES",
+            settings.copies.clamp(1, 99).to_string(),
+        )
+        .creation_flags(CREATE_NO_WINDOW);
     cmd
 }
 
-/// 将指定图片发送到系统打印服务或原生打印向导（阻塞调用，应在后台线程执行）。
-///
-/// 返回面向用户的简体中文状态文案。
-pub fn print_image(
-    source_path: &Path,
+/// 按用户确认的 `PrintSettings` 执行所见即所得打印（阻塞调用，应在后台线程执行）。
+pub fn print_image_with_settings(
     image: &DecodedImage,
-    rotation_turns: u8,
+    settings: &PrintSettings,
 ) -> Result<String, PrintError> {
-    let (target_path, _is_temp) = prepare_print_path(source_path, image, rotation_turns)?;
-    dispatch_to_system_print(&target_path)
+    let page = render_print_page_image(&image.rgba, settings);
+    let temp_path = make_temp_print_path();
+    page.save(&temp_path)
+        .map_err(|err| PrintError::TempFileWrite(err.to_string()))?;
+    dispatch_prepared_page(&temp_path, settings)
 }
 
 #[cfg(target_os = "windows")]
-fn dispatch_to_system_print(path: &Path) -> Result<String, PrintError> {
-    use std::process::Stdio;
-    let mut cmd = build_windows_print_command(path);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-
-    let ps_err = match cmd.spawn() {
-        Ok(mut child) => {
-            // ShowPhotoPrintingWizard 是模态窗口，正常会保持存活直到用户关闭打印对话框。
-            // 短暂等待以捕获 COM / 参数异常导致的立即退出。
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            match child.try_wait() {
-                Ok(None) => {
-                    return Ok("已打开 Windows 打印图片向导".to_owned());
-                }
-                Ok(Some(status)) if status.success() => {
-                    return Ok("已打开 Windows 打印图片向导".to_owned());
-                }
-                Ok(Some(status)) => {
-                    let mut stderr = String::new();
-                    if let Some(mut err_pipe) = child.stderr.take() {
-                        use std::io::Read;
-                        let mut buf = Vec::new();
-                        let _ = err_pipe.read_to_end(&mut buf);
-                        stderr = String::from_utf8_lossy(&buf).into_owned();
-                    }
-                    let detail = if stderr.trim().is_empty() {
-                        format!("退出码 {status}")
-                    } else {
-                        first_line_error(&stderr)
-                    };
-                    log::warn!(
-                        "WIA ShowPhotoPrintingWizard 打印失败，尝试回退 mspaint.exe /p：{detail}"
-                    );
-                    detail
-                }
-                Err(err) => {
-                    log::warn!("检查打印向导状态失败，尝试回退 mspaint.exe /p：{err}");
-                    err.to_string()
-                }
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            log::warn!("未检测到 PowerShell，尝试回退 mspaint.exe /p");
-            "未检测到 PowerShell".to_owned()
-        }
-        Err(err) => {
-            log::warn!("启动 PowerShell 打印向导出错，尝试回退 mspaint.exe /p：{err}");
-            err.to_string()
-        }
-    };
-
-    match build_windows_mspaint_print_command(path).spawn() {
-        Ok(_) => Ok("已通过系统画图发送打印任务".to_owned()),
-        Err(_) => Err(PrintError::CommandFailed(ps_err)),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn dispatch_to_system_print(path: &Path) -> Result<String, PrintError> {
-    // 优先打开系统「预览」供用户确认布局与打印机，避免误按 Cmd+P 直接静默出纸。
-    let preview_output = build_macos_preview_command(path)
+fn dispatch_prepared_page(page_png: &Path, settings: &PrintSettings) -> Result<String, PrintError> {
+    let output = build_dotnet_print_command(page_png, settings)
         .output()
-        .map_err(|err| PrintError::CommandFailed(format!("无法打开「预览」：{err}")))?;
+        .map_err(|err| PrintError::CommandFailed(format!("启动打印服务失败：{err}")))?;
 
-    if preview_output.status.success() {
-        Ok("已在「预览」中打开，请按 Cmd+P 确认打印".to_owned())
+    // PrintDocument.Print() 在内部已完成发送给假脱机队列（或用户保存 PDF），可安全删除临时页
+    let _ = std::fs::remove_file(page_png);
+
+    if output.status.success() {
+        let target = settings.printer.as_deref().unwrap_or("默认打印机");
+        Ok(format!("已发送打印任务至「{target}」"))
     } else {
-        let stderr = String::from_utf8_lossy(&preview_output.stderr);
-        let preview_err = if stderr.trim().is_empty() {
-            "打开「预览」失败".to_owned()
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = if stderr.trim().is_empty() {
+            format!("退出码 {}", output.status)
         } else {
             first_line_error(&stderr)
         };
-        log::warn!("macOS 打开「预览」失败，尝试回退 lp：{preview_err}");
-        match build_lp_command(path).output() {
-            Ok(output) if output.status.success() => Ok("已发送到系统打印队列（lp）".to_owned()),
-            Ok(output) => {
-                let lp_err = String::from_utf8_lossy(&output.stderr);
-                Err(PrintError::CommandFailed(if lp_err.trim().is_empty() {
-                    preview_err
-                } else {
-                    first_line_error(&lp_err)
-                }))
-            }
-            Err(_) => Err(PrintError::CommandFailed(preview_err)),
-        }
+        Err(PrintError::CommandFailed(detail))
     }
 }
 
-#[cfg(target_os = "linux")]
-fn dispatch_to_system_print(path: &Path) -> Result<String, PrintError> {
-    let mut lp_missing = false;
-    match build_lp_command(path).output() {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn dispatch_prepared_page(page_png: &Path, settings: &PrintSettings) -> Result<String, PrintError> {
+    let mut cmd = Command::new("lp");
+    if let Some(ref printer) = settings.printer
+        && !printer.trim().is_empty()
+    {
+        cmd.arg("-d").arg(printer);
+    }
+    cmd.arg("-n").arg(settings.copies.clamp(1, 99).to_string());
+    cmd.arg("-o")
+        .arg(format!("media={}", settings.paper.cups_media()));
+    if settings.orientation == PrintOrientation::Landscape {
+        cmd.arg("-o").arg("orientation-requested=4");
+    }
+    cmd.arg("-o").arg("fit-to-page");
+    cmd.arg("--").arg(page_png);
+
+    match cmd.output() {
         Ok(output) if output.status.success() => {
-            return Ok("已发送到系统打印队列（lp）".to_owned());
+            let target = settings.printer.as_deref().unwrap_or("默认打印机");
+            Ok(format!("已发送打印任务至「{target}」"))
         }
         Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            if !stderr.is_empty() {
-                log::warn!("lp 打印失败，尝试回退 lpr：{stderr}");
+            #[cfg(target_os = "macos")]
+            {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                log::warn!(
+                    "macOS lp 打印失败，回退至预览：{}",
+                    first_line_error(&stderr)
+                );
+                let _ = Command::new("open")
+                    .args(["-a", "Preview"])
+                    .arg(page_png)
+                    .spawn();
+                return Ok("未能直连打印机，已在「预览」中打开排版结果".to_owned());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let detail = if stderr.trim().is_empty() {
+                    format!("lp 退出码 {}", output.status)
+                } else {
+                    first_line_error(&stderr)
+                };
+                match build_lpr_command(page_png).output() {
+                    Ok(lpr_out) if lpr_out.status.success() => {
+                        Ok("已发送到系统打印队列（lpr）".to_owned())
+                    }
+                    _ => Err(PrintError::CommandFailed(detail)),
+                }
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            lp_missing = true;
-        }
-        Err(err) => {
-            log::warn!("执行 lp 出错，尝试回退 lpr：{err}");
-        }
-    }
-
-    match build_lpr_command(path).output() {
-        Ok(output) if output.status.success() => Ok("已发送到系统打印队列（lpr）".to_owned()),
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            Err(PrintError::CommandFailed(if stderr.trim().is_empty() {
-                format!("lpr 退出码 {}", output.status)
-            } else {
-                first_line_error(&stderr)
-            }))
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound && lp_missing => Err(
-            PrintError::CommandUnavailable("未检测到 lp/lpr 打印服务，请先安装 CUPS".to_owned()),
-        ),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Err(PrintError::CommandUnavailable(
-                "lp 打印失败且未检测到 lpr，请检查 CUPS 配置与默认打印机".to_owned(),
-            ))
+            #[cfg(target_os = "macos")]
+            {
+                let _ = Command::new("open")
+                    .args(["-a", "Preview"])
+                    .arg(page_png)
+                    .spawn();
+                Ok("未检测到 lp 服务，已在「预览」中打开排版结果".to_owned())
+            }
+            #[cfg(target_os = "linux")]
+            {
+                Err(PrintError::CommandUnavailable(
+                    "未检测到 lp/lpr 打印服务，请先安装 CUPS".to_owned(),
+                ))
+            }
         }
         Err(err) => Err(PrintError::CommandFailed(err.to_string())),
     }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-fn dispatch_to_system_print(_path: &Path) -> Result<String, PrintError> {
+fn dispatch_prepared_page(
+    _page_png: &Path,
+    _settings: &PrintSettings,
+) -> Result<String, PrintError> {
     Err(PrintError::CommandUnavailable(
         "当前操作系统暂不支持原生打印命令".to_owned(),
     ))
@@ -324,49 +667,59 @@ mod tests {
     }
 
     #[test]
-    fn detects_natively_printable_extensions() {
-        assert!(is_natively_printable_extension(Path::new("photo.JPG")));
-        assert!(is_natively_printable_extension(Path::new("image.png")));
-        assert!(is_natively_printable_extension(Path::new("scan.tiff")));
-        assert!(!is_natively_printable_extension(Path::new("banner.webp")));
-        assert!(!is_natively_printable_extension(Path::new("icon.ico")));
-        assert!(!is_natively_printable_extension(Path::new("noext")));
+    fn auto_orientation_matches_image_aspect_ratio() {
+        assert_eq!(
+            PrintOrientation::auto_for_image(1920, 1080),
+            PrintOrientation::Landscape
+        );
+        assert_eq!(
+            PrintOrientation::auto_for_image(1080, 1920),
+            PrintOrientation::Portrait
+        );
+        assert_eq!(
+            PrintOrientation::auto_for_image(1000, 1000),
+            PrintOrientation::Portrait
+        );
     }
 
     #[test]
-    fn windows_command_uses_env_var_without_interpolation() {
-        let hostile = Path::new(r"C:\tmp\a'b;$(evil).png");
-        let cmd = build_windows_print_command(hostile);
-        let args: Vec<&OsStr> = cmd.get_args().collect();
-        assert_eq!(args.len(), 7);
-        assert_eq!(args[0], OsStr::new("-NoProfile"));
-        assert_eq!(args[1], OsStr::new("-NonInteractive"));
-        assert_eq!(args[2], OsStr::new("-STA"));
-        assert_eq!(args[3], OsStr::new("-WindowStyle"));
-        assert_eq!(args[4], OsStr::new("Hidden"));
-        assert_eq!(args[5], OsStr::new("-Command"));
-        assert_eq!(args[6], OsStr::new(WINDOWS_WIA_PRINT_SCRIPT));
-        let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
-        assert!(envs.contains(&(OsStr::new("VIEWRS_PRINT_PATH"), Some(hostile.as_os_str()))));
+    fn preview_layout_contain_keeps_full_image_inside_margins() {
+        let settings = PrintSettings {
+            orientation: PrintOrientation::Landscape,
+            paper: PaperSize::A4,
+            fit: PrintFit::Contain,
+            margin: PrintMargin::Normal,
+            ..PrintSettings::default()
+        };
+        let layout = compute_preview_layout(1600, 900, &settings, 440.0, 380.0);
+        assert!(layout.sheet_w > layout.sheet_h);
+        let content_w = layout.sheet_w - layout.margin_px * 2.0;
+        let content_h = layout.sheet_h - layout.margin_px * 2.0;
+        assert!(layout.draw_w <= content_w + 0.01);
+        assert!(layout.draw_h <= content_h + 0.01);
+        assert!(layout.draw_x >= -0.01);
+        assert!(layout.draw_y >= -0.01);
     }
 
     #[test]
-    fn windows_mspaint_fallback_passes_path_as_direct_arg() {
-        let sample = Path::new(r"C:\tmp\中文 图片.png");
-        let cmd = build_windows_mspaint_print_command(sample);
-        let args: Vec<&OsStr> = cmd.get_args().collect();
-        assert_eq!(args, vec![OsStr::new("/p"), sample.as_os_str()]);
+    fn render_print_page_matches_orientation_and_white_background() {
+        let src = RgbaImage::from_pixel(400, 200, Rgba([20, 100, 200, 255]));
+        let landscape = PrintSettings::for_image(400, 200, None);
+        let page = render_print_page_image(&src, &landscape);
+        assert!(page.width() > page.height());
+        // Corner pixel inside normal margin should remain white
+        assert_eq!(*page.get_pixel(0, 0), Rgba([255, 255, 255, 255]));
+        // Center pixel should be the painted image color
+        assert_eq!(
+            *page.get_pixel(page.width() / 2, page.height() / 2),
+            Rgba([20, 100, 200, 255])
+        );
     }
 
     #[test]
     fn first_line_error_trims_and_truncates() {
         assert_eq!(
-            first_line_error(
-                "
-  第一行报错  
-第二行详情
-"
-            ),
+            first_line_error("\n  第一行报错  \n第二行详情\n"),
             "第一行报错"
         );
         let long = "错".repeat(150);
