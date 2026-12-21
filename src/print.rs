@@ -5,7 +5,7 @@
 //! 会先将当前可见像素编码为系统临时目录中的 PNG 文件，确保「所见即所得」。
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use thiserror::Error;
@@ -167,6 +167,7 @@ pub fn print_image(
 
 #[cfg(target_os = "windows")]
 fn dispatch_to_system_print(path: &Path) -> Result<String, PrintError> {
+    use std::process::Stdio;
     let mut cmd = build_windows_print_command(path);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
