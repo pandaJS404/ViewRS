@@ -700,7 +700,7 @@ fn dispatch_prepared_pages(
                     open_cmd.arg(p);
                 }
                 let _ = open_cmd.spawn();
-                return Ok("未能直连打印机，已在「预览」中打开排版结果".to_owned());
+                Ok("未能直连打印机，已在「预览」中打开排版结果".to_owned())
             }
             #[cfg(target_os = "linux")]
             {
