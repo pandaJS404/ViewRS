@@ -2,6 +2,13 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.26] - 2026-12-21
+
+### Fixed
+- **Prevent duplicate per-user / per-machine Windows installs (`packaging/windows/ViewRS.iss`, `src/updater.rs`)**:
+  - Removed `PrivilegesRequiredOverridesAllowed=dialog` from Inno Setup so `.exe` installs strictly per-user (`%LocalAppData%\Programs\ViewRS`), matching `ViewRS.wxs` (`InstallScope="perUser"`).
+  - Passed `/CURRENTUSER` in `launch_windows_silent_installer` so built-in upgrades always update the single per-user installation without UAC prompts.
+
 ## [v0.2.25] - 2026-12-21
 
 ### Fixed

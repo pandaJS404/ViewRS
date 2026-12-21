@@ -2,7 +2,7 @@
 //!
 //! - 通过系统自带 `curl`（原生 TLS、零 shell 字符串拼接）请求 GitHub Releases API。
 //! - 内置纯 Rust FIPS 180-4 SHA-256 实现，升级包在启动前强制校验 `.sha256`。
-//! - Windows 安装版通过 Inno Setup `/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /AUTOUPDATE`
+//! - Windows 安装版通过 Inno Setup `/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /CURRENTUSER /AUTOUPDATE`
 //!   实现覆盖升级并自动重启；macOS / Linux 校验或引导打开对应 Release 下载页面。
 
 use std::collections::BTreeMap;
@@ -315,6 +315,7 @@ pub fn launch_windows_silent_installer(installer_path: &Path) -> Result<(), Stri
             "/SUPPRESSMSGBOXES",
             "/CLOSEAPPLICATIONS",
             "/NORESTART",
+            "/CURRENTUSER",
             "/AUTOUPDATE",
         ])
         .spawn()

@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.25"
+  #define MyAppVersion "0.2.26"
 #endif
 
 [Setup]
@@ -15,7 +15,6 @@ DefaultDirName={autopf}\ViewRS
 DefaultGroupName=ViewRS
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\..\dist
 OutputBaseFilename=ViewRS-v{#MyAppVersion}-windows-x64-setup
 SetupIconFile=..\..\assets\icon.ico
