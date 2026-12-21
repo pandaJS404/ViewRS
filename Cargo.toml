@@ -5,7 +5,7 @@ edition = "2024"
 # 自定义源码可用协议（SPDX 标识: LicenseRef-MITNC-1.0）。
 # 按 MITNC-1.0 规范要求，使用 license-file 且不填写 license 字段，避免 SPDX 校验器报错。
 license-file = "LICENSE"
-description = "Minimalist, GPU-accelerated cross-platform image viewer built with Rust and GPUI."
+description = "Fast, minimalist GPU-accelerated cross-platform image viewer built with Rust & GPUI. SVG/JXL, GIF/WebP, EXIF/GPS/AI metadata, light editor, batch convert & print."
 authors = ["ViewRS Contributors"]
 repository = "https://github.com/pandaJS404/ViewRS"
 readme = "README.md"

@@ -10,14 +10,15 @@ ViewRS 自身源码使用 `MITNC-1.0`（`LicenseRef-MITNC-1.0`，见根目录 `L
 | `gpui` / `gpui_platform` | GPU 加速跨平台 UI 框架与系统后端 | Apache-2.0 | <https://github.com/zed-industries/gpui> |
 | `rfd` | 跨平台原生文件选择对话框 | MIT | <https://github.com/PolyMeilex/rfd> |
 | `image` | 主流光栅图片格式解码 | MIT / Apache-2.0 | <https://github.com/image-rs/image> |
-| `kamadak-exif` | EXIF 元数据解析 | BSD-2-Clause | <https://github.com/kamadak/exif-rs> |
+| `kamadak-exif` | EXIF / GPS 元数据解析 | BSD-2-Clause | <https://github.com/kamadak/exif-rs> |
+| `flate2` | 解压 PNG `zTXt` 与压缩 `iTXt` AI 元数据块 | MIT / Apache-2.0 | <https://github.com/rust-lang/flate2-rs> |
 | `arboard` | 跨平台剪贴板图片写入 | MIT / Apache-2.0 | <https://github.com/1Password/arboard> |
 | `trash` | 跨平台移入回收站 / 废纸篓 | MIT | <https://github.com/Byron/trash-rs> |
 | `smallvec` | 栈优化小数组（用于 GPUI `RenderImage`） | MIT / Apache-2.0 | <https://github.com/servo/rust-smallvec> |
 | `thiserror` | 错误类型派生宏 | MIT / Apache-2.0 | <https://github.com/dtolnay/thiserror> |
 | `log` / `env_logger` | 日志接口与实现 | MIT / Apache-2.0 | <https://github.com/rust-lang/log> |
-| `resvg`（可选 feature `svg`） | SVG 矢量图光栅化 | MPL-2.0 | <https://github.com/linebender/resvg> |
-| `jxl-oxide`（可选 feature `jxl`） | JPEG XL 解码 | MIT / Apache-2.0 | <https://github.com/tirr-c/jxl-oxide> |
+| `resvg`（默认启用 feature `svg`） | SVG / SVGZ 矢量图光栅化 | MPL-2.0 | <https://github.com/linebender/resvg> |
+| `jxl-oxide`（默认启用 feature `jxl`） | JPEG XL (`.jxl`) 解码 | MIT / Apache-2.0 | <https://github.com/tirr-c/jxl-oxide> |
 | `winresource`（Windows 构建依赖） | 嵌入 `.exe` 图标与版本资源 | MIT | <https://github.com/BenjaminRi/winresource> |
 
 ## 架构参考项目（Clean-Room 独立实现）
@@ -33,4 +34,4 @@ ViewRS 采用 clean-room 方式参考以下项目的公开设计与架构思路�
 
 ## Embedded SVG Icons (`assets/icons/`)
 
-- **Lucide-spec 24×24 wireframe SVG icons** (MIT License style, consistent with [morphicons.com](https://www.morphicons.com/)): 21 monochrome icons embedded directly via `include_bytes!` in `src/assets.rs` (`gpui::AssetSource`).
+- **Lucide-spec 24×24 wireframe SVG icons** (MIT License style, consistent with [morphicons.com](https://www.morphicons.com/)): 23 monochrome icons embedded directly via `include_bytes!` in `src/assets.rs` (`gpui::AssetSource`).

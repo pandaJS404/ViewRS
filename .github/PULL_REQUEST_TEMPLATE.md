@@ -16,4 +16,4 @@
 - [ ] `cargo clippy --all-targets -- -D warnings` passes
 - [ ] `cargo test` passes
 - [ ] No `unsafe {`, `catch_unwind`, `-LiteralPath`, or `.unwrap()` in production code
-- [ ] Documentation updated (`README.md` / `README.en.md` / `CHANGELOG.md`) if user-facing behavior changed
+- [ ] Documentation updated (`README.md` / `README.en.md` / `README.ja.md` / `CHANGELOG.md`) if user-facing behavior changed

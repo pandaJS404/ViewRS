@@ -9,8 +9,11 @@
 
 ## Security Practices / 安全设计要点
 
-- **No shell command concatenation**: External printing commands in `src/print.rs` pass paths strictly via environment variables (`$env:VIEWRS_PRINT_PATH`) or direct argv (`-- <path>`).
+- **No shell command concatenation**: External printing and update commands in `src/print.rs` and `src/updater.rs` pass paths and URLs strictly via environment variables or direct argv.
 - **Zero `unsafe` code** in ViewRS source files.
+- **Zero startup network activity**: Update checks run strictly on explicit user action, enforce `https://`, and verify **SHA-256** checksums before executing any downloaded Windows installer.
+- **Bounded decompression & decoding**: Compressed PNG metadata chunks (`zTXt` / `iTXt`) are capped at `8 MiB`, and animated GIF/WebP decoding enforces frame and memory caps.
+- **Safe external map links**: EXIF GPS map links are strictly validated to `https://` before launching the OS browser via direct argv.
 - **Trash instead of hard delete**: `Delete` moves files to the OS Recycle Bin / Trash via the `trash` crate.
 
 ## Reporting a Vulnerability / 报告安全漏洞
