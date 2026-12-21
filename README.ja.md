@@ -49,6 +49,11 @@
   <br /><sub><b>フィルムストリップ（<code>G</code>）＋ EXIF 情報オーバーレイ（<code>I</code> / <code>Alt+Enter</code>）</b></sub>
 </p>
 
+<p align="center">
+  <img src="docs/images/screenshot-print-preview.webp" alt="内蔵印刷プレビューと一括印刷ダイアログ" width="100%" />
+  <br /><sub><b>印刷プレビュー＆一括印刷（<code>Ctrl/Cmd+P</code>）</b> — 現在の画像 / すべて / 個別選択・自動向き・リアルタイムプレビュー・単一複数ページジョブ対応</sub>
+</p>
+
 ## 主な機能
 
 - **フォルダ自動スキャン**：単一画像の起動やドロップでも同じフォルダ内の画像を自然順（`img2.png < img10.png`）で自動読み込み。

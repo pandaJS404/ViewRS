@@ -59,6 +59,11 @@
   <br /><sub><b>Filmstrip (<code>G</code>) + EXIF Info Overlay (<code>I</code> / <code>Alt+Enter</code>)</b> — collapsed by default so photos fill the stage</sub>
 </p>
 
+<p align="center">
+  <img src="docs/images/screenshot-print-preview.webp" alt="Built-in Print Preview and Batch Printing Dialog" width="100%" />
+  <br /><sub><b>Print Preview &amp; Batch Printing (<code>Ctrl/Cmd+P</code>)</b> — Current / All / Custom selection, Auto per-page orientation, live preview, and single multi-page jobs</sub>
+</p>
+
 ## Why ViewRS
 
 | Aspect | Approach |
@@ -141,7 +146,7 @@ On macOS, `Ctrl` automatically maps to `Cmd`.
 | **File & Info** | `Alt` + `Enter` (or `I`) | Toggle EXIF info overlay |
 | **File & Info** | `Ctrl` + `O` / `Ctrl` + `Shift` + `O` | Open image / Open folder |
 | **File & Info** | `Ctrl` + `C` | Copy image to clipboard |
-| **File & Info** | `Ctrl` + `P` | Print current image |
+| **File & Info** | `Ctrl` + `P` | Print preview & batch printing |
 | **File & Info** | `Delete` | Move to Recycle Bin / Trash |
 | **Appearance** | `G` / `T` / `L` | Toggle filmstrip / checkerboard / dark-light theme |
 
