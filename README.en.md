@@ -70,24 +70,47 @@
   <img src="docs/images/benchmark-vs-photos.webp" alt="ViewRS v0.2.17 vs Windows 11 Photos Benchmark" width="100%" />
 </p>
 
-| Metric (lower is better) | ViewRS `v0.2.17` | Windows 11 Photos | Difference |
+| Metric (lower is better) | ViewRS | Windows 11 Photos | Difference |
 | --- | --- | --- | --- |
-| **Disk Footprint** | **16.08 MB** (single binary incl. SVG/JXL) | 881.2 MB | **54.8× smaller** (-98.2%) |
-| **Window Ready Time (median of 5)** | **148 ms** (warm 128–154 ms) | 329 ms (317–466 ms) | **2.2× faster** (-55.0%) |
-| **Private WS RAM — JPEG** | **32.5 MB** (1 process) | 138.9 MB (2 processes) | **4.3× less** (-76.6%) |
-| **Private WS RAM — 4K PNG Folder** | **116.0 MB** (1 process) | 173.3 MB (2 processes) | **33.1% less** |
-| **Total Working Set — JPEG** | **67.1 MB** | 342.5 MB | **5.1× less** (-80.4%) |
+| **Disk Footprint** | **16.51 MB** (`v0.2.26`, single binary incl. SVG/JXL) | 881.2 MB | **53.4× smaller** (-98.1%) |
+| **Window Ready Time (median of 5)** | **148 ms** (`v0.2.17`, warm 128–154 ms) | 329 ms (317–466 ms) | **2.2× faster** (-55.0%) |
+| **Private WS RAM — JPEG** | **32.5 MB** (`v0.2.17`, 1 process) | 138.9 MB (2 processes) | **4.3× less** (-76.6%) |
+| **Private WS RAM — 4K PNG Folder** | **116.0 MB** (`v0.2.17`, 1 process) | 173.3 MB (2 processes) | **33.1% less** |
+| **Private WS RAM — 16× 3844×2164 JPG Folder** | **59.8 MB** (`v0.2.24` display proxy, 1 process) | 187.7 MB (2 processes) | **3.1× less** (-68.1%) |
+| **Total Working Set — JPEG** | **67.1 MB** (`v0.2.17`) | 342.5 MB | **5.1× less** (-80.4%) |
 
-<sub>Measured on Windows 11 Pro (26300) · AMD Ryzen 7 9700X · 31.1 GB RAM · RX 7800 XT · Photos `2026.11090.22001.0` using Task Manager's exact **Private Working Set (`PrivateWS`)** metric summed across all Photos child processes. Standard test: 1344×756 JPEG (821 KB); 4K folder test: three 3840×2160 RGBA PNGs.</sub>
+<sub>Measured on Windows 11 Pro (26300) · AMD Ryzen 7 9700X · 31.1 GB RAM · RX 7800 XT · Photos `2026.11090.22001.0` using Task Manager's exact **Private Working Set (`PrivateWS`)** metric summed across all Photos child processes. The chart shows `v0.2.17` baseline runs; the 16-photo group folder result was measured on `v0.2.24` with the `2048px` display proxy.</sub>
+
+### Feature Comparison: ViewRS vs Windows 11 Photos
+
+| Feature | ViewRS (`v0.2.26`) | Windows 11 Photos |
+| --- | --- | --- |
+| **Common raster formats** (JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA) | ✅ Built-in | ✅ |
+| **SVG / SVGZ & JPEG XL (`.jxl`)** | ✅ Built-in (`resvg` / `jxl-oxide`) | ⚠️ Partial / extension required |
+| **AVIF** | ⚠️ Optional (`--features avif`) | ⚠️ Extension required |
+| **HEIC / HEIF / LIVP / RAW / Video playback & editing** | ❌ Not yet | ✅ (some require extensions) |
+| **Animated GIF / WebP controls** | ✅ `Space` pause/resume + frame counter | ⚠️ Basic playback only |
+| **Free pan / cursor zoom / strict centering / natural-order folder scan** | ✅ | ⚠️ No natural-order guarantee |
+| **Transparency checkerboard / Dual theme** | ✅ (`T` / `L`) | ❌ |
+| **EXIF shooting metadata** | ✅ (`I`, lazy-loaded) | ✅ |
+| **EXIF GPS coordinates + One-click Map link** | ✅ (OpenStreetMap) | ⚠️ Location label only |
+| **AI generation metadata (SD / ComfyUI / NovelAI / MJ, etc.)** | ✅ Auto-parsed + copy | ❌ |
+| **Light editor (crop / flip / rotate / color / grayscale / invert)** | ✅ (`Ctrl+E`, non-destructive copy) | ✅ |
+| **Batch format converter & resizer (8 formats)** | ✅ (`Ctrl+S`) | ❌ Single save-as only |
+| **Print preview & single multi-page batch job** | ✅ (`Ctrl+P`) | ✅ |
+| **Markup / AI erase / background blur / set as wallpaper** | ❌ | ✅ |
+| **Slideshow / Clipboard copy / Recycle Bin** | ✅ (`F5` / `Ctrl+C` / `Delete`) | ✅ |
+| **Cross-platform (Windows / macOS / Linux)** | ✅ | ❌ Windows only |
+| **Zero ads, zero cloud lock-in, zero startup network traffic** | ✅ | ❌ |
 
 | Aspect | Approach |
 | --- | --- |
 | **Rendering** | Native Rust + GPUI GPU acceleration (Direct3D 11 / Metal / Vulkan), no webview bloat |
-| **Chrome** | Integrated `52px` titlebar + `40px` status bar; auto-hides after `2.6s`; pure `#000000` fullscreen |
-| **Responsiveness** | Dedicated `Preloader` (±2 full-size neighbors) + `ThumbnailLoader` (all `160px` thumbnails) + rotation-aware LRU cache |
+| **Chrome** | Integrated `52px` titlebar + `40px` status bar; persistent in windowed mode; auto-hides after `2.6s` in pure `#000000` fullscreen |
+| **Responsiveness & Memory** | `2048px` display proxy (full original loaded on Copy/Print/Edit/Convert) + `500ms`-delayed `Preloader` (±1 neighbor) + lazy `ThumbnailLoader` + `3 entries / 48 MiB` rotation-aware LRU cache |
 | **Shortcuts** | Full compatibility with Windows Photo Viewer / Windows Photos (`Ctrl` maps to `Cmd` on macOS) |
 | **Safety** | Zero `unsafe`, zero `catch_unwind`, zero shell string interpolation in print commands |
-| **Portability** | All 21 Lucide SVG icons and the transparent app icon are embedded in the single binary |
+| **Portability** | All 23 Lucide SVG icons and the transparent app icon are embedded in the single binary |
 
 ## Features
 
@@ -96,7 +119,7 @@
 - **Smooth Zoom & Rotation**: Cursor-anchored scroll zoom (`10%`–`1000%`), left-drag panning, double-click Fit ↔ 1:1 toggle, and CW/CCW `90°` rotation cached per `(path, rotation)`.
 - **Filmstrip (`G`)**: Starts collapsed (`show_filmstrip = false`). Press `G` or click the bottom-left icon to reveal thumbnails decoded outward from the current image.
 - **Animated GIF / WebP Playback (`Space`)**: Decodes animated GIF and WebP frames with browser-standard delay normalization and safe frame/memory caps. Toggle playback with `Space` or the bottom-bar frame counter button (`1/N`); animations stay animated even after rotation.
-- **EXIF, GPS Map & AI Metadata Overlay (`I` / `Alt+Enter`)**: Displays file info, camera, lens, aperture, shutter speed, ISO, capture time, and orientation via `kamadak-exif`. Shows **GPS coordinates & altitude** with a one-click **"Open in Map ↗"** button (OpenStreetMap). Parses **AI generation metadata** from PNG `tEXt` / uncompressed `iTXt` chunks (Stable Diffusion / Forge / NovelAI / ComfyUI) with a one-click prompt copy button.
+- **EXIF, GPS Map & AI Metadata Overlay (`I` / `Alt+Enter`)**: Lazy-loaded on demand; displays file info, camera, lens, aperture, shutter speed, ISO, capture time, and orientation via `kamadak-exif`. Shows **GPS coordinates & altitude** with a one-click **"Open in Map ↗"** button (OpenStreetMap). Parses **AI generation metadata** from PNG `tEXt` / `zTXt` / `iTXt` (including compressed chunks), EXIF `UserComment` / `ImageDescription` / `Software`, and XMP `<dc:description>` (Stable Diffusion / Forge / NovelAI / ComfyUI / SwarmUI / InvokeAI / DreamStudio / Midjourney) with a one-click prompt copy button.
 - **Built-in Modern Print Preview & Batch Printing (`Ctrl/Cmd+P`)**: Dual-pane matte print dialog matching the active theme. Lists real OS printers, supports **Current / All / Custom selection** batch printing with live page navigation (`‹ 1 / N ›`), **Auto** per-page orientation / Portrait / Landscape, `A4` / `A3` / `Letter`, **Contain** (default, never crops charts/text) / Cover, `Normal` / `Narrow` / `None` margins, and `1–99` copies. Sends all selected pages as a **single multi-page print job** via `.NET PrintDocument` (Windows) or CUPS `lp` (macOS/Linux).
 - **Slideshow, Clipboard & Trash**: 3-second slideshow (`F5`), clipboard image copy (`Ctrl/Cmd+C`), and Recycle Bin / Trash removal (`Delete`).
 - **Built-in Light Editor & Visual Drag Crop (`Ctrl/Cmd+E`)**: Real-time preview with interactive drag-to-crop / move box (`Free` / `1:1` / `4:3` / `16:9` / `3:4` / `9:16`), horizontal/vertical flips, 90° rotation, brightness/contrast/saturation, grayscale (alpha-preserving), and invert. Always saves as a non-destructive copy.
@@ -139,7 +162,7 @@
 
 2. *(Optional)* Verify SHA-256 checksums using the accompanying `.sha256` files.
 3. **Install & Launch**:
-   - **Windows**: Run `setup.exe` or `.msi` (per-user by default, no admin required, registers shortcuts and "Open with" menu), or extract `.zip` and launch `viewrs.exe`.
+   - **Windows**: Run `setup.exe` or `.msi` (strictly per-user `%LocalAppData%\Programs\ViewRS`, no admin required, prevents duplicate installs, registers shortcuts and "Open with" menu), or extract `.zip` and launch `viewrs.exe`.
    - **macOS**: Open the `.dmg` and drag `ViewRS.app` into `Applications`. (Since builds are ad-hoc signed, right-click → **Open** on first launch if Gatekeeper prompts.)
    - **Linux**: Run `sudo apt install ./ViewRS-*-linux-x64.deb`.
 
@@ -203,15 +226,17 @@ cargo test
 flowchart LR
     Input["CLI / Drop / Dialog"] --> Scanner["scanner.rs<br/>Natural-Order Scan"]
     Scanner --> App["app.rs<br/>GPUI View & Controller"]
-    App --> Cache["cache.rs<br/>Rotation-Aware LRU"]
-    App --> Preloader["Preloader Thread<br/>±2 Full-Size Neighbors"]
-    App --> Thumbs["ThumbnailLoader Thread<br/>All 160px Thumbnails"]
-    Preloader --> Decoder["decoder.rs<br/>Decode / EXIF / Rotate"]
+    App --> Cache["cache.rs<br/>3-entry / 48 MiB LRU"]
+    App --> Preloader["Preloader Thread<br/>500ms-Delayed ±1 Neighbor"]
+    App --> Thumbs["ThumbnailLoader Thread<br/>Lazy 160px Thumbnails"]
+    Preloader --> Decoder["decoder.rs<br/>Decode / Proxy / Rotate"]
     Thumbs --> Decoder
     Cache --> Decoder
-    App --> Viewer["viewer.rs<br/>Zoom / Center / Clamp"]
-    App --> Meta["metadata.rs<br/>EXIF Metadata"]
+    App --> Viewer["viewer.rs<br/>Zoom / Center / Free Pan"]
+    App --> Meta["metadata.rs<br/>EXIF / GPS / AI"]
+    App --> Editor["editor.rs<br/>Light Edit / Convert"]
     App --> Print["print.rs<br/>No-Shell Native Print"]
+    App --> Updater["updater.rs<br/>Manual Check / SHA-256"]
 ```
 
 ## FAQ

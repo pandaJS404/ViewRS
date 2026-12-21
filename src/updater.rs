@@ -363,6 +363,7 @@ pub fn parse_sha256_text(raw: &str) -> Option<String> {
 }
 
 fn curl_command() -> Command {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut cmd = Command::new(if cfg!(target_os = "windows") {
         "curl.exe"
     } else {

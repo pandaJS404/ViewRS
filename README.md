@@ -72,24 +72,47 @@
   <img src="docs/images/benchmark-vs-photos.webp" alt="ViewRS v0.2.17 与 Windows 11 照片实测性能对比" width="100%" />
 </p>
 
-| 实测指标（数值越低越好） | ViewRS `v0.2.17` | Windows 11 照片 | 优势 |
+| 实测指标（数值越低越好） | ViewRS | Windows 11 照片 | 优势 |
 | --- | --- | --- | --- |
-| **安装体积** | **16.08 MB**（单文件，含 SVG/JXL） | 881.2 MB | **小 54.8×**（节省 98.2%） |
-| **窗口就绪耗时（5 轮中位数）** | **148 ms**（热启 128–154 ms） | 329 ms（317–466 ms） | **快 2.2×**（节省 55.0%） |
-| **专用内存 `PrivateWS`（标准 JPEG）** | **32.5 MB**（1 进程） | 138.9 MB（2 进程） | **省 4.3×**（降低 76.6%） |
-| **专用内存 `PrivateWS`（4K PNG 目录）** | **116.0 MB**（1 进程） | 173.3 MB（2 进程） | **省 33.1%** |
-| **总工作集 `TotalWS`（标准 JPEG）** | **67.1 MB** | 342.5 MB | **省 5.1×**（降低 80.4%） |
+| **安装体积** | **16.51 MB**（`v0.2.26` 单文件，含 SVG/JXL） | 881.2 MB | **小 53.4×**（节省 98.1%） |
+| **窗口就绪耗时（5 轮中位数）** | **148 ms**（`v0.2.17`，热启 128–154 ms） | 329 ms（317–466 ms） | **快 2.2×**（节省 55.0%） |
+| **专用内存 `PrivateWS`（标准 JPEG）** | **32.5 MB**（`v0.2.17`，1 进程） | 138.9 MB（2 进程） | **省 4.3×**（降低 76.6%） |
+| **专用内存 `PrivateWS`（4K PNG 目录）** | **116.0 MB**（`v0.2.17`，1 进程） | 173.3 MB（2 进程） | **省 33.1%** |
+| **专用内存 `PrivateWS`（16 张 3844×2164 JPG 目录）** | **59.8 MB**（`v0.2.24` 显示代理，1 进程） | 187.7 MB（2 进程） | **省 3.1×**（降低 68.1%） |
+| **总工作集 `TotalWS`（标准 JPEG）** | **67.1 MB**（`v0.2.17`） | 342.5 MB | **省 5.1×**（降低 80.4%） |
 
-<sub>测试环境：Windows 11 Pro（26300）· AMD Ryzen 7 9700X（8C/16T）· 31.1 GB RAM · AMD Radeon RX 7800 XT · Photos `2026.11090.22001.0`；使用与任务管理器「内存」列一致的 `PrivateWS`（专用工作集）口径，Photos 汇总全部子进程；标准样图为 1344×756 JPEG（821 KB），4K 目录为 3 张 3840×2160 RGBA PNG。不同硬件与系统缓存下结果会有波动。</sub>
+<sub>测试环境：Windows 11 Pro（26300）· AMD Ryzen 7 9700X（8C/16T）· 31.1 GB RAM · AMD Radeon RX 7800 XT · Photos `2026.11090.22001.0`；使用与任务管理器「内存」列一致的 `PrivateWS`（专用工作集）口径，Photos 汇总全部子进程；图表为 `v0.2.17` 实测数据，大合影目录数据为 `v0.2.24` 引入 `2048px` 显示代理后的实测结果。不同硬件与系统缓存下结果会有波动。</sub>
+
+### 功能对比：ViewRS vs Windows 11 照片
+
+| 功能维度 | ViewRS（`v0.2.26`） | Windows 11 照片 |
+| --- | --- | --- |
+| **基础光栅格式**（JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA） | ✅ 原生内置 | ✅ |
+| **SVG / SVGZ 与 JPEG XL（`.jxl`）** | ✅ 默认内置（`resvg` / `jxl-oxide`） | ⚠️ 部分需扩展或不支持 |
+| **AVIF** | ⚠️ 可选编译（`--features avif`） | ⚠️ 需系统扩展 |
+| **HEIC / HEIF / LIVP / RAW / 视频播放与剪辑** | ❌ 暂未支持 | ✅（部分需扩展） |
+| **动图播放控制（GIF / WebP）** | ✅ `Space` 暂停/继续 + 帧进度 | ⚠️ 仅基础播放 |
+| **自由拖拽平移 / 光标缩放 / 严格居中 / 自然序翻图** | ✅ | ⚠️ 无严格自然序保证 |
+| **透明棋盘格背景 / 深浅双主题** | ✅（`T` / `L`） | ❌ |
+| **EXIF 拍摄参数** | ✅（`I` 按需延迟加载） | ✅ |
+| **EXIF GPS 坐标 + 一键打开地图** | ✅（OpenStreetMap） | ⚠️ 仅地点显示 |
+| **AI 生成参数解析（SD / ComfyUI / NovelAI / MJ 等）** | ✅ 自动解析 + 一键复制 | ❌ |
+| **轻量编辑（裁剪 / 翻转 / 旋转 / 调色 / 灰度 / 反色）** | ✅（`Ctrl+E` 另存副本，无损原图） | ✅ |
+| **批量格式转换与缩放（8 种格式，防覆盖）** | ✅（`Ctrl+S`） | ❌ 仅单张另存 |
+| **打印预览 & 批量单作业多页打印** | ✅（`Ctrl+P`） | ✅ |
+| **涂鸦标注 / AI 消除 / 背景虚化 / 设为壁纸** | ❌ | ✅ |
+| **幻灯片 / 剪贴板复制 / 回收站删除** | ✅（`F5` / `Ctrl+C` / `Delete`） | ✅ |
+| **跨平台支持（Windows / macOS / Linux）** | ✅ | ❌ 仅 Windows |
+| **零广告、零云盘绑定、启动零网络请求** | ✅ | ❌ |
 
 | 维度 | ViewRS 的做法 |
 | --- | --- |
 | **启动与渲染** | 原生 Rust + GPUI GPU 渲染（Direct3D 11 / Metal / Vulkan），零浏览器内核开销 |
-| **界面与专注度** | 一体化单层顶栏 + 通栏 `40px` 底栏，鼠标静置 `2.6s` 自动淡出，全屏强制纯黑零占位 |
-| **翻图速度** | 独立后台 `Preloader`（前后 ±2 张原图）+ `ThumbnailLoader`（全目录 `160px` 缩略图）+ 旋转感知 LRU 缓存 |
+| **界面与专注度** | 一体化单层顶栏 + 通栏 `40px` 底栏，窗口模式常驻不抖动，全屏模式下静置 `2.6s` 自动淡出并强制纯黑 |
+| **翻图速度与低内存** | `2048px` 显示代理（复制/打印/编辑/转换自动读取原图）+ 延迟 `500ms` 后台预读（±1 张）+ 按需缩略图栏 + `3 张 / 48 MiB` 旋转感知 LRU 缓存 |
 | **操作习惯** | 完整兼容 Windows 图片查看器 / Windows 照片（Photos）标准快捷键，macOS 自动映射 `Cmd` |
 | **安全性** | 项目源码零 `unsafe`、零 `catch_unwind`、打印模块严禁 shell 字符串拼接 |
-| **分发体积** | 21 个 Lucide SVG 与透明底应用图标编译内嵌，单文件 `.exe` 解压即用，零外部资源目录依赖 |
+| **分发体积** | 23 个 Lucide SVG 与透明底应用图标编译内嵌，单文件 `.exe` 解压即用，零外部资源目录依赖 |
 
 ## 核心特性
 
@@ -98,7 +121,7 @@
 - **缩放与旋转体验**：支持光标为中心滚轮缩放（`10%`–`1000%`）、左键拖拽平移、双击 `适应 ↔ 1:1` 切换、顺/逆时针 `90°` 旋转（按 `(路径, 旋转次数)` 缓存，来回旋转秒切）。
 - **缩略图栏（`G`）**：默认收起以把最大面积留给图片；按 `G` 或点击底栏左下角按钮展开，当前图片 `2px` 强调色高亮，支持点击直达。
 - **动图多帧播放（`Space`）**：自动识别 **GIF / WebP** 动图并循环播放（遵循浏览器延迟归一化与内存/帧数上限保护），支持 `Space` 或点击底栏播放按钮随时暂停/继续并实时显示帧进度，旋转后仍保持动图播放。
-- **EXIF 信息、GPS 地图与 AI 元数据浮层（`I` / `Alt+Enter`）**：通过 `kamadak-exif` 展示文件名、分辨率、体积、格式、相机、镜头、光圈、快门、ISO、拍摄时间与原始方向；检测到 **EXIF GPS** 时展示十进制坐标/海拔并提供 **一键「在地图中打开 ↗」**（OpenStreetMap）；检测到 **PNG AI 生成参数**（`tEXt` / 未压缩 `iTXt`：Stable Diffusion / Forge / NovelAI / ComfyUI）时自动解析正向/反向提示词与生成参数，支持 **一键复制完整提示词**。
+- **EXIF 信息、GPS 地图与 AI 元数据浮层（`I` / `Alt+Enter`）**：按需延迟加载，通过 `kamadak-exif` 展示文件名、分辨率、体积、格式、相机、镜头、光圈、快门、ISO、拍摄时间与原始方向；检测到 **EXIF GPS** 时展示十进制坐标/海拔并提供 **一键「在地图中打开 ↗」**（OpenStreetMap）；检测到 **AI 生成参数**（PNG `tEXt` / `zTXt` / 压缩及未压缩 `iTXt`、EXIF `UserComment` / `ImageDescription` / `Software`、XMP `<dc:description>`：Stable Diffusion / Forge / NovelAI / ComfyUI / SwarmUI / InvokeAI / DreamStudio / Midjourney）时自动解析正向/反向提示词与生成参数，支持 **一键复制完整提示词**。
 - **内置现代中文打印预览 & 批量打印（`Ctrl/Cmd+P`）**：采用与双主题一致的双栏打印对话框，自动读取系统真实打印机列表；支持 **单张 / 全部 / 自选批量打印** 与右侧 **实时翻页预览（`‹ 1 / N ›`）**；支持 **自动（每页按宽高比匹配）/ 纵向 / 横向**、**A4 / A3 / Letter**、**完整适合（默认不裁切）/ 填充页面**、**页边距（正常 / 窄 / 无）** 与 **份数**。多张图片合并为**单个多页打印作业**（`Microsoft Print to PDF` 只弹一次保存框即可导出多页 PDF），由 Windows `.NET PrintDocument` 或 macOS / Linux CUPS `lp` 无黑框精准输出。
 - **幻灯片、剪贴板与回收站**：`F5` 每 3 秒自动轮播；`Ctrl/Cmd+C` 复制图像像素到剪贴板；`Delete` 安全移入系统回收站 / 废纸篓并自动切到下一张。
 - **内置轻量编辑与可视化裁剪（`Ctrl/Cmd+E`）**：支持在预览图上**直接拖拽框选/移动裁剪框**（`自由` / `1:1` / `4:3` / `16:9` / `3:4` / `9:16` 比例锁定与实时尺寸提示）、水平/垂直翻转、90° 旋转、亮度/对比度/饱和度、灰度与反色，默认另存为副本绝不破坏原图。
@@ -161,7 +184,7 @@
    sha256sum -c ViewRS-*.sha256
    ```
 3. **安装说明**：
-   - **Windows**：双击 `setup.exe` 或 `.msi` 即可安装（默认安装到当前用户目录，无需管理员权限，自动创建快捷方式并注册「打开方式」）；若下载的是 `.zip`，解压后直接运行 `viewrs.exe`。
+   - **Windows**：双击 `setup.exe` 或 `.msi` 即可安装（固定安装到当前用户目录 `%LocalAppData%\Programs\ViewRS`，无需管理员权限，自动避免双份安装，并注册快捷方式与「打开方式」）；若下载的是 `.zip`，解压后直接运行 `viewrs.exe`。
    - **macOS**：打开 `.dmg`，将 `ViewRS.app` 拖入 `Applications` 即可；首次打开若提示未公证，右键点击 `ViewRS.app` → **打开**。
    - **Linux**：运行 `sudo apt install ./ViewRS-*-linux-x64.deb`（自动注册应用菜单图标与文件关联）。
 
@@ -254,32 +277,36 @@ cargo test
 flowchart LR
     Input["命令行 / 拖放 / 对话框"] --> Scanner["scanner.rs<br/>自然序扫描目录"]
     Scanner --> App["app.rs<br/>GPUI 主视图与交互"]
-    App --> Cache["cache.rs<br/>旋转感知 LRU 缓存"]
-    App --> Preloader["Preloader 线程<br/>前后 ±2 张原图预读"]
-    App --> Thumbs["ThumbnailLoader 线程<br/>全量 160px 缩略图"]
-    Preloader --> Decoder["decoder.rs<br/>解码 / EXIF 纠偏 / 旋转"]
+    App --> Cache["cache.rs<br/>3 张 / 48 MiB LRU 缓存"]
+    App --> Preloader["Preloader 线程<br/>延迟 500ms ±1 预读"]
+    App --> Thumbs["ThumbnailLoader 线程<br/>按需 160px 缩略图"]
+    Preloader --> Decoder["decoder.rs<br/>解码 / 显示代理 / 旋转"]
     Thumbs --> Decoder
     Cache --> Decoder
-    App --> Viewer["viewer.rs<br/>缩放 / 居中 / 边界约束"]
-    App --> Meta["metadata.rs<br/>EXIF 元数据"]
+    App --> Viewer["viewer.rs<br/>缩放 / 居中 / 自由平移"]
+    App --> Meta["metadata.rs<br/>EXIF / GPS / AI 参数"]
+    App --> Editor["editor.rs<br/>轻量编辑 / 格式转换"]
     App --> Print["print.rs<br/>无 shell 拼接原生打印"]
+    App --> Updater["updater.rs<br/>手动检查 / SHA-256 升级"]
 ```
 
 ```text
 ViewRS/
-├── assets/          # 应用图标（svg/png/ico）与 21 个内嵌 Lucide SVG 图标
+├── assets/          # 应用图标（svg/png/ico）与 23 个内嵌 Lucide SVG 图标
 ├── docs/images/     # README 实机截图（WebP）
 ├── src/
 │   ├── main.rs      # 应用入口与一体化标题栏配置
 │   ├── app.rs       # 主视图、布局、双主题、Tooltip、Toast 与事件控制
 │   ├── actions.rs   # 动作定义与跨平台快捷键（cmd/ctrl 自动映射）
 │   ├── assets.rs    # GPUI EmbeddedAssets 静态资源提供器
-│   ├── cache.rs     # 旋转感知 LRU 缓存、缩略图缓存与后台加载队列
-│   ├── decoder.rs   # 多格式解码、EXIF 方向纠偏、旋转与缩略图生成
-│   ├── metadata.rs  # EXIF 与文件元数据提取
-│   ├── print.rs     # 跨平台原生打印模块
+│   ├── cache.rs     # 旋转感知 LRU 缓存、缩略图缓存、纹理回收与后台加载队列
+│   ├── decoder.rs   # 多格式解码、2048px 显示代理、EXIF 方向纠偏、旋转与动图
+│   ├── editor.rs    # 轻量编辑、拖拽裁剪与批量格式转换
+│   ├── metadata.rs  # EXIF、GPS 与 AI 生成元数据按需提取
+│   ├── print.rs     # 跨平台原生打印与批量多页输出模块
 │   ├── scanner.rs   # 目录扫描与自然序排序
-│   └── viewer.rs    # 视口缩放、居中与平移数学模型
+│   ├── updater.rs   # 手动检查更新、SHA-256 校验与 Windows 静默升级
+│   └── viewer.rs    # 视口缩放、居中与自由平移数学模型
 ├── build.rs         # Windows 构建时嵌入 exe 图标与版本信息
 └── TESTING.md       # 静态检查、审查要点与实机验收清单
 ```
