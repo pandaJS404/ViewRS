@@ -1,0 +1,749 @@
+//! 内置自动更新检查与 Windows 一键静默升级模块（零新增 Cargo 依赖）。
+//!
+//! - 通过系统自带 `curl`（原生 TLS、零 shell 字符串拼接）请求 GitHub Releases API。
+//! - 内置纯 Rust FIPS 180-4 SHA-256 实现，升级包在启动前强制校验 `.sha256`。
+//! - Windows 安装版通过 Inno Setup `/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /AUTOUPDATE`
+//!   实现覆盖升级并自动重启；macOS / Linux 校验或引导打开对应 Release 下载页面。
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// GitHub 仓库标识。
+pub const GITHUB_REPO: &str = "pandaJS404/ViewRS";
+/// 最新正式版 Release API 地址。
+pub const LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/pandaJS404/ViewRS/releases/latest";
+/// 最新 Release 网页地址。
+pub const RELEASES_PAGE: &str = "https://github.com/pandaJS404/ViewRS/releases/latest";
+/// 当前编译版本号（来自 `Cargo.toml`）。
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// 语义化版本号（`major.minor.patch`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+impl SemVer {
+    /// 解析类似 `v0.2.15` 或 `0.2.15` 的版本号字符串。
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw
+            .trim()
+            .strip_prefix('v')
+            .or_else(|| raw.trim().strip_prefix('V'))
+            .unwrap_or(raw.trim());
+        // 仅比较正式版 `X.Y.Z`（忽略 `+build`；预发布标签不作为正式更新推送）
+        if trimmed.contains('-') {
+            return None;
+        }
+        let core = trimmed.split('+').next()?;
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next()?.parse::<u64>().ok()?;
+        let patch = parts.next()?.parse::<u64>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            major,
+            minor,
+            patch,
+        })
+    }
+}
+
+/// 单个 Release 附件信息。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateAsset {
+    /// 文件名。
+    pub name: String,
+    /// HTTPS 下载地址。
+    pub download_url: String,
+}
+
+/// 可用新版本的完整信息。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateInfo {
+    /// 远端版本号（不带前导 `v`）。
+    pub version: String,
+    /// Release Tag 名称（如 `v0.2.15`）。
+    pub tag_name: String,
+    /// Release 更新日志正文。
+    pub notes: String,
+    /// Release 网页地址。
+    pub release_url: String,
+    /// 当前平台推荐安装包附件。
+    pub installer_asset: Option<UpdateAsset>,
+    /// 与 `installer_asset` 匹配的 `.sha256` 校验附件。
+    pub sha256_asset: Option<UpdateAsset>,
+}
+
+impl UpdateInfo {
+    /// 当前平台是否支持一键下载校验并静默升级。
+    #[must_use]
+    pub fn can_auto_upgrade(&self) -> bool {
+        cfg!(target_os = "windows") && self.installer_asset.is_some() && self.sha256_asset.is_some()
+    }
+}
+
+/// 检查 GitHub Releases 是否存在比 `CURRENT_VERSION` 更高的正式版本。
+pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
+    let body = curl_get_text(LATEST_RELEASE_API)?;
+    let Some(info) = parse_latest_release(&body) else {
+        return Err("无法解析 GitHub Release 响应".to_owned());
+    };
+    let current = SemVer::parse(CURRENT_VERSION).unwrap_or(SemVer {
+        major: 0,
+        minor: 0,
+        patch: 0,
+    });
+    let Some(remote) = SemVer::parse(&info.tag_name) else {
+        return Ok(None);
+    };
+    if remote > current {
+        Ok(Some(info))
+    } else {
+        Ok(None)
+    }
+}
+
+/// 解析 GitHub `/releases/latest` JSON 响应并匹配当前平台附件。
+#[must_use]
+pub fn parse_latest_release(json_text: &str) -> Option<UpdateInfo> {
+    let root = parse_json(json_text)?;
+    let JsonValue::Object(map) = root else {
+        return None;
+    };
+    let tag_name = get_str(&map, "tag_name")?.trim().to_owned();
+    let version = tag_name
+        .strip_prefix('v')
+        .or_else(|| tag_name.strip_prefix('V'))
+        .unwrap_or(&tag_name)
+        .to_owned();
+    let notes = get_str(&map, "body")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("暂无详细更新说明，可前往 Release 页面查看。")
+        .to_owned();
+    let release_url = get_str(&map, "html_url")
+        .filter(|u| u.starts_with("https://"))
+        .unwrap_or(RELEASES_PAGE)
+        .to_owned();
+
+    let mut assets = Vec::new();
+    if let Some(JsonValue::Array(items)) = map.get("assets") {
+        for item in items {
+            let JsonValue::Object(asset_map) = item else {
+                continue;
+            };
+            let (Some(name), Some(url)) = (
+                get_str(asset_map, "name"),
+                get_str(asset_map, "browser_download_url"),
+            ) else {
+                continue;
+            };
+            if url.starts_with("https://") && !name.is_empty() {
+                assets.push(UpdateAsset {
+                    name: name.to_owned(),
+                    download_url: url.to_owned(),
+                });
+            }
+        }
+    }
+
+    let (installer_asset, sha256_asset) = pick_platform_assets(&assets);
+    Some(UpdateInfo {
+        version,
+        tag_name,
+        notes,
+        release_url,
+        installer_asset,
+        sha256_asset,
+    })
+}
+
+fn pick_platform_assets(assets: &[UpdateAsset]) -> (Option<UpdateAsset>, Option<UpdateAsset>) {
+    let installer = if cfg!(target_os = "windows") {
+        assets
+            .iter()
+            .find(|a| a.name.ends_with("-windows-x64-setup.exe"))
+    } else if cfg!(target_os = "macos") {
+        let suffix = if cfg!(target_arch = "aarch64") {
+            "-macos-arm64.dmg"
+        } else {
+            "-macos-x64.dmg"
+        };
+        assets.iter().find(|a| a.name.ends_with(suffix))
+    } else {
+        assets.iter().find(|a| a.name.ends_with("-linux-x64.deb"))
+    }
+    .cloned();
+
+    let sha256 = installer.as_ref().and_then(|inst| {
+        let expected_name = format!("{}.sha256", inst.name);
+        assets.iter().find(|a| a.name == expected_name).cloned()
+    });
+
+    (installer, sha256)
+}
+
+/// 下载新版安装包与 `.sha256` 校验文件，完成 SHA-256 完整性验证。
+pub fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, String> {
+    let installer = info
+        .installer_asset
+        .as_ref()
+        .ok_or_else(|| "当前平台未找到对应安装包附件".to_owned())?;
+    let sha_asset = info
+        .sha256_asset
+        .as_ref()
+        .ok_or_else(|| "缺少 SHA-256 校验文件，已取消自动安装".to_owned())?;
+
+    if !installer.download_url.starts_with("https://")
+        || !sha_asset.download_url.starts_with("https://")
+    {
+        return Err("仅允许从 HTTPS 地址下载更新".to_owned());
+    }
+
+    let safe_name = sanitize_filename(&installer.name);
+    let dest_dir = std::env::temp_dir().join("viewrs-updates");
+    fs::create_dir_all(&dest_dir).map_err(|err| format!("无法创建临时下载目录：{err}"))?;
+    let dest_path = dest_dir.join(safe_name);
+
+    let sha_text = curl_get_text(&sha_asset.download_url)?;
+    let expected_hash =
+        parse_sha256_text(&sha_text).ok_or_else(|| "SHA-256 校验文件格式无效".to_owned())?;
+
+    curl_download_file(&installer.download_url, &dest_path)?;
+
+    let bytes = fs::read(&dest_path).map_err(|err| {
+        let _ = fs::remove_file(&dest_path);
+        format!("读取安装包失败：{err}")
+    })?;
+    let actual_hash = sha256_hex(&bytes);
+    if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
+        let _ = fs::remove_file(&dest_path);
+        return Err(format!(
+            "SHA-256 校验失败，已删除损坏文件（预期 {}…，实际 {}…）",
+            &expected_hash[..8.min(expected_hash.len())],
+            &actual_hash[..8.min(actual_hash.len())]
+        ));
+    }
+
+    Ok(dest_path)
+}
+
+/// 在 Windows 上启动 Inno Setup 静默覆盖安装并在完成后自动重启 ViewRS。
+#[cfg(target_os = "windows")]
+pub fn launch_windows_silent_installer(installer_path: &Path) -> Result<(), String> {
+    Command::new(installer_path)
+        .args([
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/CLOSEAPPLICATIONS",
+            "/NORESTART",
+            "/AUTOUPDATE",
+        ])
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("启动静默安装程序失败：{err}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
+pub fn launch_windows_silent_installer(_installer_path: &Path) -> Result<(), String> {
+    Err("仅 Windows 支持静默覆盖升级".to_owned())
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("viewrs-update.bin");
+    let cleaned: String = base
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "viewrs-update.bin".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+/// 从 `.sha256` 文件文本中提取前 64 位十六进制摘要。
+#[must_use]
+pub fn parse_sha256_text(raw: &str) -> Option<String> {
+    let token = raw.split_whitespace().next()?.trim();
+    if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(token.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn curl_command() -> Command {
+    let mut cmd = Command::new(if cfg!(target_os = "windows") {
+        "curl.exe"
+    } else {
+        "curl"
+    });
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn curl_get_text(url: &str) -> Result<String, String> {
+    if !url.starts_with("https://") {
+        return Err("仅允许 HTTPS 请求".to_owned());
+    }
+    let ua = format!("ViewRS/{CURRENT_VERSION} (+https://github.com/{GITHUB_REPO})");
+    let output = curl_command()
+        .args([
+            "-fsSL",
+            "--max-time",
+            "12",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            &format!("User-Agent: {ua}"),
+            url,
+        ])
+        .output()
+        .map_err(|err| format!("无法调用 curl 检查更新：{err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("网络请求失败");
+        return Err(format!("检查更新失败：{msg}"));
+    }
+    String::from_utf8(output.stdout).map_err(|_| "更新响应不是有效 UTF-8".to_owned())
+}
+
+fn curl_download_file(url: &str, dest: &Path) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("仅允许 HTTPS 下载".to_owned());
+    }
+    let ua = format!("ViewRS/{CURRENT_VERSION}");
+    let output = curl_command()
+        .args([
+            "-fsSL",
+            "--max-time",
+            "180",
+            "-H",
+            &format!("User-Agent: {ua}"),
+            "-o",
+        ])
+        .arg(dest)
+        .arg(url)
+        .output()
+        .map_err(|err| format!("无法调用 curl 下载安装包：{err}"))?;
+    if !output.status.success() {
+        let _ = fs::remove_file(dest);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("下载失败");
+        return Err(format!("下载更新失败：{msg}"));
+    }
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// 轻量零依赖 JSON 解析器（仅服务 GitHub Releases 响应）
+// -----------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+enum JsonValue {
+    Null,
+    Bool,
+    Number,
+    String(String),
+    Array(Vec<JsonValue>),
+    Object(BTreeMap<String, JsonValue>),
+}
+
+fn get_str<'a>(map: &'a BTreeMap<String, JsonValue>, key: &str) -> Option<&'a str> {
+    match map.get(key) {
+        Some(JsonValue::String(s)) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn parse_json(input: &str) -> Option<JsonValue> {
+    let mut parser = JsonParser {
+        bytes: input.as_bytes(),
+        pos: 0,
+    };
+    let val = parser.parse_value()?;
+    parser.skip_ws();
+    Some(val)
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_value(&mut self) -> Option<JsonValue> {
+        self.skip_ws();
+        match self.peek()? {
+            b'"' => self.parse_string().map(JsonValue::String),
+            b'{' => self.parse_object(),
+            b'[' => self.parse_array(),
+            b't' => self.consume_literal(b"true", JsonValue::Bool),
+            b'f' => self.consume_literal(b"false", JsonValue::Bool),
+            b'n' => self.consume_literal(b"null", JsonValue::Null),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            _ => None,
+        }
+    }
+
+    fn consume_literal(&mut self, lit: &[u8], val: JsonValue) -> Option<JsonValue> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Some(val)
+        } else {
+            None
+        }
+    }
+
+    fn parse_number(&mut self) -> Option<JsonValue> {
+        let start = self.pos;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if matches!(b, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        (self.pos > start).then_some(JsonValue::Number)
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        if self.peek()? != b'"' {
+            return None;
+        }
+        self.pos += 1;
+        let mut out = Vec::new();
+        let mut result = String::new();
+        while let Some(&b) = self.bytes.get(self.pos) {
+            self.pos += 1;
+            match b {
+                b'"' => {
+                    result.push_str(&String::from_utf8_lossy(&out));
+                    return Some(result);
+                }
+                b'\\' => {
+                    result.push_str(&String::from_utf8_lossy(&out));
+                    out.clear();
+                    let esc = *self.bytes.get(self.pos)?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' => result.push('"'),
+                        b'\\' => result.push('\\'),
+                        b'/' => result.push('/'),
+                        b'b' => result.push('\u{0008}'),
+                        b'f' => result.push('\u{000c}'),
+                        b'n' => result.push('\n'),
+                        b'r' => result.push('\r'),
+                        b't' => result.push('\t'),
+                        b'u' => {
+                            let code = self.parse_hex4()?;
+                            if (0xd800..=0xdbff).contains(&code)
+                                && self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u")
+                            {
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if (0xdc00..=0xdfff).contains(&low) {
+                                    let combined = 0x10000
+                                        + ((u32::from(code) - 0xd800) << 10)
+                                        + (u32::from(low) - 0xdc00);
+                                    if let Some(ch) = char::from_u32(combined) {
+                                        result.push(ch);
+                                    }
+                                }
+                            } else if let Some(ch) = char::from_u32(u32::from(code)) {
+                                result.push(ch);
+                            }
+                        }
+                        other => result.push(other as char),
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        None
+    }
+
+    fn parse_hex4(&mut self) -> Option<u16> {
+        let slice = self.bytes.get(self.pos..self.pos + 4)?;
+        let s = std::str::from_utf8(slice).ok()?;
+        let val = u16::from_str_radix(s, 16).ok()?;
+        self.pos += 4;
+        Some(val)
+    }
+
+    fn parse_array(&mut self) -> Option<JsonValue> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Some(JsonValue::Array(items));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match self.peek()? {
+                b',' => self.pos += 1,
+                b']' => {
+                    self.pos += 1;
+                    return Some(JsonValue::Array(items));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Option<JsonValue> {
+        self.pos += 1; // '{'
+        let mut map = BTreeMap::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Some(JsonValue::Object(map));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek()? != b':' {
+                return None;
+            }
+            self.pos += 1;
+            let val = self.parse_value()?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.peek()? {
+                b',' => self.pos += 1,
+                b'}' => {
+                    self.pos += 1;
+                    return Some(JsonValue::Object(map));
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 纯 Rust FIPS 180-4 SHA-256（零新增依赖）
+// -----------------------------------------------------------------------------
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// 计算任意字节切片的小写十六进制 SHA-256 摘要。
+#[must_use]
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 64];
+    for chunk in padded.as_chunks::<64>().0 {
+        for (i, slot) in w.iter_mut().enumerate().take(16) {
+            let base = i * 4;
+            *slot = u32::from_be_bytes([
+                chunk[base],
+                chunk[base + 1],
+                chunk[base + 2],
+                chunk[base + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut hex = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{word:08x}");
+    }
+    hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_compares_semver_versions() {
+        let v1 = SemVer::parse("v0.2.14").expect("parse v0.2.14");
+        let v2 = SemVer::parse("0.2.15").expect("parse 0.2.15");
+        let v3 = SemVer::parse("v1.0.0").expect("parse v1.0.0");
+        assert!(v1 < v2);
+        assert!(v2 < v3);
+        assert!(SemVer::parse("v0.2.15-beta.1").is_none());
+        assert!(SemVer::parse("invalid").is_none());
+    }
+
+    #[test]
+    fn sha256_matches_nist_test_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn parses_sha256_checksum_file() {
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(
+            parse_sha256_text(&format!(
+                "{expected}  ViewRS-v0.2.15-windows-x64-setup.exe\n"
+            )),
+            Some(expected.to_owned())
+        );
+        assert!(parse_sha256_text("not-a-hash").is_none());
+    }
+
+    #[test]
+    fn parses_github_release_json_and_picks_assets() {
+        let sample = r####"{
+            "tag_name": "v0.2.15",
+            "html_url": "https://github.com/pandaJS404/ViewRS/releases/tag/v0.2.15",
+            "body": "### Added\n- Auto updater\n- \"Safe\" SHA-256 check",
+            "assets": [
+                {
+                    "name": "ViewRS-v0.2.15-windows-x64-setup.exe",
+                    "browser_download_url": "https://github.com/pandaJS404/ViewRS/releases/download/v0.2.15/ViewRS-v0.2.15-windows-x64-setup.exe"
+                },
+                {
+                    "name": "ViewRS-v0.2.15-windows-x64-setup.exe.sha256",
+                    "browser_download_url": "https://github.com/pandaJS404/ViewRS/releases/download/v0.2.15/ViewRS-v0.2.15-windows-x64-setup.exe.sha256"
+                },
+                {
+                    "name": "ViewRS-v0.2.15-macos-arm64.dmg",
+                    "browser_download_url": "https://github.com/pandaJS404/ViewRS/releases/download/v0.2.15/ViewRS-v0.2.15-macos-arm64.dmg"
+                },
+                {
+                    "name": "ViewRS-v0.2.15-macos-arm64.dmg.sha256",
+                    "browser_download_url": "https://github.com/pandaJS404/ViewRS/releases/download/v0.2.15/ViewRS-v0.2.15-macos-arm64.dmg.sha256"
+                },
+                {
+                    "name": "ViewRS-v0.2.15-linux-x64.deb",
+                    "browser_download_url": "https://github.com/pandaJS404/ViewRS/releases/download/v0.2.15/ViewRS-v0.2.15-linux-x64.deb"
+                },
+                {
+                    "name": "ViewRS-v0.2.15-linux-x64.deb.sha256",
+                    "browser_download_url": "https://github.com/pandaJS404/ViewRS/releases/download/v0.2.15/ViewRS-v0.2.15-linux-x64.deb.sha256"
+                },
+                {
+                    "name": "insecure.exe",
+                    "browser_download_url": "http://example.com/insecure.exe"
+                }
+            ]
+        }"####;
+        let info = parse_latest_release(sample).expect("parse release json");
+        assert_eq!(info.version, "0.2.15");
+        assert!(info.notes.contains("\"Safe\""));
+        assert!(info.installer_asset.is_some());
+        assert!(info.sha256_asset.is_some());
+    }
+}

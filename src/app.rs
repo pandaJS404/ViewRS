@@ -31,6 +31,7 @@ use crate::decoder::{self, DecodedImage, Rotation};
 use crate::metadata::{ImageMetadata, open_map_url};
 use crate::print;
 use crate::scanner;
+use crate::updater::{self, UpdateInfo};
 use crate::viewer::{Viewport, ZOOM_STEP};
 
 /// 悬浮顶栏与底部进度条在鼠标静置后自动淡出的超时时间。
@@ -144,6 +145,11 @@ pub struct ViewRsApp {
     anim_playing: bool,
     anim_frame_idx: usize,
     anim_generation: u64,
+    available_update: Option<UpdateInfo>,
+    show_update_dialog: bool,
+    update_checking: bool,
+    update_downloading: bool,
+    update_error: Option<String>,
 }
 
 impl Focusable for ViewRsApp {
@@ -202,6 +208,11 @@ impl ViewRsApp {
             anim_playing: true,
             anim_frame_idx: 0,
             anim_generation: 0,
+            available_update: None,
+            show_update_dialog: false,
+            update_checking: false,
+            update_downloading: false,
+            update_error: None,
         };
 
         if let Some(path) = initial_path {
@@ -209,6 +220,7 @@ impl ViewRsApp {
             app.start_thumb_watcher(window, cx);
         }
 
+        app.start_startup_update_check(cx);
         window.focus(&app.focus_handle, cx);
         app
     }
@@ -948,6 +960,10 @@ impl ViewRsApp {
             self.close_print_dialog(cx);
             return;
         }
+        if self.show_update_dialog {
+            self.close_update_dialog(cx);
+            return;
+        }
         if window.is_fullscreen() {
             window.toggle_fullscreen();
             return;
@@ -1055,6 +1071,334 @@ impl ViewRsApp {
         self.last_mouse_pos = None;
     }
 
+    fn start_startup_update_check(&mut self, cx: &mut Context<Self>) {
+        let task = cx
+            .background_executor()
+            .spawn(async move { updater::check_for_updates() });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if let Ok(Some(info)) = result {
+                    let msg = format!("发现新版本 v{}，点击顶栏更新按钮升级", info.version);
+                    app.available_update = Some(info);
+                    app.show_toast(msg, false, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn check_updates_manual(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        if self.update_checking {
+            return;
+        }
+        if self.available_update.is_some() {
+            self.update_error = None;
+            self.show_update_dialog = true;
+            cx.notify();
+            return;
+        }
+        self.update_checking = true;
+        self.update_error = None;
+        self.show_toast("正在检查更新…", false, cx);
+        let task = cx
+            .background_executor()
+            .spawn(async move { updater::check_for_updates() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.update_checking = false;
+                match result {
+                    Ok(Some(info)) => {
+                        app.available_update = Some(info);
+                        app.show_update_dialog = true;
+                        app.clear_toast(cx);
+                    }
+                    Ok(None) => {
+                        app.show_toast(
+                            format!("当前已是最新版本（v{}）", updater::CURRENT_VERSION),
+                            false,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        app.show_toast(err, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.update_downloading {
+            return;
+        }
+        self.show_update_dialog = false;
+        self.update_error = None;
+        cx.notify();
+    }
+
+    fn open_update_release_page(&mut self, cx: &mut Context<Self>) {
+        let url = self
+            .available_update
+            .as_ref()
+            .map_or(updater::RELEASES_PAGE, |u| u.release_url.as_str());
+        match open_map_url(url) {
+            Ok(()) => self.show_toast("已在浏览器中打开下载页面", false, cx),
+            Err(err) => self.show_toast(err, true, cx),
+        }
+    }
+
+    fn start_update_download(&mut self, cx: &mut Context<Self>) {
+        if self.update_downloading {
+            return;
+        }
+        let Some(info) = self.available_update.clone() else {
+            return;
+        };
+        if !info.can_auto_upgrade() {
+            self.open_update_release_page(cx);
+            return;
+        }
+
+        self.update_downloading = true;
+        self.update_error = None;
+        cx.notify();
+
+        let task = cx
+            .background_executor()
+            .spawn(async move { updater::download_and_verify_update(&info) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(installer_path) => {
+                    match updater::launch_windows_silent_installer(&installer_path) {
+                        Ok(()) => {
+                            cx.quit();
+                        }
+                        Err(err) => {
+                            app.update_downloading = false;
+                            app.update_error = Some(err);
+                            cx.notify();
+                        }
+                    }
+                }
+                Err(err) => {
+                    app.update_downloading = false;
+                    app.update_error = Some(err);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_update_dialog(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(info) = self.available_update.as_ref() else {
+            return div().id("update-dialog-empty");
+        };
+        let primary_fg = match self.theme {
+            ThemeMode::Dark => 0x131314,
+            ThemeMode::Light => 0xffffff,
+        };
+        let overlay_bg = match self.theme {
+            ThemeMode::Dark => gpui::rgba(0x000000b0),
+            ThemeMode::Light => gpui::rgba(0x00000055),
+        };
+        let can_auto = info.can_auto_upgrade();
+        let primary_label = if self.update_downloading {
+            "正在下载并校验…"
+        } else if can_auto {
+            "立即更新并重启"
+        } else {
+            "前往下载页"
+        };
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .px_6()
+            .py_5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.text_primary))
+                            .child(format!("发现新版本 v{}", info.version)),
+                    )
+                    .child(
+                        div()
+                            .id("update-close-btn")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_update_dialog(cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .size(px(14.0))
+                                    .text_color(rgb(palette.text_muted)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child(format!(
+                        "当前版本 v{}  →  最新版本 v{}{}",
+                        updater::CURRENT_VERSION,
+                        info.version,
+                        if can_auto {
+                            " · 下载后将自动校验 SHA-256 并静默覆盖重启"
+                        } else {
+                            ""
+                        }
+                    )),
+            )
+            .child(
+                div()
+                    .id("update-notes-scroll")
+                    .max_h(px(240.0))
+                    .overflow_y_scroll()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(rgb(palette.canvas_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .text_xs()
+                    .text_color(rgb(palette.text_primary))
+                    .child(info.notes.clone()),
+            );
+
+        if self.update_downloading {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.accent))
+                    .child("正在从 GitHub Releases 下载安装包并校验 SHA-256，请稍候…"),
+            );
+        } else if let Some(ref err) = self.update_error {
+            body = body.child(div().text_xs().text_color(rgb(0xe57373)).child(err.clone()));
+        }
+
+        let mut footer = div().flex().items_center().justify_end().gap_2().pt_1();
+        if can_auto {
+            footer = footer.child(
+                div()
+                    .id("update-open-web-btn")
+                    .h(px(34.0))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .text_xs()
+                    .text_color(rgb(palette.text_primary))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_update_release_page(cx);
+                    }))
+                    .child("打开网页"),
+            );
+        }
+        footer = footer
+            .child(
+                div()
+                    .id("update-later-btn")
+                    .h(px(34.0))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .text_xs()
+                    .text_color(rgb(palette.text_primary))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_update_dialog(cx);
+                    }))
+                    .child("稍后"),
+            )
+            .child(
+                div()
+                    .id("update-primary-btn")
+                    .h(px(34.0))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_lg()
+                    .bg(rgb(palette.accent))
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(primary_fg))
+                    .cursor_pointer()
+                    .hover(move |style| style.opacity(0.9))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.start_update_download(cx);
+                    }))
+                    .child(primary_label),
+            );
+
+        let card = div()
+            .id("update-dialog-card")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .w(px(520.0))
+            .max_w(px(560.0))
+            .rounded_xl()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .child(body.child(footer));
+
+        div()
+            .id("update-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(overlay_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close_update_dialog(cx);
+                }),
+            )
+            .child(card)
+    }
+
     fn render_top_bar(
         &self,
         palette: ThemePalette,
@@ -1139,12 +1483,37 @@ impl ViewRsApp {
         let right_pad = px(20.0);
 
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
-        let mut actions = div()
-            .flex()
-            .items_center()
-            .h_full()
-            .gap_1()
-            .flex_shrink_0()
+        let mut actions = div().flex().items_center().h_full().gap_1().flex_shrink_0();
+
+        if let Some(ref update) = self.available_update {
+            let label = format!("更新 v{}", update.version);
+            actions = actions.child(
+                div()
+                    .id("top-bar-update-btn")
+                    .tooltip(build_tooltip("发现新版本，点击升级", theme))
+                    .h(px(28.0))
+                    .px_3()
+                    .mr_1()
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(palette.accent))
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(palette.accent))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_error = None;
+                        this.show_update_dialog = true;
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+
+        actions = actions
             .child(toolbar_icon_button(
                 "open",
                 "icons/file-image.svg",
@@ -1946,6 +2315,56 @@ impl ViewRsApp {
                 );
             }
         }
+
+        let update_label = if self.update_checking {
+            "检查中…"
+        } else if let Some(ref u) = self.available_update {
+            if u.can_auto_upgrade() {
+                "立即升级"
+            } else {
+                "有新版本"
+            }
+        } else {
+            "检查更新"
+        };
+        panel = panel
+            .child(div().h(px(1.0)).my_1().bg(rgb(palette.border_color)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(rgb(palette.text_muted))
+                            .child(format!("ViewRS v{}", updater::CURRENT_VERSION)),
+                    )
+                    .child(
+                        div()
+                            .id("info-check-update-btn")
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(if self.available_update.is_some() {
+                                palette.accent
+                            } else {
+                                palette.border_color
+                            }))
+                            .text_color(rgb(if self.available_update.is_some() {
+                                palette.accent
+                            } else {
+                                palette.text_primary
+                            }))
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.check_updates_manual(cx);
+                            }))
+                            .child(update_label),
+                    ),
+            );
 
         panel.into_any_element()
     }
@@ -2768,6 +3187,34 @@ impl ViewRsApp {
                             .child("打开文件夹…"),
                     )
             })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mt_2()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child(format!("ViewRS v{}", updater::CURRENT_VERSION))
+                    .child("·")
+                    .child(
+                        div()
+                            .id("empty-check-update-btn")
+                            .cursor_pointer()
+                            .text_color(rgb(palette.accent))
+                            .hover(move |style| style.opacity(0.8))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.check_updates_manual(cx);
+                            }))
+                            .child(if self.update_checking {
+                                "正在检查更新…"
+                            } else if self.available_update.is_some() {
+                                "发现新版本，点击更新"
+                            } else {
+                                "检查更新"
+                            }),
+                    ),
+            )
     }
 }
 
@@ -2784,6 +3231,7 @@ impl Render for ViewRsApp {
         if self.current_image.is_some()
             && !self.show_info
             && !self.show_print_dialog
+            && !self.show_update_dialog
             && !self.is_dragging
             && !self.slideshow_active
             && self.last_activity.elapsed() > CHROME_IDLE_TIMEOUT
@@ -2976,6 +3424,10 @@ impl Render for ViewRsApp {
             && let Some(image) = self.current_image.as_ref()
         {
             canvas = canvas.child(self.render_print_dialog(image, palette, cx));
+        }
+
+        if self.show_update_dialog && self.available_update.is_some() {
+            canvas = canvas.child(self.render_update_dialog(palette, cx));
         }
 
         if let Some(ref message) = self.toast {

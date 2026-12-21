@@ -2,6 +2,18 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.15] - 2026-12-21
+
+### Added
+- **Built-in update checker & one-click Windows silent upgrade (`src/updater.rs`)**:
+  - Zero new Cargo dependencies: checks GitHub Releases API via system `curl`, compares SemVer tags, parses release JSON, and verifies downloaded installers against `.sha256` with a pure-Rust FIPS 180-4 SHA-256 implementation.
+  - Performs a silent background check on startup (2s delay) and exposes manual **"检查更新"** buttons in both the empty-state screen and the `I` info overlay footer, plus a top-bar **`更新 vX.Y.Z`** pill when a newer version is available.
+  - On Windows, clicking **"立即更新并重启"** downloads and verifies `setup.exe`, invokes Inno Setup with `/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /AUTOUPDATE`, closes cleanly, upgrades in place, and relaunches the new version automatically (`CloseApplications=yes` + `/AUTOUPDATE` relaunch hook in `packaging/windows/ViewRS.iss`).
+  - On macOS and Linux, displays the update notes and opens the corresponding Release download page safely.
+
+### Changed
+- **Windows installer**: Registered `.svg`, `.svgz`, and `.jxl` in `SupportedTypes` alongside default format support.
+
 ## [v0.2.14] - 2026-12-20
 
 ### Fixed
