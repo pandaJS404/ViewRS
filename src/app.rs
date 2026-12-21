@@ -7,6 +7,7 @@
 //! 光标中心滚轮缩放、左键拖拽平移、旋转缓存、EXIF 信息浮层、剪贴板复制与回收站删除。
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -136,6 +137,10 @@ pub struct ViewRsApp {
     available_printers: Vec<String>,
     printers_loading: bool,
     print_submitting: bool,
+    print_selected: BTreeSet<usize>,
+    print_preview_cursor: usize,
+    print_preview_image: Option<Arc<DecodedImage>>,
+    print_show_picker: bool,
 }
 
 impl Focusable for ViewRsApp {
@@ -187,6 +192,10 @@ impl ViewRsApp {
             available_printers: Vec::new(),
             printers_loading: false,
             print_submitting: false,
+            print_selected: BTreeSet::new(),
+            print_preview_cursor: 0,
+            print_preview_image: None,
+            print_show_picker: false,
         };
 
         if let Some(path) = initial_path {
@@ -543,11 +552,14 @@ impl ViewRsApp {
         };
 
         let existing_default = self.available_printers.first().cloned();
-        self.print_settings = print::PrintSettings::for_image(
-            image.width,
-            image.height,
+        self.print_settings = print::PrintSettings::with_default_printer(
             self.print_settings.printer.clone().or(existing_default),
         );
+        self.print_selected.clear();
+        self.print_selected.insert(self.current_index);
+        self.print_preview_cursor = 0;
+        self.print_preview_image = Some(Arc::clone(image));
+        self.print_show_picker = false;
         self.show_print_dialog = true;
         self.print_submitting = false;
         self.printers_loading = true;
@@ -576,10 +588,73 @@ impl ViewRsApp {
         .detach();
     }
 
+    fn selected_print_indices(&self) -> Vec<usize> {
+        self.print_selected
+            .iter()
+            .copied()
+            .filter(|&i| i < self.files.len())
+            .collect()
+    }
+
+    fn step_print_preview(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let indices = self.selected_print_indices();
+        if indices.is_empty() {
+            return;
+        }
+        let len = indices.len() as isize;
+        let next = (self.print_preview_cursor as isize + delta).rem_euclid(len) as usize;
+        self.print_preview_cursor = next;
+        self.refresh_print_preview_image(cx);
+        cx.notify();
+    }
+
+    fn refresh_print_preview_image(&mut self, cx: &mut Context<Self>) {
+        let indices = self.selected_print_indices();
+        if indices.is_empty() {
+            self.print_preview_cursor = 0;
+            self.print_preview_image = None;
+            return;
+        }
+        if self.print_preview_cursor >= indices.len() {
+            self.print_preview_cursor = indices.len() - 1;
+        }
+        let target_idx = indices[self.print_preview_cursor];
+        if target_idx == self.current_index {
+            self.print_preview_image = self.current_image.clone();
+            return;
+        }
+        let Some(path) = self.files.get(target_idx).cloned() else {
+            return;
+        };
+        if let Some(cached) = self.cache.get_rotated(&path, 0) {
+            self.print_preview_image = Some(cached);
+            return;
+        }
+        let cache = self.cache.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { cache.get_or_decode(&path) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                let current_indices = app.selected_print_indices();
+                if current_indices.get(app.print_preview_cursor) == Some(&target_idx)
+                    && let Ok(img) = result
+                {
+                    app.print_preview_image = Some(img);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn close_print_dialog(&mut self, cx: &mut Context<Self>) {
         if self.show_print_dialog {
             self.show_print_dialog = false;
             self.print_submitting = false;
+            self.print_show_picker = false;
+            self.print_preview_image = None;
             cx.notify();
         }
     }
@@ -588,17 +663,43 @@ impl ViewRsApp {
         if self.print_submitting {
             return;
         }
-        let Some(image) = self.current_image.clone() else {
-            self.show_toast(print::PrintError::NoImage.to_string(), true, cx);
+        let indices = self.selected_print_indices();
+        if indices.is_empty() {
+            self.show_toast("请至少选择 1 张图片", true, cx);
             return;
-        };
+        }
+        let jobs: Vec<(usize, PathBuf)> = indices
+            .into_iter()
+            .filter_map(|i| self.files.get(i).cloned().map(|p| (i, p)))
+            .collect();
+        let current_idx = self.current_index;
+        let current_img = self.current_image.clone();
+        let cache = self.cache.clone();
         let settings = self.print_settings.clone();
         self.print_submitting = true;
         cx.notify();
 
-        let task = cx
-            .background_executor()
-            .spawn(async move { print::print_image_with_settings(&image, &settings) });
+        let task = cx.background_executor().spawn(async move {
+            let mut images = Vec::with_capacity(jobs.len());
+            for (idx, path) in jobs {
+                if idx == current_idx
+                    && let Some(ref cur) = current_img
+                {
+                    images.push(Arc::clone(cur));
+                    continue;
+                }
+                match cache.get_or_decode(&path) {
+                    Ok(decoded) => images.push(decoded),
+                    Err(err) => {
+                        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("图片");
+                        return Err(print::PrintError::CommandFailed(format!(
+                            "读取「{name}」失败：{err}"
+                        )));
+                    }
+                }
+            }
+            print::print_images_with_settings(&images, &settings)
+        });
 
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -608,6 +709,8 @@ impl ViewRsApp {
                 match result {
                     Ok(message) => {
                         app.show_print_dialog = false;
+                        app.print_show_picker = false;
+                        app.print_preview_image = None;
                         app.show_toast(message, false, cx);
                     }
                     Err(err) => {
@@ -1544,11 +1647,34 @@ impl ViewRsApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let settings = &self.print_settings;
-        let file_name = self
-            .metadata
-            .as_ref()
-            .map(|m| m.file_name.clone())
-            .unwrap_or_else(|| "图片".to_owned());
+        let selected_indices = self.selected_print_indices();
+        let selected_count = selected_indices.len();
+        let total_files = self.files.len();
+        let is_only_current = selected_count == 1
+            && selected_indices.first() == Some(&self.current_index)
+            && !self.print_show_picker;
+        let is_all_selected =
+            total_files > 0 && selected_count == total_files && !self.print_show_picker;
+        let active_preview_idx = selected_indices
+            .get(
+                self.print_preview_cursor
+                    .min(selected_count.saturating_sub(1)),
+            )
+            .copied()
+            .unwrap_or(self.current_index);
+        let preview_img = self.print_preview_image.as_ref().unwrap_or(image);
+        let preview_file_name = self
+            .files
+            .get(active_preview_idx)
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("图片")
+            .to_owned();
+        let dialog_title = if selected_count > 1 {
+            format!("批量打印（已选 {selected_count} / {total_files} 张）")
+        } else {
+            format!("{preview_file_name} - 打印")
+        };
         let primary_fg = match self.theme {
             ThemeMode::Dark => 0x131314,
             ThemeMode::Light => 0xffffff,
@@ -1562,17 +1688,30 @@ impl ViewRsApp {
             ThemeMode::Light => 0xf0f2f5,
         };
 
-        let layout =
-            print::compute_preview_layout(image.width, image.height, settings, 430.0, 360.0);
+        let layout = print::compute_preview_layout(
+            preview_img.width,
+            preview_img.height,
+            settings,
+            430.0,
+            340.0,
+        );
         let content_w = (layout.sheet_w - layout.margin_px * 2.0).max(1.0);
         let content_h = (layout.sheet_h - layout.margin_px * 2.0).max(1.0);
-        let (mm_w, mm_h) = settings.sheet_mm();
+        let (mm_w, mm_h) = settings.sheet_mm_for_image(preview_img.width, preview_img.height);
+        let resolved_orient = settings
+            .orientation
+            .resolve_for_image(preview_img.width, preview_img.height);
+        let orient_desc = if settings.orientation == print::PrintOrientation::Auto {
+            format!("自动·{}", resolved_orient.label())
+        } else {
+            resolved_orient.label().to_owned()
+        };
         let preview_caption = format!(
             "{} · {:.0} × {:.0} mm · {} · {} · {} 份",
             settings.paper.label(),
             mm_w,
             mm_h,
-            settings.orientation.label(),
+            orient_desc,
             settings.fit.label(),
             settings.copies
         );
@@ -1657,6 +1796,24 @@ impl ViewRsApp {
             printer_section = printer_section.child(list);
         }
 
+        let mut orient_row = div().flex().gap_2();
+        for orient in print::PrintOrientation::ALL {
+            let active = settings.orientation == orient;
+            orient_row = orient_row.child(print_segment_btn(
+                match orient {
+                    print::PrintOrientation::Auto => "print-orient-auto",
+                    print::PrintOrientation::Portrait => "print-orient-portrait",
+                    print::PrintOrientation::Landscape => "print-orient-landscape",
+                },
+                orient.label(),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.print_settings.orientation = orient;
+                    cx.notify();
+                }),
+            ));
+        }
         let orient_group = div()
             .flex()
             .flex_col()
@@ -1667,31 +1824,7 @@ impl ViewRsApp {
                     .text_color(rgb(palette.text_muted))
                     .child("方向"),
             )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(print_segment_btn(
-                        "print-orient-portrait",
-                        "纵向",
-                        settings.orientation == print::PrintOrientation::Portrait,
-                        palette,
-                        cx.listener(|this, _, _, cx| {
-                            this.print_settings.orientation = print::PrintOrientation::Portrait;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(print_segment_btn(
-                        "print-orient-landscape",
-                        "横向",
-                        settings.orientation == print::PrintOrientation::Landscape,
-                        palette,
-                        cx.listener(|this, _, _, cx| {
-                            this.print_settings.orientation = print::PrintOrientation::Landscape;
-                            cx.notify();
-                        }),
-                    )),
-            );
+            .child(orient_row);
 
         let mut paper_row = div().flex().gap_2();
         for paper in print::PaperSize::ALL {
@@ -1857,8 +1990,8 @@ impl ViewRsApp {
                     ),
             );
 
-        let left_panel = div()
-            .w(px(276.0))
+        let mut left_panel = div()
+            .w(px(288.0))
             .flex_shrink_0()
             .pr_4()
             .flex()
@@ -1866,7 +1999,131 @@ impl ViewRsApp {
             .gap_3()
             .border_r_1()
             .border_color(rgb(palette.border_color))
-            .child(printer_section)
+            .child(printer_section);
+
+        if total_files >= 2 {
+            let range_row = div()
+                .flex()
+                .gap_2()
+                .child(print_segment_btn(
+                    "print-range-current",
+                    "当前",
+                    is_only_current,
+                    palette,
+                    cx.listener(|this, _, _, cx| {
+                        this.print_show_picker = false;
+                        this.print_selected.clear();
+                        this.print_selected.insert(this.current_index);
+                        this.print_preview_cursor = 0;
+                        this.refresh_print_preview_image(cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(print_segment_btn(
+                    "print-range-all",
+                    "全部",
+                    is_all_selected,
+                    palette,
+                    cx.listener(|this, _, _, cx| {
+                        this.print_show_picker = false;
+                        this.print_selected = (0..this.files.len()).collect();
+                        this.print_preview_cursor = this.current_index;
+                        this.refresh_print_preview_image(cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(print_segment_btn(
+                    "print-range-custom",
+                    "自选",
+                    self.print_show_picker,
+                    palette,
+                    cx.listener(|this, _, _, cx| {
+                        this.print_show_picker = !this.print_show_picker;
+                        cx.notify();
+                    }),
+                ));
+
+            let mut range_section = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(rgb(palette.text_muted))
+                        .child("打印范围")
+                        .child(format!("已选 {selected_count} / {total_files}")),
+                )
+                .child(range_row);
+
+            if self.print_show_picker {
+                let mut picker = div()
+                    .id("print-file-picker")
+                    .max_h(px(110.0))
+                    .overflow_y_scroll()
+                    .p_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .rounded_lg()
+                    .bg(rgb(palette.canvas_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color));
+                for (idx, path) in self.files.iter().enumerate() {
+                    let checked = self.print_selected.contains(&idx);
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("未命名")
+                        .to_owned();
+                    picker = picker.child(
+                        div()
+                            .id(("print-pick-item", idx))
+                            .h(px(26.0))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgb(if checked {
+                                palette.active_bg
+                            } else {
+                                palette.canvas_bg
+                            }))
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .text_xs()
+                            .text_color(rgb(palette.text_primary))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.print_selected.contains(&idx) {
+                                    this.print_selected.remove(&idx);
+                                } else {
+                                    this.print_selected.insert(idx);
+                                }
+                                this.refresh_print_preview_image(cx);
+                                cx.notify();
+                            }))
+                            .child(div().truncate().child(name))
+                            .child(if checked {
+                                div()
+                                    .text_color(rgb(palette.accent))
+                                    .flex_shrink_0()
+                                    .child("✓")
+                            } else {
+                                div()
+                            }),
+                    );
+                }
+                range_section = range_section.child(picker);
+            }
+
+            left_panel = left_panel.child(range_section);
+        }
+
+        left_panel = left_panel
             .child(orient_group)
             .child(paper_group)
             .child(fit_group)
@@ -1901,11 +2158,11 @@ impl ViewRsApp {
                             .top(px(layout.draw_y))
                             .w(px(layout.draw_w))
                             .h(px(layout.draw_h))
-                            .child(img(Arc::clone(&image.render_image)).size_full()),
+                            .child(img(Arc::clone(&preview_img.render_image)).size_full()),
                     ),
             );
 
-        let right_panel = div()
+        let mut right_panel = div()
             .flex_1()
             .min_w_0()
             .flex()
@@ -1925,18 +2182,79 @@ impl ViewRsApp {
                     .child(preview_caption),
             );
 
+        if selected_count > 1 {
+            let page_no = self.print_preview_cursor.min(selected_count - 1) + 1;
+            right_panel = right_panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(rgb(palette.text_primary))
+                    .child(
+                        div()
+                            .id("print-prev-page")
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .bg(rgb(palette.surface_bg))
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.step_print_preview(-1, cx);
+                            }))
+                            .child("‹"),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(260.0))
+                            .truncate()
+                            .text_color(rgb(palette.text_muted))
+                            .child(format!(
+                                "{page_no} / {selected_count} · {preview_file_name}"
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("print-next-page")
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .bg(rgb(palette.surface_bg))
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.step_print_preview(1, cx);
+                            }))
+                            .child("›"),
+                    ),
+            );
+        }
+
         let submit_label = if self.print_submitting {
-            "正在打印…"
+            "正在打印…".to_owned()
+        } else if selected_count > 1 {
+            format!("打印 ({selected_count} 页)")
         } else {
-            "打印"
+            "打印".to_owned()
         };
 
         let dialog = div()
             .id("print-dialog-card")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .w(px(820.0))
-            .max_w(px(900.0))
+            .w(px(860.0))
+            .max_w(px(940.0))
             .p_5()
             .flex()
             .flex_col()
@@ -1956,7 +2274,7 @@ impl ViewRsApp {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .truncate()
-                            .child(format!("{file_name} - 打印")),
+                            .child(dialog_title),
                     )
                     .child(
                         div()
@@ -1981,7 +2299,7 @@ impl ViewRsApp {
             )
             .child(
                 div()
-                    .h(px(420.0))
+                    .min_h(px(470.0))
                     .flex()
                     .gap_4()
                     .child(left_panel)

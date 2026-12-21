@@ -75,12 +75,17 @@ impl PaperSize {
 /// 打印纸张方向。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PrintOrientation {
+    /// 自动按每张图片的宽高比匹配最佳方向（批量打印横竖混排强烈推荐）。
     #[default]
+    Auto,
     Portrait,
     Landscape,
 }
 
 impl PrintOrientation {
+    /// 返回全部可选方向选项。
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Portrait, Self::Landscape];
+
     /// 根据图片宽高比自动推荐最不易裁切的方向。
     #[must_use]
     pub const fn auto_for_image(width: u32, height: u32) -> Self {
@@ -91,10 +96,21 @@ impl PrintOrientation {
         }
     }
 
+    /// 解析为具体纸张方向（`Auto` 时按图片宽高比决定）。
+    #[must_use]
+    pub const fn resolve_for_image(self, width: u32, height: u32) -> Self {
+        match self {
+            Self::Auto => Self::auto_for_image(width, height),
+            Self::Portrait => Self::Portrait,
+            Self::Landscape => Self::Landscape,
+        }
+    }
+
     /// 返回简洁中文标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Auto => "自动",
             Self::Portrait => "纵向",
             Self::Landscape => "横向",
         }
@@ -180,7 +196,7 @@ impl Default for PrintSettings {
     fn default() -> Self {
         Self {
             printer: None,
-            orientation: PrintOrientation::Portrait,
+            orientation: PrintOrientation::Auto,
             paper: PaperSize::A4,
             fit: PrintFit::Contain,
             margin: PrintMargin::Normal,
@@ -190,23 +206,22 @@ impl Default for PrintSettings {
 }
 
 impl PrintSettings {
-    /// 基于当前图片尺寸生成智能默认设置（横图自动横向、默认完整适合不裁切）。
+    /// 生成面向批量/单图通用的智能默认设置（默认方向「自动」、完整适合不裁切）。
     #[must_use]
-    pub fn for_image(width: u32, height: u32, default_printer: Option<String>) -> Self {
+    pub fn with_default_printer(default_printer: Option<String>) -> Self {
         Self {
             printer: default_printer,
-            orientation: PrintOrientation::auto_for_image(width, height),
             ..Self::default()
         }
     }
 
-    /// 返回应用方向后的纸张物理宽高（毫米）。
+    /// 返回应用指定图片解析方向后的纸张物理宽高（毫米）。
     #[must_use]
-    pub const fn sheet_mm(&self) -> (f32, f32) {
+    pub const fn sheet_mm_for_image(&self, img_w: u32, img_h: u32) -> (f32, f32) {
         let (w, h) = self.paper.portrait_mm();
-        match self.orientation {
-            PrintOrientation::Portrait => (w, h),
+        match self.orientation.resolve_for_image(img_w, img_h) {
             PrintOrientation::Landscape => (h, w),
+            PrintOrientation::Auto | PrintOrientation::Portrait => (w, h),
         }
     }
 }
@@ -232,7 +247,7 @@ pub fn compute_preview_layout(
     box_w: f32,
     box_h: f32,
 ) -> PreviewLayout {
-    let (mm_w, mm_h) = settings.sheet_mm();
+    let (mm_w, mm_h) = settings.sheet_mm_for_image(img_w, img_h);
     let scale_sheet = (box_w / mm_w).min(box_h / mm_h).max(0.01);
     let sheet_w = mm_w * scale_sheet;
     let sheet_h = mm_h * scale_sheet;
@@ -273,7 +288,7 @@ pub fn render_print_page_image(src: &RgbaImage, settings: &PrintSettings) -> Rgb
     const TARGET_DPI: f32 = 150.0;
     const MM_PER_INCH: f32 = 25.4;
 
-    let (mm_w, mm_h) = settings.sheet_mm();
+    let (mm_w, mm_h) = settings.sheet_mm_for_image(src.width(), src.height());
     let sheet_w = ((mm_w / MM_PER_INCH) * TARGET_DPI).round().max(64.0) as u32;
     let sheet_h = ((mm_h / MM_PER_INCH) * TARGET_DPI).round().max(64.0) as u32;
     let margin_px = ((settings.margin.mm() / MM_PER_INCH) * TARGET_DPI)
@@ -457,9 +472,16 @@ pub fn build_lpr_command(path: &Path) -> Command {
     cmd
 }
 
-/// 构造 Windows `.NET PrintDocument` 静默精准打印脚本命令（零字符串拼接，全部通过环境变量传参）。
+/// 构造单个已排版打印页面对应的清单行（格式：`0|path` 或 `1|path`）。
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub fn format_manifest_line(landscape: bool, path: &Path) -> String {
+    let flag = if landscape { '1' } else { '0' };
+    format!("{flag}|{}", path.to_string_lossy())
+}
+
+/// 构造 Windows `.NET PrintDocument` 多页批量静默打印命令（零字符串拼接，全部通过环境变量传参）。
 #[cfg(target_os = "windows")]
-fn build_dotnet_print_command(page_png: &Path, settings: &PrintSettings) -> Command {
+fn build_dotnet_batch_print_command(manifest_path: &Path, settings: &PrintSettings) -> Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -469,60 +491,76 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
-$imgPath = $env:VIEWRS_PRINT_PATH
+$manifestPath = $env:VIEWRS_PRINT_MANIFEST
 $printer = $env:VIEWRS_PRINT_PRINTER
-$landscape = $env:VIEWRS_PRINT_LANDSCAPE -eq '1'
 $paperName = $env:VIEWRS_PRINT_PAPER
 $copies = [int]$env:VIEWRS_PRINT_COPIES
 
-$img = [System.Drawing.Image]::FromFile($imgPath)
-try {
-    $doc = New-Object System.Drawing.Printing.PrintDocument
-    $doc.DocumentName = 'ViewRS'
-    if (-not [string]::IsNullOrWhiteSpace($printer)) {
-        $doc.PrinterSettings.PrinterName = $printer
-    }
-    if (-not $doc.PrinterSettings.IsValid) {
-        throw "所选打印机不可用：$printer"
-    }
-    if ($copies -gt 1) {
-        $doc.PrinterSettings.Copies = [int16]$copies
-    }
-    $doc.DefaultPageSettings.Landscape = $landscape
-    foreach ($ps in $doc.PrinterSettings.PaperSizes) {
-        if ($ps.Kind.ToString() -eq $paperName) {
-            $doc.DefaultPageSettings.PaperSize = $ps
-            break
+$lines = [System.IO.File]::ReadAllLines($manifestPath, [System.Text.Encoding]::UTF8) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+$pages = @()
+foreach ($line in $lines) {
+    $parts = $line.Split('|', 2)
+    if ($parts.Length -eq 2) {
+        $pages += [PSCustomObject]@{
+            Landscape = ($parts[0] -eq '1')
+            Path = $parts[1]
         }
     }
-    $doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
-    $doc.add_PrintPage({
-        param($sender, $e)
-        $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $bounds = $e.PageBounds
-        $e.Graphics.DrawImage($img, $bounds)
-        $e.HasMorePages = $false
-    })
-    $doc.Print()
-} finally {
-    $img.Dispose()
 }
+if ($pages.Count -eq 0) {
+    throw "没有可打印的页面"
+}
+
+$doc = New-Object System.Drawing.Printing.PrintDocument
+$doc.DocumentName = 'ViewRS'
+if (-not [string]::IsNullOrWhiteSpace($printer)) {
+    $doc.PrinterSettings.PrinterName = $printer
+}
+if (-not $doc.PrinterSettings.IsValid) {
+    throw "所选打印机不可用：$printer"
+}
+if ($copies -gt 1) {
+    $doc.PrinterSettings.Copies = [int16]$copies
+}
+foreach ($ps in $doc.PrinterSettings.PaperSizes) {
+    if ($ps.Kind.ToString() -eq $paperName) {
+        $doc.DefaultPageSettings.PaperSize = $ps
+        break
+    }
+}
+$doc.DefaultPageSettings.Landscape = $pages[0].Landscape
+$doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
+
+$script:pageIdx = 0
+$doc.add_QueryPageSettings({
+    param($sender, $e)
+    if ($script:pageIdx -lt $pages.Count) {
+        $e.PageSettings.Landscape = $pages[$script:pageIdx].Landscape
+        $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
+    }
+})
+$doc.add_PrintPage({
+    param($sender, $e)
+    $entry = $pages[$script:pageIdx]
+    $img = [System.Drawing.Image]::FromFile($entry.Path)
+    try {
+        $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $e.Graphics.DrawImage($img, $e.PageBounds)
+    } finally {
+        $img.Dispose()
+    }
+    $script:pageIdx++
+    $e.HasMorePages = ($script:pageIdx -lt $pages.Count)
+})
+$doc.Print()
 "#;
 
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
-        .env("VIEWRS_PRINT_PATH", page_png)
+        .env("VIEWRS_PRINT_MANIFEST", manifest_path)
         .env(
             "VIEWRS_PRINT_PRINTER",
             settings.printer.as_deref().unwrap_or(""),
-        )
-        .env(
-            "VIEWRS_PRINT_LANDSCAPE",
-            if settings.orientation == PrintOrientation::Landscape {
-                "1"
-            } else {
-                "0"
-            },
         )
         .env("VIEWRS_PRINT_PAPER", settings.paper.dotnet_paper_name())
         .env(
@@ -533,30 +571,77 @@ try {
     cmd
 }
 
-/// 按用户确认的 `PrintSettings` 执行所见即所得打印（阻塞调用，应在后台线程执行）。
-pub fn print_image_with_settings(
-    image: &DecodedImage,
+/// 批量按 `PrintSettings` 合成高清整页并发送为单个多页打印作业（阻塞调用，应在后台线程执行）。
+pub fn print_images_with_settings(
+    images: &[std::sync::Arc<DecodedImage>],
     settings: &PrintSettings,
 ) -> Result<String, PrintError> {
-    let page = render_print_page_image(&image.rgba, settings);
-    let temp_path = make_temp_print_path();
-    page.save(&temp_path)
-        .map_err(|err| PrintError::TempFileWrite(err.to_string()))?;
-    dispatch_prepared_page(&temp_path, settings)
+    if images.is_empty() {
+        return Err(PrintError::NoImage);
+    }
+
+    let mut prepared: Vec<(PathBuf, bool)> = Vec::with_capacity(images.len());
+    for image in images {
+        let resolved = settings
+            .orientation
+            .resolve_for_image(image.width, image.height);
+        let landscape = resolved == PrintOrientation::Landscape;
+        let page = render_print_page_image(&image.rgba, settings);
+        let temp_path = make_temp_print_path();
+        if let Err(err) = page.save(&temp_path) {
+            for (p, _) in &prepared {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err(PrintError::TempFileWrite(err.to_string()));
+        }
+        prepared.push((temp_path, landscape));
+    }
+
+    let result = dispatch_prepared_pages(&prepared, settings);
+    #[cfg(not(target_os = "macos"))]
+    for (p, _) in &prepared {
+        let _ = std::fs::remove_file(p);
+    }
+    #[cfg(target_os = "macos")]
+    if result.as_ref().is_ok_and(|msg| !msg.contains("预览")) {
+        for (p, _) in &prepared {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    result
 }
 
 #[cfg(target_os = "windows")]
-fn dispatch_prepared_page(page_png: &Path, settings: &PrintSettings) -> Result<String, PrintError> {
-    let output = build_dotnet_print_command(page_png, settings)
+fn dispatch_prepared_pages(
+    pages: &[(PathBuf, bool)],
+    settings: &PrintSettings,
+) -> Result<String, PrintError> {
+    let manifest_path = std::env::temp_dir().join(format!(
+        "viewrs-print-manifest-{}-{}.txt",
+        std::process::id(),
+        TEMP_PRINT_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let manifest_content = pages
+        .iter()
+        .map(|(path, landscape)| format_manifest_line(*landscape, path))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&manifest_path, manifest_content.as_bytes())
+        .map_err(|err| PrintError::TempFileWrite(err.to_string()))?;
+
+    let output = build_dotnet_batch_print_command(&manifest_path, settings)
         .output()
-        .map_err(|err| PrintError::CommandFailed(format!("启动打印服务失败：{err}")))?;
+        .map_err(|err| PrintError::CommandFailed(format!("启动打印服务失败：{err}")));
+    let _ = std::fs::remove_file(&manifest_path);
 
-    // PrintDocument.Print() 在内部已完成发送给假脱机队列（或用户保存 PDF），可安全删除临时页
-    let _ = std::fs::remove_file(page_png);
-
+    let output = output?;
     if output.status.success() {
         let target = settings.printer.as_deref().unwrap_or("默认打印机");
-        Ok(format!("已发送打印任务至「{target}」"))
+        Ok(if pages.len() == 1 {
+            format!("已发送打印任务至「{target}」")
+        } else {
+            format!("已发送 {} 页批量打印任务至「{target}」", pages.len())
+        })
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = if stderr.trim().is_empty() {
@@ -569,7 +654,10 @@ fn dispatch_prepared_page(page_png: &Path, settings: &PrintSettings) -> Result<S
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn dispatch_prepared_page(page_png: &Path, settings: &PrintSettings) -> Result<String, PrintError> {
+fn dispatch_prepared_pages(
+    pages: &[(PathBuf, bool)],
+    settings: &PrintSettings,
+) -> Result<String, PrintError> {
     let mut cmd = Command::new("lp");
     if let Some(ref printer) = settings.printer
         && !printer.trim().is_empty()
@@ -583,12 +671,19 @@ fn dispatch_prepared_page(page_png: &Path, settings: &PrintSettings) -> Result<S
         cmd.arg("-o").arg("orientation-requested=4");
     }
     cmd.arg("-o").arg("fit-to-page");
-    cmd.arg("--").arg(page_png);
+    cmd.arg("--");
+    for (p, _) in pages {
+        cmd.arg(p);
+    }
 
     match cmd.output() {
         Ok(output) if output.status.success() => {
             let target = settings.printer.as_deref().unwrap_or("默认打印机");
-            Ok(format!("已发送打印任务至「{target}」"))
+            Ok(if pages.len() == 1 {
+                format!("已发送打印任务至「{target}」")
+            } else {
+                format!("已发送 {} 页批量打印任务至「{target}」", pages.len())
+            })
         }
         Ok(output) => {
             #[cfg(target_os = "macos")]
@@ -598,10 +693,12 @@ fn dispatch_prepared_page(page_png: &Path, settings: &PrintSettings) -> Result<S
                     "macOS lp 打印失败，回退至预览：{}",
                     first_line_error(&stderr)
                 );
-                let _ = Command::new("open")
-                    .args(["-a", "Preview"])
-                    .arg(page_png)
-                    .spawn();
+                let mut open_cmd = Command::new("open");
+                open_cmd.args(["-a", "Preview"]);
+                for (p, _) in pages {
+                    open_cmd.arg(p);
+                }
+                let _ = open_cmd.spawn();
                 return Ok("未能直连打印机，已在「预览」中打开排版结果".to_owned());
             }
             #[cfg(target_os = "linux")]
@@ -612,9 +709,14 @@ fn dispatch_prepared_page(page_png: &Path, settings: &PrintSettings) -> Result<S
                 } else {
                     first_line_error(&stderr)
                 };
-                match build_lpr_command(page_png).output() {
+                let mut lpr_cmd = Command::new("lpr");
+                lpr_cmd.arg("--");
+                for (p, _) in pages {
+                    lpr_cmd.arg(p);
+                }
+                match lpr_cmd.output() {
                     Ok(lpr_out) if lpr_out.status.success() => {
-                        Ok("已发送到系统打印队列（lpr）".to_owned())
+                        Ok(format!("已发送 {} 页到系统打印队列（lpr）", pages.len()))
                     }
                     _ => Err(PrintError::CommandFailed(detail)),
                 }
@@ -623,10 +725,12 @@ fn dispatch_prepared_page(page_png: &Path, settings: &PrintSettings) -> Result<S
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             #[cfg(target_os = "macos")]
             {
-                let _ = Command::new("open")
-                    .args(["-a", "Preview"])
-                    .arg(page_png)
-                    .spawn();
+                let mut open_cmd = Command::new("open");
+                open_cmd.args(["-a", "Preview"]);
+                for (p, _) in pages {
+                    open_cmd.arg(p);
+                }
+                let _ = open_cmd.spawn();
                 Ok("未检测到 lp 服务，已在「预览」中打开排版结果".to_owned())
             }
             #[cfg(target_os = "linux")]
@@ -641,8 +745,8 @@ fn dispatch_prepared_page(page_png: &Path, settings: &PrintSettings) -> Result<S
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-fn dispatch_prepared_page(
-    _page_png: &Path,
+fn dispatch_prepared_pages(
+    _pages: &[(PathBuf, bool)],
     _settings: &PrintSettings,
 ) -> Result<String, PrintError> {
     Err(PrintError::CommandUnavailable(
@@ -704,8 +808,8 @@ mod tests {
     #[test]
     fn render_print_page_matches_orientation_and_white_background() {
         let src = RgbaImage::from_pixel(400, 200, Rgba([20, 100, 200, 255]));
-        let landscape = PrintSettings::for_image(400, 200, None);
-        let page = render_print_page_image(&src, &landscape);
+        let auto = PrintSettings::with_default_printer(None);
+        let page = render_print_page_image(&src, &auto);
         assert!(page.width() > page.height());
         // Corner pixel inside normal margin should remain white
         assert_eq!(*page.get_pixel(0, 0), Rgba([255, 255, 255, 255]));
@@ -714,6 +818,13 @@ mod tests {
             *page.get_pixel(page.width() / 2, page.height() / 2),
             Rgba([20, 100, 200, 255])
         );
+    }
+
+    #[test]
+    fn manifest_line_encodes_orientation_and_utf8_path() {
+        let p = Path::new(r"C:\tmp\中文 图片.png");
+        assert_eq!(format_manifest_line(true, p), r"1|C:\tmp\中文 图片.png");
+        assert_eq!(format_manifest_line(false, p), r"0|C:\tmp\中文 图片.png");
     }
 
     #[test]
