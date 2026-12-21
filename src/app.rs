@@ -38,7 +38,7 @@ use crate::scanner;
 use crate::updater::{self, UpdateInfo};
 use crate::viewer::{Viewport, ZOOM_STEP};
 
-/// 悬浮顶栏与底部进度条在鼠标静置后自动淡出的超时时间。
+/// 全屏模式下悬浮顶栏与底部进度条在鼠标静置后自动淡出的超时时间。
 const CHROME_IDLE_TIMEOUT: Duration = Duration::from_millis(2600);
 /// 幻灯片自动播放间隔（3 秒）。
 const SLIDESHOW_INTERVAL: Duration = Duration::from_secs(3);
@@ -302,12 +302,8 @@ impl ViewRsApp {
                 f32::from(size.height).max(1.0),
             );
         }
-        let top_inset = if self.chrome_visible || self.current_image.is_none() {
-            52.0
-        } else {
-            0.0
-        };
-        let bottom_inset = if self.chrome_visible && !self.files.is_empty() {
+        let top_inset = 52.0;
+        let bottom_inset = if !self.files.is_empty() {
             if self.show_filmstrip && self.files.len() >= 2 {
                 104.0
             } else {
@@ -1101,7 +1097,9 @@ impl ViewRsApp {
             return;
         }
         if window.is_fullscreen() {
+            self.mark_active();
             window.toggle_fullscreen();
+            cx.notify();
             return;
         }
         if self.show_info {
@@ -1119,11 +1117,7 @@ impl ViewRsApp {
         let Some(image) = self.current_image.as_ref() else {
             return;
         };
-        let stage_top = if !window.is_fullscreen() && self.chrome_visible {
-            52.0
-        } else {
-            0.0
-        };
+        let stage_top = if window.is_fullscreen() { 0.0 } else { 52.0 };
         self.viewport_size = self.stage_size(window);
         let delta_y = match event.delta {
             ScrollDelta::Lines(point) => point.y,
@@ -3405,8 +3399,10 @@ impl ViewRsApp {
                 theme,
                 palette,
                 is_fullscreen,
-                cx.listener(|_, _, w, _| {
+                cx.listener(|this, _, w, cx| {
+                    this.mark_active();
                     w.toggle_fullscreen();
+                    cx.notify();
                 }),
             ));
 
@@ -4972,7 +4968,9 @@ impl Render for ViewRsApp {
             palette.canvas_bg
         };
 
-        if self.current_image.is_some()
+        if !is_fullscreen {
+            self.chrome_visible = true;
+        } else if self.current_image.is_some()
             && !self.show_info
             && !self.show_print_dialog
             && !self.show_update_dialog
@@ -5035,7 +5033,11 @@ impl Render for ViewRsApp {
             .on_action(cx.listener(|this, _: &RotateCcw, w, cx| {
                 this.rotate_current(Rotation::Ccw90, w, cx);
             }))
-            .on_action(cx.listener(|_, _: &ToggleFullscreen, w, _| w.toggle_fullscreen()))
+            .on_action(cx.listener(|this, _: &ToggleFullscreen, w, cx| {
+                this.mark_active();
+                w.toggle_fullscreen();
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ToggleSlideshow, w, cx| {
                 this.toggle_slideshow(w, cx);
             }))
@@ -5097,23 +5099,13 @@ impl Render for ViewRsApp {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up));
 
         if let Some(image) = self.current_image.as_ref() {
-            let top_inset = if is_fullscreen {
+            let top_inset = if is_fullscreen { 0.0 } else { 52.0 };
+            let bottom_inset = if is_fullscreen || self.files.is_empty() {
                 0.0
-            } else if self.chrome_visible {
-                52.0
+            } else if self.show_filmstrip && self.files.len() >= 2 {
+                104.0
             } else {
-                0.0
-            };
-            let bottom_inset = if is_fullscreen {
-                0.0
-            } else if self.chrome_visible && !self.files.is_empty() {
-                if self.show_filmstrip && self.files.len() >= 2 {
-                    104.0
-                } else {
-                    40.0
-                }
-            } else {
-                0.0
+                40.0
             };
 
             let draw_w = image.width as f32 * self.viewport.zoom();
@@ -5173,7 +5165,7 @@ impl Render for ViewRsApp {
             canvas = canvas.child(self.render_empty_state(palette, cx));
         }
 
-        if self.chrome_visible || self.current_image.is_none() {
+        if !is_fullscreen || self.chrome_visible || self.current_image.is_none() {
             canvas = canvas.child(self.render_top_bar(palette, window.is_fullscreen(), cx));
             if !self.files.is_empty() {
                 if self.show_filmstrip && self.files.len() >= 2 {

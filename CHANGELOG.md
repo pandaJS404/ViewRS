@@ -2,6 +2,13 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.25] - 2026-12-21
+
+### Fixed
+- **Windowed-mode top bar and bottom bar auto-hiding (`src/app.rs`)**:
+  - Previously, `CHROME_IDLE_TIMEOUT` hid the custom titlebar (including window controls), toolbar, and bottom status bar after `2.6s` even in normal windowed mode, causing the entire chrome to vanish on the next repaint and reappear on mouse move.
+  - Windowed mode now keeps the top bar and bottom bar permanently visible with stable stage insets; idle auto-hide is restricted strictly to fullscreen mode.
+
 ## [v0.2.24] - 2026-12-21
 
 ### Changed
