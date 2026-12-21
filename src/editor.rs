@@ -344,6 +344,7 @@ pub struct EditAdjustments {
 
 impl EditAdjustments {
     /// 是否尚未做任何编辑改动。
+    #[allow(dead_code)]
     #[must_use]
     pub fn is_identity(&self) -> bool {
         !self.flip_h

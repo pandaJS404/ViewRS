@@ -1713,6 +1713,31 @@ impl ViewRsApp {
         self.refresh_editor_preview(cx);
     }
 
+    fn copy_edited_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(base) = self.editor_base_rgba.as_ref() else {
+            return;
+        };
+        let edited = editor::apply_edits(base, &self.editor_edits, true);
+        let img_data = ImageData {
+            width: edited.width() as usize,
+            height: edited.height() as usize,
+            bytes: Cow::Borrowed(edited.as_raw()),
+        };
+        match Clipboard::new().and_then(|mut cb| cb.set_image(img_data)) {
+            Ok(()) => {
+                self.show_editor_dialog = false;
+                self.editor_crop_drag = None;
+                self.editor_preview = None;
+                self.editor_base_rgba = None;
+                self.show_toast("已复制图片到剪贴板", false, cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("剪贴板暂不可用：{err}"), true, cx);
+            }
+        }
+    }
+
     fn quick_save_edited_png(&mut self, cx: &mut Context<Self>) {
         if self.editor_saving {
             return;
@@ -1791,11 +1816,11 @@ impl ViewRsApp {
             .unwrap_or("图片")
             .to_owned();
         let title = if from_editor {
-            format!("导出编辑结果 · {preview_file_name}")
+            format!("导出 · {preview_file_name}")
         } else if selected_count > 1 {
-            format!("批量格式转换（已选 {selected_count} / {total_files} 张）")
+            format!("批量导出 ({selected_count} / {total_files})")
         } else {
-            format!("导出 / 转换格式 · {preview_file_name}")
+            format!("导出 · {preview_file_name}")
         };
         let primary_fg = match self.theme {
             ThemeMode::Dark => 0x131314,
@@ -1825,7 +1850,7 @@ impl ViewRsApp {
         } else {
             settings.format.label().to_owned()
         };
-        let caption = format!("{out_w} × {out_h} px · {fmt_desc} · 自动防覆盖命名");
+        let caption = format!("{out_w} × {out_h} px · {fmt_desc}");
 
         let mut left = div()
             .id("export-left-panel")
@@ -2260,12 +2285,7 @@ impl ViewRsApp {
                     .border_color(rgb(palette.border_color))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_color(rgb(palette.text_muted))
-                            .child("导出自动避开同名文件 · 绝不覆盖原图"),
-                    )
+                    .justify_end()
                     .child(
                         div()
                             .flex()
@@ -2442,7 +2462,7 @@ impl ViewRsApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_color(rgb(palette.text_muted)).child("裁剪比例"))
+                            .child(div().text_color(rgb(palette.text_muted)).child("裁剪"))
                             .child(
                                 div()
                                     .id("ed-reset-crop")
@@ -2467,7 +2487,7 @@ impl ViewRsApp {
                     .child(
                         div()
                             .text_color(rgb(palette.text_muted))
-                            .child("翻转与旋转"),
+                            .child("旋转与翻转"),
                     )
                     .child(
                         div()
@@ -2523,7 +2543,7 @@ impl ViewRsApp {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_color(rgb(palette.text_muted)).child("基础调色"))
+                    .child(div().text_color(rgb(palette.text_muted)).child("调整"))
                     .child(editor_stepper_row(
                         "ed-bri",
                         "亮度",
@@ -2762,7 +2782,7 @@ impl ViewRsApp {
             .gap_3()
             .child(crop_stage)
             .child(div().text_color(rgb(palette.text_muted)).child(format!(
-                "输出尺寸：{out_cw} × {out_ch} px · {} · 在图上拖拽可框选或移动裁剪框",
+                "{out_cw} × {out_ch} px · {}",
                 edits.crop_aspect.label()
             )));
 
@@ -2793,7 +2813,7 @@ impl ViewRsApp {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("轻量编辑与裁剪（另存为副本，不破坏原图）"),
+                            .child("编辑"),
                     )
                     .child(
                         div()
@@ -2824,14 +2844,7 @@ impl ViewRsApp {
                     .border_color(rgb(palette.border_color))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(div().text_color(rgb(palette.text_muted)).child(
-                        if edits.is_identity() {
-                            "尚未改动 · 拖动预览图开始裁剪"
-                        } else {
-                            "已应用编辑 · 可直接另存或选择其他格式导出"
-                        },
-                    ))
+                    .justify_end()
                     .child(
                         div()
                             .flex()
@@ -2864,18 +2877,41 @@ impl ViewRsApp {
                                     .justify_center()
                                     .rounded_lg()
                                     .border_1()
-                                    .border_color(rgb(palette.accent))
-                                    .text_color(rgb(palette.accent))
+                                    .border_color(rgb(palette.border_color))
                                     .cursor_pointer()
                                     .hover(move |style| style.bg(rgb(palette.hover_bg)))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_export_dialog(true, cx);
                                     }))
-                                    .child("导出 / 转换格式…"),
+                                    .child("导出…"),
                             )
                             .child(
                                 div()
                                     .id("editor-save-png-btn")
+                                    .h(px(34.0))
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.quick_save_edited_png(cx)
+                                        }),
+                                    )
+                                    .child(if self.editor_saving {
+                                        "保存中…"
+                                    } else {
+                                        "另存为"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("editor-copy-btn")
                                     .h(px(34.0))
                                     .px_5()
                                     .flex()
@@ -2887,16 +2923,10 @@ impl ViewRsApp {
                                     .text_color(rgb(primary_fg))
                                     .cursor_pointer()
                                     .hover(move |style| style.opacity(0.9))
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.quick_save_edited_png(cx)
-                                        }),
-                                    )
-                                    .child(if self.editor_saving {
-                                        "保存中…"
-                                    } else {
-                                        "另存 PNG 副本"
-                                    }),
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.copy_edited_to_clipboard(cx)
+                                    }))
+                                    .child("复制"),
                             ),
                     ),
             );
@@ -4590,64 +4620,54 @@ impl ViewRsApp {
                     .child(right_panel),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(palette.text_muted))
-                            .child("按 Esc 关闭 · 默认「完整适合」避免裁切图表与文字"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("print-submit-btn")
-                                    .h(px(34.0))
-                                    .px_6()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_lg()
-                                    .bg(rgb(palette.accent))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.opacity(0.9))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(primary_fg))
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        this.submit_print_job(w, cx);
-                                    }))
-                                    .child(submit_label),
-                            )
-                            .child(
-                                div()
-                                    .id("print-cancel-btn")
-                                    .h(px(34.0))
-                                    .px_6()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_lg()
-                                    .bg(rgb(palette.canvas_bg))
-                                    .border_1()
-                                    .border_color(rgb(palette.border_color))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(palette.text_primary))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_print_dialog(cx);
-                                    }))
-                                    .child("取消"),
-                            ),
-                    ),
+                div().flex().items_center().justify_end().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("print-submit-btn")
+                                .h(px(34.0))
+                                .px_6()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_lg()
+                                .bg(rgb(palette.accent))
+                                .cursor_pointer()
+                                .hover(move |s| s.opacity(0.9))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(primary_fg))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.submit_print_job(w, cx);
+                                }))
+                                .child(submit_label),
+                        )
+                        .child(
+                            div()
+                                .id("print-cancel-btn")
+                                .h(px(34.0))
+                                .px_6()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_lg()
+                                .bg(rgb(palette.canvas_bg))
+                                .border_1()
+                                .border_color(rgb(palette.border_color))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(palette.text_primary))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_print_dialog(cx);
+                                }))
+                                .child("取消"),
+                        ),
+                ),
             );
 
         div()

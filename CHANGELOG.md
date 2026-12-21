@@ -2,6 +2,12 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.20] - 2026-12-21
+
+### Changed
+- **Minimal dialog copy**: Removed explanatory titles, hints, and footer prose across the Editor (`编辑`), Export (`导出`), and Print dialogs for a cleaner, Apple/native-style interface.
+- **Editor default Copy action**: Added **`复制`** as the default primary button in the Editor dialog footer (copies the edited/cropped image directly to the clipboard), alongside `另存为` and `导出…`.
+
 ## [v0.2.19] - 2026-12-21
 
 ### Fixed
