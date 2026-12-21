@@ -389,10 +389,58 @@ impl ViewRsApp {
         .detach();
     }
 
+    fn drop_decoded_textures(image: &DecodedImage, cx: &mut Context<Self>) {
+        if let Some(ref anim) = image.animation {
+            for frame in &anim.frames {
+                cx.drop_image(Arc::clone(&frame.render_image), None);
+            }
+        } else {
+            cx.drop_image(Arc::clone(&image.render_image), None);
+        }
+    }
+
+    fn flush_evicted_textures(&self, cx: &mut Context<Self>) {
+        for evicted in self.cache.drain_evicted() {
+            Self::drop_decoded_textures(&evicted, cx);
+        }
+    }
+
+    fn drop_current_texture_if_replaced(
+        &self,
+        old: Option<Arc<DecodedImage>>,
+        keep: Option<&Arc<DecodedImage>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prev) = old {
+            let still_shown = keep.is_some_and(|cur| Arc::ptr_eq(&prev, cur));
+            if !still_shown {
+                Self::drop_decoded_textures(&prev, cx);
+            }
+        }
+    }
+
+    fn drop_preview_texture_if_unique(
+        &self,
+        old: Option<Arc<DecodedImage>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prev) = old {
+            let is_current = self
+                .current_image
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(&prev, cur));
+            if !is_current {
+                Self::drop_decoded_textures(&prev, cx);
+            }
+        }
+    }
+
     fn load_current_image(&mut self, reset_viewport: bool, cx: &mut Context<Self>) {
         let Some(path) = self.files.get(self.current_index).cloned() else {
-            self.current_image = None;
+            let old = self.current_image.take();
+            self.drop_current_texture_if_replaced(old, None, cx);
             self.metadata = None;
+            self.flush_evicted_textures(cx);
             return;
         };
 
@@ -424,7 +472,9 @@ impl ViewRsApp {
                     );
                     self.thumbs.insert(path, thumb);
                 }
-                self.current_image = Some(decoded);
+                let old = self.current_image.replace(decoded);
+                self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
+                self.flush_evicted_textures(cx);
                 self.metadata = Some(meta);
                 self.anim_frame_idx = 0;
                 self.anim_playing = true;
@@ -432,7 +482,9 @@ impl ViewRsApp {
                 self.schedule_delayed_preload(cx);
             }
             Err(err) => {
-                self.current_image = None;
+                let old = self.current_image.take();
+                self.drop_current_texture_if_replaced(old, None, cx);
+                self.flush_evicted_textures(cx);
                 self.metadata = None;
                 self.anim_generation = self.anim_generation.wrapping_add(1);
                 self.anim_frame_idx = 0;
@@ -679,7 +731,9 @@ impl ViewRsApp {
             meta.height = rotated.height;
         }
         let restart_anim = rotated.is_animated() && self.anim_playing;
-        self.current_image = Some(rotated);
+        let old = self.current_image.replace(rotated);
+        self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
+        self.flush_evicted_textures(cx);
         if restart_anim {
             self.start_animation_loop(cx);
         }
@@ -826,7 +880,9 @@ impl ViewRsApp {
             self.show_print_dialog = false;
             self.print_submitting = false;
             self.print_show_picker = false;
-            self.print_preview_image = None;
+            let old_preview = self.print_preview_image.take();
+            self.drop_preview_texture_if_unique(old_preview, cx);
+            self.flush_evicted_textures(cx);
             cx.notify();
         }
     }
@@ -1520,7 +1576,9 @@ impl ViewRsApp {
         self.show_export_dialog = false;
         self.export_from_editor = false;
         self.export_show_picker = false;
-        self.export_preview_image = None;
+        let old_preview = self.export_preview_image.take();
+        self.drop_preview_texture_if_unique(old_preview, cx);
+        self.flush_evicted_textures(cx);
         cx.notify();
     }
 
@@ -1749,14 +1807,19 @@ impl ViewRsApp {
         }
         self.show_editor_dialog = false;
         self.editor_crop_drag = None;
-        self.editor_preview = None;
+        if let Some(old) = self.editor_preview.take() {
+            cx.drop_image(old, None);
+        }
         self.editor_base_rgba = None;
         cx.notify();
     }
 
     fn refresh_editor_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(ref base) = self.editor_base_rgba {
-            self.editor_preview = Some(editor::build_editor_preview(base, &self.editor_edits, 900));
+            let next = editor::build_editor_preview(base, &self.editor_edits, 900);
+            if let Some(old) = self.editor_preview.replace(next) {
+                cx.drop_image(old, None);
+            }
             cx.notify();
         }
     }
@@ -1789,7 +1852,9 @@ impl ViewRsApp {
             Ok(()) => {
                 self.show_editor_dialog = false;
                 self.editor_crop_drag = None;
-                self.editor_preview = None;
+                if let Some(old) = self.editor_preview.take() {
+                    cx.drop_image(old, None);
+                }
                 self.editor_base_rgba = None;
                 self.show_toast("已复制图片到剪贴板", false, cx);
                 cx.notify();
@@ -1827,7 +1892,9 @@ impl ViewRsApp {
                     Ok(dest) => {
                         let name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("副本");
                         app.show_editor_dialog = false;
-                        app.editor_preview = None;
+                        if let Some(old) = app.editor_preview.take() {
+                            cx.drop_image(old, None);
+                        }
                         app.editor_base_rgba = None;
                         app.show_toast(format!("已另存为：{name}"), false, cx);
                     }

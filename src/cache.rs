@@ -15,9 +15,9 @@ use gpui::RenderImage;
 use crate::decoder::{self, DecodeError, DecodedImage, Rotation};
 
 /// 默认最大缓存图片张数（收紧以降低大图目录内存占用）。
-pub const DEFAULT_MAX_ENTRIES: usize = 6;
-/// 默认最大缓存内存预算（128 MiB）。
-pub const DEFAULT_MAX_BYTES: usize = 128 * 1024 * 1024;
+pub const DEFAULT_MAX_ENTRIES: usize = 4;
+/// 默认最大缓存内存预算（96 MiB，足以保留当前 + 前后 1 张 4K 图）。
+pub const DEFAULT_MAX_BYTES: usize = 96 * 1024 * 1024;
 /// 切图时向前后预加载全尺寸原图的张数半径（±1 兼顾秒切与低内存）。
 pub const PRELOAD_RADIUS: usize = 1;
 /// 后台预加载跳过超过该文件大小的超大原图（20 MiB），切图时按需解码。
@@ -44,6 +44,7 @@ impl CacheKey {
 struct CacheInner {
     entries: HashMap<CacheKey, Arc<DecodedImage>>,
     order: VecDeque<CacheKey>,
+    evicted: VecDeque<Arc<DecodedImage>>,
     current_bytes: usize,
     max_entries: usize,
     max_bytes: usize,
@@ -54,10 +55,18 @@ impl CacheInner {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
+            evicted: VecDeque::new(),
             current_bytes: 0,
             max_entries: max_entries.max(1),
             max_bytes: max_bytes.max(1),
         }
+    }
+
+    fn record_evicted(&mut self, img: Arc<DecodedImage>) {
+        if self.evicted.len() >= 64 {
+            self.evicted.pop_front();
+        }
+        self.evicted.push_back(img);
     }
 
     fn get(&mut self, key: &CacheKey) -> Option<Arc<DecodedImage>> {
@@ -71,6 +80,7 @@ impl CacheInner {
         if let Some(old) = self.entries.remove(&key) {
             self.current_bytes = self.current_bytes.saturating_sub(old.estimated_bytes());
             self.order.retain(|k| k != &key);
+            self.record_evicted(old);
         }
 
         while self.entries.len() >= self.max_entries
@@ -82,6 +92,7 @@ impl CacheInner {
             };
             if let Some(removed) = self.entries.remove(&oldest) {
                 self.current_bytes = self.current_bytes.saturating_sub(removed.estimated_bytes());
+                self.record_evicted(removed);
             }
         }
 
@@ -101,6 +112,7 @@ impl CacheInner {
             if let Some(removed) = self.entries.remove(&key) {
                 self.current_bytes = self.current_bytes.saturating_sub(removed.estimated_bytes());
                 self.order.retain(|k| k != &key);
+                self.record_evicted(removed);
             }
         }
     }
@@ -151,6 +163,15 @@ impl ImageCache {
             return false;
         };
         guard.entries.contains_key(&key)
+    }
+
+    /// 取出已被 LRU 淘汰或失效的图片，供 UI 调用 `cx.drop_image` 释放 GPU 图集纹理。
+    #[must_use]
+    pub fn drain_evicted(&self) -> Vec<Arc<DecodedImage>> {
+        let Ok(mut guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        guard.evicted.drain(..).collect()
     }
 
     /// 统计 `files` 列表中已缓存（原始方向 0°）的图片数量。

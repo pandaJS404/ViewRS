@@ -2,6 +2,14 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.23] - 2026-12-21
+
+### Fixed
+- **GPUI GPU texture atlas leak (`src/cache.rs`, `src/app.rs`)**:
+  - Previously, `cx.drop_image(...)` was never called, leaving every viewed 4K image, rotation, animation frame, and editor preview permanently pinned in GPUI's D3D11 sprite atlas (`276+ MB` PrivateWS / `419+ MB` PrivateBytes after browsing a large photo folder).
+  - Added an eviction queue to `ImageCache` and called `cx.drop_image(...)` immediately whenever switching images, rotating, replacing `editor_preview`, closing preview dialogs, or evicting cached entries.
+  - Tightened `ImageCache` defaults to `4 entries / 96 MiB` (retains current + `±1` neighbor while strictly bounding RAM).
+
 ## [v0.2.22] - 2026-12-21
 
 ### Changed
