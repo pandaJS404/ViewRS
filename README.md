@@ -68,6 +68,19 @@
 
 ## 为什么选择 ViewRS
 
+<p align="center">
+  <img src="docs/images/benchmark-vs-photos.webp" alt="ViewRS v0.2.15 与 Windows 11 照片实测性能对比" width="100%" />
+</p>
+
+| 实测指标（数值越低越好） | ViewRS `v0.2.15` | Windows 11 照片 | 优势 |
+| --- | --- | --- | --- |
+| **安装体积** | **16.06 MB**（单文件，含 SVG/JXL） | 881.2 MB | **小 54.9×**（节省 98.2%） |
+| **窗口就绪耗时（5 轮中位数）** | **132 ms**（127–204 ms） | 370 ms（328–427 ms） | **快 2.8×**（节省 64.3%） |
+| **物理内存 Working Set（中位数）** | **83.3 MB**（1 进程） | 342.8 MB（2 进程） | **省 4.1×**（降低 75.7%） |
+| **私有内存 Private Bytes（中位数）** | **111.4 MB** | 256.0 MB | **省 2.3×**（降低 56.5%） |
+
+<sub>测试环境：Windows 11 Pro（26300）· AMD Ryzen 7 9700X（8C/16T）· 31.1 GB RAM · AMD Radeon RX 7800 XT · Photos `2026.11090.22001.0`；同一张 JPEG（1344×756 / 821 KB），每轮提前结束进程，从启动计时至 `MainWindowHandle != 0 && Responding`，静置 3 秒后汇总全部子进程内存采样。不同硬件与系统缓存下结果会有波动。</sub>
+
 | 维度 | ViewRS 的做法 |
 | --- | --- |
 | **启动与渲染** | 原生 Rust + GPUI GPU 渲染（Direct3D 11 / Metal / Vulkan），零浏览器内核开销 |

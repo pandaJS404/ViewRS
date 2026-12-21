@@ -66,6 +66,19 @@
 
 ## Why ViewRS
 
+<p align="center">
+  <img src="docs/images/benchmark-vs-photos.webp" alt="ViewRS v0.2.15 vs Windows 11 Photos Benchmark" width="100%" />
+</p>
+
+| Metric (lower is better) | ViewRS `v0.2.15` | Windows 11 Photos | Difference |
+| --- | --- | --- | --- |
+| **Disk Footprint** | **16.06 MB** (single binary incl. SVG/JXL) | 881.2 MB | **54.9× smaller** (-98.2%) |
+| **Window Ready Time (median of 5)** | **132 ms** (127–204 ms) | 370 ms (328–427 ms) | **2.8× faster** (-64.3%) |
+| **Working Set RAM (median)** | **83.3 MB** (1 process) | 342.8 MB (2 processes) | **4.1× less** (-75.7%) |
+| **Private Bytes RAM (median)** | **111.4 MB** | 256.0 MB | **2.3× less** (-56.5%) |
+
+<sub>Measured on Windows 11 Pro (26300) · AMD Ryzen 7 9700X (8C/16T) · 31.1 GB RAM · AMD Radeon RX 7800 XT · Photos `2026.11090.22001.0`. Same JPEG (1344×756 / 821 KB); processes killed before each round; timed from launch until `MainWindowHandle != 0 && Responding`; memory sampled 3s after launch across all child processes. Actual results vary by hardware and OS caching.</sub>
+
 | Aspect | Approach |
 | --- | --- |
 | **Rendering** | Native Rust + GPUI GPU acceleration (Direct3D 11 / Metal / Vulkan), no webview bloat |
