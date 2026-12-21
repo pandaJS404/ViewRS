@@ -69,17 +69,18 @@
 ## 为什么选择 ViewRS
 
 <p align="center">
-  <img src="docs/images/benchmark-vs-photos.webp" alt="ViewRS v0.2.15 与 Windows 11 照片实测性能对比" width="100%" />
+  <img src="docs/images/benchmark-vs-photos.webp" alt="ViewRS v0.2.17 与 Windows 11 照片实测性能对比" width="100%" />
 </p>
 
-| 实测指标（数值越低越好） | ViewRS `v0.2.15` | Windows 11 照片 | 优势 |
+| 实测指标（数值越低越好） | ViewRS `v0.2.17` | Windows 11 照片 | 优势 |
 | --- | --- | --- | --- |
-| **安装体积** | **16.06 MB**（单文件，含 SVG/JXL） | 881.2 MB | **小 54.9×**（节省 98.2%） |
-| **窗口就绪耗时（5 轮中位数）** | **132 ms**（127–204 ms） | 370 ms（328–427 ms） | **快 2.8×**（节省 64.3%） |
-| **物理内存 Working Set（中位数）** | **83.3 MB**（1 进程） | 342.8 MB（2 进程） | **省 4.1×**（降低 75.7%） |
-| **私有内存 Private Bytes（中位数）** | **111.4 MB** | 256.0 MB | **省 2.3×**（降低 56.5%） |
+| **安装体积** | **16.08 MB**（单文件，含 SVG/JXL） | 881.2 MB | **小 54.8×**（节省 98.2%） |
+| **窗口就绪耗时（5 轮中位数）** | **148 ms**（热启 128–154 ms） | 329 ms（317–466 ms） | **快 2.2×**（节省 55.0%） |
+| **专用内存 `PrivateWS`（标准 JPEG）** | **32.5 MB**（1 进程） | 138.9 MB（2 进程） | **省 4.3×**（降低 76.6%） |
+| **专用内存 `PrivateWS`（4K PNG 目录）** | **116.0 MB**（1 进程） | 173.3 MB（2 进程） | **省 33.1%** |
+| **总工作集 `TotalWS`（标准 JPEG）** | **67.1 MB** | 342.5 MB | **省 5.1×**（降低 80.4%） |
 
-<sub>测试环境：Windows 11 Pro（26300）· AMD Ryzen 7 9700X（8C/16T）· 31.1 GB RAM · AMD Radeon RX 7800 XT · Photos `2026.11090.22001.0`；同一张 JPEG（1344×756 / 821 KB），每轮提前结束进程，从启动计时至 `MainWindowHandle != 0 && Responding`，静置 3 秒后汇总全部子进程内存采样。不同硬件与系统缓存下结果会有波动。</sub>
+<sub>测试环境：Windows 11 Pro（26300）· AMD Ryzen 7 9700X（8C/16T）· 31.1 GB RAM · AMD Radeon RX 7800 XT · Photos `2026.11090.22001.0`；使用与任务管理器「内存」列一致的 `PrivateWS`（专用工作集）口径，Photos 汇总全部子进程；标准样图为 1344×756 JPEG（821 KB），4K 目录为 3 张 3840×2160 RGBA PNG。不同硬件与系统缓存下结果会有波动。</sub>
 
 | 维度 | ViewRS 的做法 |
 | --- | --- |

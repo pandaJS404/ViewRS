@@ -19,8 +19,8 @@ use thiserror::Error;
 
 /// 单张动图最多保留的帧数上限，防止异常大文件耗尽内存。
 pub const MAX_ANIM_FRAMES: usize = 300;
-/// 单张动图允许占用的渲染帧内存上限（256 MiB）。
-const MAX_ANIM_BYTES: usize = 256 * 1024 * 1024;
+/// 单张动图允许占用的渲染帧内存上限（128 MiB）。
+const MAX_ANIM_BYTES: usize = 128 * 1024 * 1024;
 
 /// 解码管线错误类型。
 #[derive(Debug, Error)]
@@ -61,13 +61,15 @@ pub enum Rotation {
     Ccw90,
 }
 
-/// 动图中的单帧像素、GPU 渲染句柄与帧延迟。
+/// 动图中的单帧 GPU 渲染句柄与帧延迟（仅保存单份 BGRA 缓冲，节省 50% 内存）。
 #[derive(Clone, Debug)]
 pub struct AnimationFrame {
-    /// 原始 RGBA8 像素。
-    pub rgba: Arc<RgbaImage>,
     /// 预乘 BGRA8 格式的 GPUI 渲染句柄。
     pub render_image: Arc<RenderImage>,
+    /// 帧宽度（像素）。
+    pub width: u32,
+    /// 帧高度（像素）。
+    pub height: u32,
     /// 该帧显示时长。
     pub delay: Duration,
 }
@@ -95,33 +97,31 @@ impl AnimationData {
         Some(&self.frames[index % self.frames.len()])
     }
 
-    /// 估算全部帧占用的内存字节数（RGBA + BGRA 两份缓冲）。
+    /// 估算全部帧占用的内存字节数（单份 BGRA 缓冲）。
     #[must_use]
     pub fn estimated_bytes(&self) -> usize {
         self.frames
             .iter()
             .map(|f| {
-                let pixels = (f.rgba.width() as usize).saturating_mul(f.rgba.height() as usize);
-                pixels.saturating_mul(8)
+                let pixels = (f.width as usize).saturating_mul(f.height as usize);
+                pixels.saturating_mul(4)
             })
             .fold(0usize, usize::saturating_add)
     }
 
-    /// 按指定方向旋转所有动图帧。
+    /// 按指定方向无损旋转所有动图帧。
     #[must_use]
     pub fn rotated(&self, direction: Rotation) -> Self {
         let frames = self
             .frames
             .iter()
             .map(|frame| {
-                let next_rgba = match direction {
-                    Rotation::Cw90 => image::imageops::rotate90(frame.rgba.as_ref()),
-                    Rotation::Ccw90 => image::imageops::rotate270(frame.rgba.as_ref()),
-                };
-                let render_image = build_render_image(&next_rgba);
+                let (render_image, width, height) =
+                    rotate_render_image(&frame.render_image, frame.width, frame.height, direction);
                 AnimationFrame {
-                    rgba: Arc::new(next_rgba),
                     render_image,
+                    width,
+                    height,
                     delay: frame.delay,
                 }
             })
@@ -130,11 +130,9 @@ impl AnimationData {
     }
 }
 
-/// 解码完成且可直接交给 GPUI 与剪贴板使用的图片对象。
+/// 解码完成且可直接交给 GPUI 使用的单缓冲图片对象（仅常驻单份预乘 BGRA8）。
 #[derive(Clone, Debug)]
 pub struct DecodedImage {
-    /// 原始 RGBA8 像素（用于剪贴板复制与旋转操作）。
-    pub rgba: Arc<RgbaImage>,
     /// 预乘 BGRA8 格式的 GPUI 渲染句柄（零拷贝跨帧复用）。
     pub render_image: Arc<RenderImage>,
     /// 图片宽度（像素）。
@@ -148,14 +146,13 @@ pub struct DecodedImage {
 }
 
 impl DecodedImage {
-    /// 从 RGBA8 像素缓冲区构造 `DecodedImage`。
+    /// 从 RGBA8 像素缓冲区原地转换为单份预乘 BGRA8 并构造 `DecodedImage`。
     #[must_use]
     pub fn from_rgba(rgba: RgbaImage, format_label: String) -> Self {
         let width = rgba.width();
         let height = rgba.height();
-        let render_image = build_render_image(&rgba);
+        let render_image = build_render_image_owned(rgba);
         Self {
-            rgba: Arc::new(rgba),
             render_image,
             width,
             height,
@@ -168,19 +165,23 @@ impl DecodedImage {
     #[must_use]
     fn from_animation(frames: Vec<AnimationFrame>, format_label: String) -> Option<Self> {
         let first = frames.first()?;
-        let width = first.rgba.width();
-        let height = first.rgba.height();
-        let rgba = Arc::clone(&first.rgba);
+        let width = first.width;
+        let height = first.height;
         let render_image = Arc::clone(&first.render_image);
         let animation = (frames.len() >= 2).then(|| Arc::new(AnimationData { frames }));
         Some(Self {
-            rgba,
             render_image,
             width,
             height,
             format_label,
             animation,
         })
+    }
+
+    /// 按需将内部预乘 BGRA8 还原为 RGBA8（仅在复制剪贴板、打印等低频操作时调用）。
+    #[must_use]
+    pub fn to_rgba_image(&self) -> RgbaImage {
+        bgra_pa_to_rgba(&self.render_image, self.width, self.height)
     }
 
     /// 是否为多帧动图。
@@ -195,37 +196,40 @@ impl DecodedImage {
         self.animation.as_ref().map_or(1, |a| a.len().max(1))
     }
 
-    /// 按指定方向旋转 90° 并返回新的 `DecodedImage`。
+    /// 按指定方向直接无损旋转预乘 BGRA8 像素并返回新的 `DecodedImage`。
     #[must_use]
     pub fn rotated(&self, direction: Rotation) -> Self {
         if let Some(ref anim) = self.animation {
             let rotated_anim = anim.rotated(direction);
             if let Some(first) = rotated_anim.frames.first() {
                 return Self {
-                    rgba: Arc::clone(&first.rgba),
                     render_image: Arc::clone(&first.render_image),
-                    width: first.rgba.width(),
-                    height: first.rgba.height(),
+                    width: first.width,
+                    height: first.height,
                     format_label: self.format_label.clone(),
                     animation: Some(Arc::new(rotated_anim)),
                 };
             }
         }
-        let next_rgba = match direction {
-            Rotation::Cw90 => image::imageops::rotate90(self.rgba.as_ref()),
-            Rotation::Ccw90 => image::imageops::rotate270(self.rgba.as_ref()),
-        };
-        Self::from_rgba(next_rgba, self.format_label.clone())
+        let (render_image, width, height) =
+            rotate_render_image(&self.render_image, self.width, self.height, direction);
+        Self {
+            render_image,
+            width,
+            height,
+            format_label: self.format_label.clone(),
+            animation: None,
+        }
     }
 
-    /// 估算该解码图片占用的内存字节数（RGBA + BGRA 两份缓冲）。
+    /// 估算该解码图片占用的内存字节数（单份 BGRA8 缓冲）。
     #[must_use]
     pub fn estimated_bytes(&self) -> usize {
         if let Some(ref anim) = self.animation {
             return anim.estimated_bytes();
         }
         let pixels = (self.width as usize).saturating_mul(self.height as usize);
-        pixels.saturating_mul(8)
+        pixels.saturating_mul(4)
     }
 }
 
@@ -318,17 +322,20 @@ fn collect_animation_frames(frames_iter: image::Frames<'_>) -> Vec<AnimationFram
         };
         let delay = normalize_frame_delay(delay_ms);
         let rgba = frame.into_buffer();
-        let frame_bytes = (rgba.width() as usize)
-            .saturating_mul(rgba.height() as usize)
-            .saturating_mul(8);
+        let width = rgba.width();
+        let height = rgba.height();
+        let frame_bytes = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
         if !frames.is_empty() && total_bytes.saturating_add(frame_bytes) > MAX_ANIM_BYTES {
             break;
         }
         total_bytes = total_bytes.saturating_add(frame_bytes);
-        let render_image = build_render_image(&rgba);
+        let render_image = build_render_image_owned(rgba);
         frames.push(AnimationFrame {
-            rgba: Arc::new(rgba),
             render_image,
+            width,
+            height,
             delay,
         });
     }
@@ -452,14 +459,41 @@ pub fn build_thumbnail_render_image(rgba: &RgbaImage, max_edge: u32) -> Arc<Rend
     let (w, h) = (rgba.width(), rgba.height());
     let longest = w.max(h);
     if longest <= target_edge {
-        return build_render_image(rgba);
+        return build_render_image_owned(rgba.clone());
     }
     let scale = target_edge as f32 / longest as f32;
     let new_w = ((w as f32 * scale).round() as u32).max(1);
     let new_h = ((h as f32 * scale).round() as u32).max(1);
     let resized =
         image::imageops::resize(rgba, new_w, new_h, image::imageops::FilterType::Triangle);
-    build_render_image(&resized)
+    build_render_image_owned(resized)
+}
+
+/// 直接从预乘 BGRA8 `RenderImage` 等比缩略，零额外 RGBA 往返转换。
+#[must_use]
+pub fn thumbnail_from_render_image(
+    src: &RenderImage,
+    width: u32,
+    height: u32,
+    max_edge: u32,
+) -> Arc<RenderImage> {
+    let Some(bytes) = src.as_bytes(0) else {
+        return build_render_image_owned(RgbaImage::new(1, 1));
+    };
+    let Some(bgra) = RgbaImage::from_raw(width, height, bytes.to_vec()) else {
+        return build_render_image_owned(RgbaImage::new(1, 1));
+    };
+    let target_edge = max_edge.max(1);
+    let longest = width.max(height);
+    if longest <= target_edge {
+        return Arc::new(RenderImage::new(smallvec![Frame::new(bgra)]));
+    }
+    let scale = target_edge as f32 / longest as f32;
+    let new_w = ((width as f32 * scale).round() as u32).max(1);
+    let new_h = ((height as f32 * scale).round() as u32).max(1);
+    let resized =
+        image::imageops::resize(&bgra, new_w, new_h, image::imageops::FilterType::Triangle);
+    Arc::new(RenderImage::new(smallvec![Frame::new(resized)]))
 }
 
 /// 解码并直接生成轻量缩略图 `RenderImage`，避免为缩略图常驻整张原图缓冲区。
@@ -476,17 +510,73 @@ pub fn decode_thumbnail_file(path: &Path, max_edge: u32) -> Result<Arc<RenderIma
         return Ok(build_thumbnail_render_image(&rgba, max_edge));
     }
     let decoded = decode_file(path)?;
-    Ok(build_thumbnail_render_image(&decoded.rgba, max_edge))
+    Ok(thumbnail_from_render_image(
+        &decoded.render_image,
+        decoded.width,
+        decoded.height,
+        max_edge,
+    ))
 }
 
-/// 将 RGBA8 转换为 GPUI `RenderImage` 所需的预乘 BGRA8 格式。
-fn build_render_image(rgba: &RgbaImage) -> Arc<RenderImage> {
-    let mut bgra = rgba.clone();
-    for pixel in bgra.as_chunks_mut::<4>().0 {
+/// 原地将 RGBA8 转换为 GPUI `RenderImage` 所需的预乘 BGRA8 格式（零额外克隆）。
+fn build_render_image_owned(mut rgba: RgbaImage) -> Arc<RenderImage> {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         swap_rgba_pa_to_bgra(pixel);
     }
-    let frame = Frame::new(bgra);
+    let frame = Frame::new(rgba);
     Arc::new(RenderImage::new(smallvec![frame]))
+}
+
+fn rotate_render_image(
+    src: &RenderImage,
+    width: u32,
+    height: u32,
+    direction: Rotation,
+) -> (Arc<RenderImage>, u32, u32) {
+    let Some(bytes) = src.as_bytes(0) else {
+        return (build_render_image_owned(RgbaImage::new(1, 1)), 1, 1);
+    };
+    let Some(bgra) = RgbaImage::from_raw(width, height, bytes.to_vec()) else {
+        return (build_render_image_owned(RgbaImage::new(1, 1)), 1, 1);
+    };
+    let rotated = match direction {
+        Rotation::Cw90 => image::imageops::rotate90(&bgra),
+        Rotation::Ccw90 => image::imageops::rotate270(&bgra),
+    };
+    let (next_w, next_h) = (rotated.width(), rotated.height());
+    (
+        Arc::new(RenderImage::new(smallvec![Frame::new(rotated)])),
+        next_w,
+        next_h,
+    )
+}
+
+fn bgra_pa_to_rgba(src: &RenderImage, width: u32, height: u32) -> RgbaImage {
+    let Some(bytes) = src.as_bytes(0) else {
+        return RgbaImage::new(width.max(1), height.max(1));
+    };
+    let mut out = bytes.to_vec();
+    for px in out.as_chunks_mut::<4>().0 {
+        let b = px[0];
+        let g = px[1];
+        let r = px[2];
+        let a = px[3];
+        if a == 255 {
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+        } else if a == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+        } else {
+            let af = f32::from(a) / 255.0;
+            px[0] = (f32::from(r) / af).round().clamp(0.0, 255.0) as u8;
+            px[1] = (f32::from(g) / af).round().clamp(0.0, 255.0) as u8;
+            px[2] = (f32::from(b) / af).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    RgbaImage::from_raw(width, height, out).unwrap_or_else(|| RgbaImage::new(width, height))
 }
 
 fn read_exif_orientation(path: &Path) -> Option<u16> {
@@ -533,12 +623,18 @@ mod tests {
         let ccw = img.rotated(Rotation::Ccw90);
         assert_eq!((ccw.width, ccw.height), (2, 4));
         // top-left moves to bottom-left on CCW 90°
-        assert_eq!(*ccw.rgba.get_pixel(0, 3), image::Rgba([255, 0, 0, 255]));
+        assert_eq!(
+            *ccw.to_rgba_image().get_pixel(0, 3),
+            image::Rgba([255, 0, 0, 255])
+        );
 
         let cw = img.rotated(Rotation::Cw90);
         assert_eq!((cw.width, cw.height), (2, 4));
         // top-left moves to top-right on CW 90°
-        assert_eq!(*cw.rgba.get_pixel(1, 0), image::Rgba([255, 0, 0, 255]));
+        assert_eq!(
+            *cw.to_rgba_image().get_pixel(1, 0),
+            image::Rgba([255, 0, 0, 255])
+        );
     }
 
     #[test]

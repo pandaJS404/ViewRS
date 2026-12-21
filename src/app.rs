@@ -217,7 +217,6 @@ impl ViewRsApp {
 
         if let Some(path) = initial_path {
             app.open_path(&path, window, cx);
-            app.start_thumb_watcher(window, cx);
         }
 
         app.start_startup_update_check(cx);
@@ -239,7 +238,9 @@ impl ViewRsApp {
                 self.clear_toast(cx);
                 self.mark_active();
                 self.load_current_image(true, cx);
-                self.thumb_loader.schedule(&self.files, self.current_index);
+                if self.show_filmstrip {
+                    self.thumb_loader.schedule(&self.files, self.current_index);
+                }
             }
             Err(err) => {
                 self.show_toast(format!("扫描目录失败：{err}"), true, cx);
@@ -365,9 +366,13 @@ impl ViewRsApp {
                         self.viewport_size.1,
                     );
                 }
-                if !self.thumbs.contains(&path) {
-                    let thumb =
-                        decoder::build_thumbnail_render_image(&decoded.rgba, THUMBNAIL_MAX_EDGE);
+                if self.show_filmstrip && !self.thumbs.contains(&path) {
+                    let thumb = decoder::thumbnail_from_render_image(
+                        &decoded.render_image,
+                        decoded.width,
+                        decoded.height,
+                        THUMBNAIL_MAX_EDGE,
+                    );
                     self.thumbs.insert(path, thumb);
                 }
                 self.current_image = Some(decoded);
@@ -523,7 +528,9 @@ impl ViewRsApp {
             };
             let _ = this.update_in(cx, |app, window, cx| {
                 app.open_path(&path, window, cx);
-                app.start_thumb_watcher(window, cx);
+                if app.show_filmstrip {
+                    app.start_thumb_watcher(window, cx);
+                }
                 cx.notify();
             });
         })
@@ -543,7 +550,9 @@ impl ViewRsApp {
             };
             let _ = this.update_in(cx, |app, window, cx| {
                 app.open_path(&path, window, cx);
-                app.start_thumb_watcher(window, cx);
+                if app.show_filmstrip {
+                    app.start_thumb_watcher(window, cx);
+                }
                 cx.notify();
             });
         })
@@ -643,7 +652,8 @@ impl ViewRsApp {
         let Some(image) = self.current_image.as_ref() else {
             return;
         };
-        let bytes = image.rgba.as_raw();
+        let rgba = image.to_rgba_image();
+        let bytes = rgba.as_raw();
         let img_data = ImageData {
             width: image.width as usize,
             height: image.height as usize,
@@ -1791,7 +1801,7 @@ impl ViewRsApp {
 
         let status_label = if self.slideshow_active {
             format!("幻灯片播放 · {current} / {total}")
-        } else if self.files.len() >= 2 && thumb_loaded < total {
+        } else if self.show_filmstrip && self.files.len() >= 2 && thumb_loaded < total {
             format!("缓冲 {thumb_loaded} / {total}")
         } else {
             format!("{current} / {total}")
@@ -1822,9 +1832,13 @@ impl ViewRsApp {
                             palette.hover_bg
                         }))
                     })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, w, cx| {
                         this.mark_active();
                         this.show_filmstrip = !this.show_filmstrip;
+                        if this.show_filmstrip && this.files.len() >= 2 {
+                            this.thumb_loader.schedule(&this.files, this.current_index);
+                            this.start_thumb_watcher(w, cx);
+                        }
                         cx.notify();
                     }))
                     .child(
@@ -3323,9 +3337,13 @@ impl Render for ViewRsApp {
                 this.theme = this.theme.toggle();
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ToggleFilmstrip, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleFilmstrip, w, cx| {
                 this.mark_active();
                 this.show_filmstrip = !this.show_filmstrip;
+                if this.show_filmstrip && this.files.len() >= 2 {
+                    this.thumb_loader.schedule(&this.files, this.current_index);
+                    this.start_thumb_watcher(w, cx);
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleAnimation, _, cx| {
@@ -3334,7 +3352,9 @@ impl Render for ViewRsApp {
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, w, cx| {
                 if let Some(first) = paths.paths().first() {
                     this.open_path(first, w, cx);
-                    this.start_thumb_watcher(w, cx);
+                    if this.show_filmstrip {
+                        this.start_thumb_watcher(w, cx);
+                    }
                     cx.notify();
                 }
             }))

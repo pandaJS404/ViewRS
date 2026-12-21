@@ -2,6 +2,16 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.17] - 2026-12-21
+
+### Changed
+- **Major memory optimization (single-buffer architecture)**:
+  - Dropped duplicate `rgba: Arc<RgbaImage>` from `DecodedImage` and `AnimationFrame` (`src/decoder.rs`), keeping only a single premultiplied BGRA8 `RenderImage` buffer (**8B/px → 4B/px**, cutting pixel memory in half). Rotation operates directly on BGRA bytes losslessly; RGBA conversion happens on demand only for clipboard copy and printing.
+  - Replaced `rgba.clone()` in `build_render_image` with in-place ownership conversion (`build_render_image_owned`), eliminating transient full-image allocation peaks during decoding.
+  - Tightened `ImageCache` limits from `12 entries / 512 MiB / PRELOAD_RADIUS = 2` to **`6 entries / 128 MiB / PRELOAD_RADIUS = 1`**, and skipped background preloading for files larger than `20 MiB`.
+  - Made the filmstrip **lazy-loaded**: when `show_filmstrip` is collapsed (default), ViewRS no longer decodes folder thumbnails in the background until the user opens the filmstrip (`G` or toggle button).
+- **Updated benchmark methodology**: Re-measured against Windows 11 Photos using Task Manager's exact **Active Private Working Set (`PrivateWS`)** metric across both standard JPEG (`32.5 MB` vs `138.9 MB`, **4.3× less**) and a 3-image 4K RGBA PNG folder (`116.0 MB` vs `173.3 MB`, **33% less**).
+
 ## [v0.2.16] - 2026-12-21
 
 ### Fixed

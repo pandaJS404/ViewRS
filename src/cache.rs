@@ -14,12 +14,14 @@ use gpui::RenderImage;
 
 use crate::decoder::{self, DecodeError, DecodedImage, Rotation};
 
-/// 默认最大缓存图片张数。
-pub const DEFAULT_MAX_ENTRIES: usize = 12;
-/// 默认最大缓存内存预算（512 MiB）。
-pub const DEFAULT_MAX_BYTES: usize = 512 * 1024 * 1024;
-/// 切图时向前后预加载全尺寸原图的张数半径。
-pub const PRELOAD_RADIUS: usize = 2;
+/// 默认最大缓存图片张数（收紧以降低大图目录内存占用）。
+pub const DEFAULT_MAX_ENTRIES: usize = 6;
+/// 默认最大缓存内存预算（128 MiB）。
+pub const DEFAULT_MAX_BYTES: usize = 128 * 1024 * 1024;
+/// 切图时向前后预加载全尺寸原图的张数半径（±1 兼顾秒切与低内存）。
+pub const PRELOAD_RADIUS: usize = 1;
+/// 后台预加载跳过超过该文件大小的超大原图（20 MiB），切图时按需解码。
+const MAX_PRELOAD_FILE_BYTES: u64 = 20 * 1024 * 1024;
 /// 缩略图最长边（像素），保证缩略图清晰度与极低内存占用。
 pub const THUMBNAIL_MAX_EDGE: u32 = 160;
 
@@ -318,6 +320,11 @@ impl Preloader {
                         if cache.contains_base(&path) {
                             continue;
                         }
+                        if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_PRELOAD_FILE_BYTES)
+                        {
+                            log::debug!("跳过超大原图预加载 {}", path.display());
+                            continue;
+                        }
                         match decoder::decode_file(&path) {
                             Ok(img) => cache.insert_rotated(path, 0, Arc::new(img)),
                             Err(err) => log::debug!("后台预加载跳过 {}: {err}", path.display()),
@@ -378,8 +385,10 @@ impl ThumbnailLoader {
                             continue;
                         }
                         if let Some(cached) = full_cache.get_rotated(&path, 0) {
-                            let thumb = decoder::build_thumbnail_render_image(
-                                &cached.rgba,
+                            let thumb = decoder::thumbnail_from_render_image(
+                                &cached.render_image,
+                                cached.width,
+                                cached.height,
                                 THUMBNAIL_MAX_EDGE,
                             );
                             thumbs.insert(path, thumb);

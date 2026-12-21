@@ -67,17 +67,18 @@
 ## Why ViewRS
 
 <p align="center">
-  <img src="docs/images/benchmark-vs-photos.webp" alt="ViewRS v0.2.15 vs Windows 11 Photos Benchmark" width="100%" />
+  <img src="docs/images/benchmark-vs-photos.webp" alt="ViewRS v0.2.17 vs Windows 11 Photos Benchmark" width="100%" />
 </p>
 
-| Metric (lower is better) | ViewRS `v0.2.15` | Windows 11 Photos | Difference |
+| Metric (lower is better) | ViewRS `v0.2.17` | Windows 11 Photos | Difference |
 | --- | --- | --- | --- |
-| **Disk Footprint** | **16.06 MB** (single binary incl. SVG/JXL) | 881.2 MB | **54.9× smaller** (-98.2%) |
-| **Window Ready Time (median of 5)** | **132 ms** (127–204 ms) | 370 ms (328–427 ms) | **2.8× faster** (-64.3%) |
-| **Working Set RAM (median)** | **83.3 MB** (1 process) | 342.8 MB (2 processes) | **4.1× less** (-75.7%) |
-| **Private Bytes RAM (median)** | **111.4 MB** | 256.0 MB | **2.3× less** (-56.5%) |
+| **Disk Footprint** | **16.08 MB** (single binary incl. SVG/JXL) | 881.2 MB | **54.8× smaller** (-98.2%) |
+| **Window Ready Time (median of 5)** | **148 ms** (warm 128–154 ms) | 329 ms (317–466 ms) | **2.2× faster** (-55.0%) |
+| **Private WS RAM — JPEG** | **32.5 MB** (1 process) | 138.9 MB (2 processes) | **4.3× less** (-76.6%) |
+| **Private WS RAM — 4K PNG Folder** | **116.0 MB** (1 process) | 173.3 MB (2 processes) | **33.1% less** |
+| **Total Working Set — JPEG** | **67.1 MB** | 342.5 MB | **5.1× less** (-80.4%) |
 
-<sub>Measured on Windows 11 Pro (26300) · AMD Ryzen 7 9700X (8C/16T) · 31.1 GB RAM · AMD Radeon RX 7800 XT · Photos `2026.11090.22001.0`. Same JPEG (1344×756 / 821 KB); processes killed before each round; timed from launch until `MainWindowHandle != 0 && Responding`; memory sampled 3s after launch across all child processes. Actual results vary by hardware and OS caching.</sub>
+<sub>Measured on Windows 11 Pro (26300) · AMD Ryzen 7 9700X · 31.1 GB RAM · RX 7800 XT · Photos `2026.11090.22001.0` using Task Manager's exact **Private Working Set (`PrivateWS`)** metric summed across all Photos child processes. Standard test: 1344×756 JPEG (821 KB); 4K folder test: three 3840×2160 RGBA PNGs.</sub>
 
 | Aspect | Approach |
 | --- | --- |

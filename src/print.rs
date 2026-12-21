@@ -586,7 +586,8 @@ pub fn print_images_with_settings(
             .orientation
             .resolve_for_image(image.width, image.height);
         let landscape = resolved == PrintOrientation::Landscape;
-        let page = render_print_page_image(&image.rgba, settings);
+        let rgba = image.to_rgba_image();
+        let page = render_print_page_image(&rgba, settings);
         let temp_path = make_temp_print_path();
         if let Err(err) = page.save(&temp_path) {
             for (p, _) in &prepared {
