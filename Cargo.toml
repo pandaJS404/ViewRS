@@ -14,7 +14,7 @@ categories = ["multimedia::images", "gui"]
 publish = false
 
 [features]
-default = []
+default = ["svg", "jxl"]
 # 启用 SVG 矢量图解码（基于 resvg，纯 Rust）
 svg = ["dep:resvg"]
 # 启用 JPEG XL (.jxl) 解码（基于 jxl-oxide，纯 Rust）
@@ -69,7 +69,7 @@ thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
 
-# 可选格式解码器（默认关闭，避免阻塞首次编译）
+# 扩展格式解码器（默认启用纯 Rust 的 svg / jxl；avif 保持可选）
 resvg = { version = "0.45", optional = true }
 jxl-oxide = { version = "0.12", optional = true }
 

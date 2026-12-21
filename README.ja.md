@@ -59,7 +59,9 @@
 - **フォルダ自動スキャン**：単一画像の起動やドロップでも同じフォルダ内の画像を自然順（`img2.png < img10.png`）で自動読み込み。
 - **エッジツーエッジ表示と厳密中央揃え**：画面に余白なくフィットさせ、パン後に縮小すると各軸を厳密に `(0, 0)` へ戻します。
 - **バックグラウンド先読み＆キャッシュ**：`Preloader`（前後 ±2 枚）＋ `ThumbnailLoader`（全 `160px` サムネイル）＋ 回転状態付き LRU キャッシュ（最大 12 枚 / 512 MiB）。
-- **マルチフォーマット対応**：JPEG / PNG / WebP / GIF / BMP / TIFF / ICO / QOI / PNM / TGA（EXIF 向き補正対応）。任意の Cargo feature で `svg`（`resvg`）、`jxl`（`jxl-oxide`）、`avif` に対応。
+- **マルチフォーマット対応**：JPEG / PNG / WebP / GIF / BMP / TIFF / ICO / QOI / PNM / TGA / **SVG**（`resvg`）/ **JPEG XL**（`jxl-oxide`）を標準内蔵（EXIF 向き補正対応）。任意の Cargo feature で `avif` に対応。
+- **アニメーション再生（`Space`）**：GIF / WebP アニメーションのフレーム再生・一時停止、下部バーのフレーム進捗表示（`1/N`）、回転後も再生継続に対応。
+- **EXIF・GPS 地図リンク・AI 生成メタデータ（`I` / `Alt+Enter`）**：カメラ情報のほか、**GPS 座標／高度** と **地図を開く ↗** ボタン（OpenStreetMap）、PNG `tEXt` / `iTXt` の **AI プロンプト情報**（Stable Diffusion / NovelAI / ComfyUI）とコピーボタンを表示。
 - **内蔵モダン印刷プレビュー＆一括印刷（`Ctrl/Cmd+P`）**：実プリンター一覧、**現在の画像 / すべて / 個別選択**の一括印刷とページ送りプレビュー（`‹ 1 / N ›`）、**自動（ページ単位で最適向き）/ 縦 / 横**、`A4` / `A3` / `Letter`、フィット（既定・切り抜きなし）/ ページ充填、余白、部数に対応。単一の複数ページ印刷ジョブとして `.NET PrintDocument` / CUPS `lp` へ送信。
 - **21 種の内蔵 SVG アイコンとツールチップ**：外部ファイル依存なしで単一バイナリとして動作。
 - **スライドショー / コピー / ゴミ箱 / 自動消去トースト**：`F5` 3 秒スライドショー、`Ctrl/Cmd+C`、`Delete`、自動消去トースト（通常 `2.8s` / エラー `4.5s`）。
@@ -85,7 +87,7 @@ macOS では `Ctrl` が自動的に `Cmd` へマッピングされます。
 | 移動 | `Home` / `End` | 最初 / 最後の画像 |
 | ズーム | `Ctrl` + `+` / `=`、`Ctrl` + `-`、`Ctrl` + `0` / `1`、ダブルクリック | 拡大 / 縮小 / フィット / 1:1 |
 | 回転 | `R` / `Ctrl+R`、`Shift+R` / `Ctrl+Shift+R` | 時計回り / 反時計回り 90° |
-| 表示 | `F11` / `F`、`F5`、`Esc` | フルスクリーン / スライドショー / 閉じる |
+| 表示 | `F11` / `F`、`F5`、`Space`、`Esc` | フルスクリーン / スライドショー / 動図再生 / 閉じる |
 | ファイル | `Ctrl+O`、`Ctrl+Shift+O`、`Ctrl+C`、`Ctrl+P`、`Delete` | 開く / フォルダ / コピー / 印刷 / ゴミ箱 |
 | 外観 | `I`（`Alt+Enter`）、`G`、`T`、`L` | EXIF 情報 / サムネイル欄 / チェック柄 / テーマ |
 
@@ -96,7 +98,7 @@ git clone https://github.com/pandaJS404/ViewRS.git
 cd ViewRS
 rustup update stable
 cargo run --release
-cargo build --release --features "svg,jxl,avif"
+cargo build --release --features avif
 ```
 
 Linux（Ubuntu / Debian）の事前パッケージは [`README.en.md`](README.en.md) を参照してください。

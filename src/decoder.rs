@@ -4,15 +4,23 @@
 //! `svg`（`resvg`）与 `jxl`（`jxl-oxide`）通过 Cargo optional feature 独立启用。
 
 use std::fs::{self, File};
-use std::io::BufReader;
+use std::io::{BufReader, Cursor};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use exif::{In, Reader, Tag};
 use gpui::{RenderImage, swap_rgba_pa_to_bgra};
-use image::{DynamicImage, Frame, RgbaImage};
+use image::codecs::gif::GifDecoder;
+use image::codecs::webp::WebPDecoder;
+use image::{AnimationDecoder, DynamicImage, Frame, ImageFormat, RgbaImage};
 use smallvec::smallvec;
 use thiserror::Error;
+
+/// 单张动图最多保留的帧数上限，防止异常大文件耗尽内存。
+pub const MAX_ANIM_FRAMES: usize = 300;
+/// 单张动图允许占用的渲染帧内存上限（256 MiB）。
+const MAX_ANIM_BYTES: usize = 256 * 1024 * 1024;
 
 /// 解码管线错误类型。
 #[derive(Debug, Error)]
@@ -25,6 +33,7 @@ pub enum DecodeError {
     #[error("解码图片失败：{0}")]
     Image(#[from] image::ImageError),
     /// 当前构建未启用该可选格式 feature。
+    #[cfg_attr(all(feature = "svg", feature = "jxl"), allow(dead_code))]
     #[error("当前构建未启用 {format} 格式支持，请使用 `--features {feature}` 重新编译")]
     FeatureDisabled {
         /// 格式名称。
@@ -52,6 +61,75 @@ pub enum Rotation {
     Ccw90,
 }
 
+/// 动图中的单帧像素、GPU 渲染句柄与帧延迟。
+#[derive(Clone, Debug)]
+pub struct AnimationFrame {
+    /// 原始 RGBA8 像素。
+    pub rgba: Arc<RgbaImage>,
+    /// 预乘 BGRA8 格式的 GPUI 渲染句柄。
+    pub render_image: Arc<RenderImage>,
+    /// 该帧显示时长。
+    pub delay: Duration,
+}
+
+/// 动图完整帧序列（至少包含 2 帧）。
+#[derive(Clone, Debug)]
+pub struct AnimationData {
+    /// 按播放顺序排列的帧列表。
+    pub frames: Vec<AnimationFrame>,
+}
+
+impl AnimationData {
+    /// 返回动图总帧数。
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// 获取指定索引帧（越界时自动取模）。
+    #[must_use]
+    pub fn frame_at(&self, index: usize) -> Option<&AnimationFrame> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        Some(&self.frames[index % self.frames.len()])
+    }
+
+    /// 估算全部帧占用的内存字节数（RGBA + BGRA 两份缓冲）。
+    #[must_use]
+    pub fn estimated_bytes(&self) -> usize {
+        self.frames
+            .iter()
+            .map(|f| {
+                let pixels = (f.rgba.width() as usize).saturating_mul(f.rgba.height() as usize);
+                pixels.saturating_mul(8)
+            })
+            .fold(0usize, usize::saturating_add)
+    }
+
+    /// 按指定方向旋转所有动图帧。
+    #[must_use]
+    pub fn rotated(&self, direction: Rotation) -> Self {
+        let frames = self
+            .frames
+            .iter()
+            .map(|frame| {
+                let next_rgba = match direction {
+                    Rotation::Cw90 => image::imageops::rotate90(frame.rgba.as_ref()),
+                    Rotation::Ccw90 => image::imageops::rotate270(frame.rgba.as_ref()),
+                };
+                let render_image = build_render_image(&next_rgba);
+                AnimationFrame {
+                    rgba: Arc::new(next_rgba),
+                    render_image,
+                    delay: frame.delay,
+                }
+            })
+            .collect();
+        Self { frames }
+    }
+}
+
 /// 解码完成且可直接交给 GPUI 与剪贴板使用的图片对象。
 #[derive(Clone, Debug)]
 pub struct DecodedImage {
@@ -65,6 +143,8 @@ pub struct DecodedImage {
     pub height: u32,
     /// 格式短名称（如 `PNG`、`JPEG`）。
     pub format_label: String,
+    /// 若为动图（GIF / WebP 多帧），存储完整帧序列。
+    pub animation: Option<Arc<AnimationData>>,
 }
 
 impl DecodedImage {
@@ -80,12 +160,57 @@ impl DecodedImage {
             width,
             height,
             format_label,
+            animation: None,
         }
+    }
+
+    /// 从动图帧序列构造 `DecodedImage`（首帧作为静态兜底图）。
+    #[must_use]
+    fn from_animation(frames: Vec<AnimationFrame>, format_label: String) -> Option<Self> {
+        let first = frames.first()?;
+        let width = first.rgba.width();
+        let height = first.rgba.height();
+        let rgba = Arc::clone(&first.rgba);
+        let render_image = Arc::clone(&first.render_image);
+        let animation = (frames.len() >= 2).then(|| Arc::new(AnimationData { frames }));
+        Some(Self {
+            rgba,
+            render_image,
+            width,
+            height,
+            format_label,
+            animation,
+        })
+    }
+
+    /// 是否为多帧动图。
+    #[must_use]
+    pub fn is_animated(&self) -> bool {
+        self.animation.as_ref().is_some_and(|a| a.len() >= 2)
+    }
+
+    /// 返回总帧数（静态图为 1）。
+    #[must_use]
+    pub fn frame_count(&self) -> usize {
+        self.animation.as_ref().map_or(1, |a| a.len().max(1))
     }
 
     /// 按指定方向旋转 90° 并返回新的 `DecodedImage`。
     #[must_use]
     pub fn rotated(&self, direction: Rotation) -> Self {
+        if let Some(ref anim) = self.animation {
+            let rotated_anim = anim.rotated(direction);
+            if let Some(first) = rotated_anim.frames.first() {
+                return Self {
+                    rgba: Arc::clone(&first.rgba),
+                    render_image: Arc::clone(&first.render_image),
+                    width: first.rgba.width(),
+                    height: first.rgba.height(),
+                    format_label: self.format_label.clone(),
+                    animation: Some(Arc::new(rotated_anim)),
+                };
+            }
+        }
         let next_rgba = match direction {
             Rotation::Cw90 => image::imageops::rotate90(self.rgba.as_ref()),
             Rotation::Ccw90 => image::imageops::rotate270(self.rgba.as_ref()),
@@ -96,6 +221,9 @@ impl DecodedImage {
     /// 估算该解码图片占用的内存字节数（RGBA + BGRA 两份缓冲）。
     #[must_use]
     pub fn estimated_bytes(&self) -> usize {
+        if let Some(ref anim) = self.animation {
+            return anim.estimated_bytes();
+        }
         let pixels = (self.width as usize).saturating_mul(self.height as usize);
         pixels.saturating_mul(8)
     }
@@ -118,15 +246,28 @@ pub fn decode_file(path: &Path) -> Result<DecodedImage, DecodeError> {
 
 fn decode_raster(path: &Path, ext: &str) -> Result<DecodedImage, DecodeError> {
     let raw_bytes = fs::read(path)?;
+    let guessed = image::guess_format(&raw_bytes).ok();
+
+    if guessed == Some(ImageFormat::Gif)
+        && let Some(animated) = try_decode_gif_animation(&raw_bytes)
+    {
+        return Ok(animated);
+    }
+    if guessed == Some(ImageFormat::WebP)
+        && let Some(animated) = try_decode_webp_animation(&raw_bytes)
+    {
+        return Ok(animated);
+    }
+
     let orientation = read_exif_orientation(path).unwrap_or(1);
 
     let decoded = image::load_from_memory(&raw_bytes)?;
     let oriented = apply_exif_orientation(decoded, orientation);
     let rgba = oriented.into_rgba8();
 
-    let format_label = image::guess_format(&raw_bytes)
+    let format_label = guessed
         .map(|f| format!("{f:?}").to_ascii_uppercase())
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|| {
             if ext.is_empty() {
                 "UNKNOWN".to_owned()
             } else {
@@ -135,6 +276,74 @@ fn decode_raster(path: &Path, ext: &str) -> Result<DecodedImage, DecodeError> {
         });
 
     Ok(DecodedImage::from_rgba(rgba, format_label))
+}
+
+fn try_decode_gif_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
+    let decoder = GifDecoder::new(Cursor::new(raw_bytes)).ok()?;
+    let frames = collect_animation_frames(decoder.into_frames());
+    if frames.len() < 2 {
+        return None;
+    }
+    DecodedImage::from_animation(frames, "GIF".to_owned())
+}
+
+fn try_decode_webp_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
+    let decoder = WebPDecoder::new(Cursor::new(raw_bytes)).ok()?;
+    if !decoder.has_animation() {
+        return None;
+    }
+    let frames = collect_animation_frames(decoder.into_frames());
+    if frames.len() < 2 {
+        return None;
+    }
+    DecodedImage::from_animation(frames, "WEBP".to_owned())
+}
+
+fn collect_animation_frames(frames_iter: image::Frames<'_>) -> Vec<AnimationFrame> {
+    let mut frames = Vec::new();
+    let mut total_bytes: usize = 0;
+
+    for frame_result in frames_iter {
+        if frames.len() >= MAX_ANIM_FRAMES {
+            break;
+        }
+        let Ok(frame) = frame_result else {
+            break;
+        };
+        let (numer, denom) = frame.delay().numer_denom_ms();
+        let delay_ms = if denom == 0 {
+            100
+        } else {
+            u64::from(numer) / u64::from(denom)
+        };
+        let delay = normalize_frame_delay(delay_ms);
+        let rgba = frame.into_buffer();
+        let frame_bytes = (rgba.width() as usize)
+            .saturating_mul(rgba.height() as usize)
+            .saturating_mul(8);
+        if !frames.is_empty() && total_bytes.saturating_add(frame_bytes) > MAX_ANIM_BYTES {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(frame_bytes);
+        let render_image = build_render_image(&rgba);
+        frames.push(AnimationFrame {
+            rgba: Arc::new(rgba),
+            render_image,
+            delay,
+        });
+    }
+
+    frames
+}
+
+/// 归一化动图帧延迟（遵循浏览器惯例：`<= 10ms` 视为 100ms，上限 10s）。
+#[must_use]
+pub fn normalize_frame_delay(delay_ms: u64) -> Duration {
+    if delay_ms <= 10 {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_millis(delay_ms.min(10_000))
+    }
 }
 
 #[cfg(feature = "svg")]
@@ -255,6 +464,17 @@ pub fn build_thumbnail_render_image(rgba: &RgbaImage, max_edge: u32) -> Arc<Rend
 
 /// 解码并直接生成轻量缩略图 `RenderImage`，避免为缩略图常驻整张原图缓冲区。
 pub fn decode_thumbnail_file(path: &Path, max_edge: u32) -> Result<Arc<RenderImage>, DecodeError> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "gif" || ext == "webp" {
+        let raw_bytes = fs::read(path)?;
+        let decoded = image::load_from_memory(&raw_bytes)?;
+        let rgba = decoded.into_rgba8();
+        return Ok(build_thumbnail_render_image(&rgba, max_edge));
+    }
     let decoded = decode_file(path)?;
     Ok(build_thumbnail_render_image(&decoded.rgba, max_edge))
 }
@@ -319,5 +539,61 @@ mod tests {
         assert_eq!((cw.width, cw.height), (2, 4));
         // top-left moves to top-right on CW 90°
         assert_eq!(*cw.rgba.get_pixel(1, 0), image::Rgba([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn normalizes_animation_delays_per_browser_convention() {
+        assert_eq!(normalize_frame_delay(0), Duration::from_millis(100));
+        assert_eq!(normalize_frame_delay(10), Duration::from_millis(100));
+        assert_eq!(normalize_frame_delay(50), Duration::from_millis(50));
+        assert_eq!(normalize_frame_delay(20_000), Duration::from_millis(10_000));
+    }
+
+    #[test]
+    fn decodes_animated_gif_with_multiple_frames() {
+        use image::Delay;
+        use image::codecs::gif::GifEncoder;
+
+        let mut buf = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut buf);
+            let f1 = Frame::from_parts(
+                RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])),
+                0,
+                0,
+                Delay::from_numer_denom_ms(80, 1),
+            );
+            let f2 = Frame::from_parts(
+                RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255])),
+                0,
+                0,
+                Delay::from_numer_denom_ms(120, 1),
+            );
+            enc.encode_frame(f1).expect("encode frame 1");
+            enc.encode_frame(f2).expect("encode frame 2");
+        }
+        let decoded = try_decode_gif_animation(&buf).expect("should decode animated gif");
+        assert!(decoded.is_animated());
+        assert_eq!(decoded.frame_count(), 2);
+        let rot = decoded.rotated(Rotation::Cw90);
+        assert!(rot.is_animated());
+        assert_eq!(rot.frame_count(), 2);
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn decodes_svg_bytes_when_feature_enabled() {
+        let dir = std::env::temp_dir().join(format!("viewrs-svg-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let svg_path = dir.join("sample.svg");
+        fs::write(
+            &svg_path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><rect width="8" height="6" fill="#1a73e8"/></svg>"##,
+        )
+        .expect("write svg");
+        let img = decode_file(&svg_path).expect("decode svg");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!((img.width, img.height), (8, 6));
+        assert_eq!(img.format_label, "SVG");
     }
 }

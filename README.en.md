@@ -81,7 +81,8 @@
 - **Edge-to-Edge Fit & Strict Centering**: Fits images cleanly without wasted margins; zooming back out after panning strictly re-centers to `(0, 0)` per axis.
 - **Smooth Zoom & Rotation**: Cursor-anchored scroll zoom (`10%`–`1000%`), left-drag panning, double-click Fit ↔ 1:1 toggle, and CW/CCW `90°` rotation cached per `(path, rotation)`.
 - **Filmstrip (`G`)**: Starts collapsed (`show_filmstrip = false`). Press `G` or click the bottom-left icon to reveal thumbnails decoded outward from the current image.
-- **EXIF Info Overlay (`I` / `Alt+Enter`)**: Displays file name, dimensions, size, format, camera, lens, aperture, shutter speed, ISO, capture time, and orientation via `kamadak-exif`.
+- **Animated GIF / WebP Playback (`Space`)**: Decodes animated GIF and WebP frames with browser-standard delay normalization and safe frame/memory caps. Toggle playback with `Space` or the bottom-bar frame counter button (`1/N`); animations stay animated even after rotation.
+- **EXIF, GPS Map & AI Metadata Overlay (`I` / `Alt+Enter`)**: Displays file info, camera, lens, aperture, shutter speed, ISO, capture time, and orientation via `kamadak-exif`. Shows **GPS coordinates & altitude** with a one-click **"Open in Map ↗"** button (OpenStreetMap). Parses **AI generation metadata** from PNG `tEXt` / uncompressed `iTXt` chunks (Stable Diffusion / Forge / NovelAI / ComfyUI) with a one-click prompt copy button.
 - **Built-in Modern Print Preview & Batch Printing (`Ctrl/Cmd+P`)**: Dual-pane matte print dialog matching the active theme. Lists real OS printers, supports **Current / All / Custom selection** batch printing with live page navigation (`‹ 1 / N ›`), **Auto** per-page orientation / Portrait / Landscape, `A4` / `A3` / `Letter`, **Contain** (default, never crops charts/text) / Cover, `Normal` / `Narrow` / `None` margins, and `1–99` copies. Sends all selected pages as a **single multi-page print job** via `.NET PrintDocument` (Windows) or CUPS `lp` (macOS/Linux).
 - **Slideshow, Clipboard & Trash**: 3-second slideshow (`F5`), clipboard image copy (`Ctrl/Cmd+C`), and Recycle Bin / Trash removal (`Delete`).
 - **Auto-Dismissing Toasts**: `2.8s` for info, `4.5s` for errors, click or press `Esc` to dismiss, sanitized single-line truncation.
@@ -104,8 +105,8 @@
 | QOI | `.qoi` | Default | — |
 | PNM | `.pnm`, `.ppm`, `.pgm`, `.pbm` | Default | — |
 | TGA | `.tga` | Default | — |
-| SVG | `.svg`, `.svgz` | `--features svg` (`resvg`) | — |
-| JPEG XL | `.jxl` | `--features jxl` (`jxl-oxide`) | — |
+| SVG | `.svg`, `.svgz` | Default (`resvg`) | — |
+| JPEG XL | `.jxl` | Default (`jxl-oxide`) | — |
 | AVIF | `.avif` | `--features avif` (`image/avif`) | — |
 
 ## Download & Quick Start
@@ -142,6 +143,7 @@ On macOS, `Ctrl` automatically maps to `Cmd`.
 | **Rotate** | `Ctrl` + `Shift` + `R` (or `Shift` + `R`) | Rotate 90° counter-clockwise |
 | **View & Playback** | `F11` (or `F`) | Toggle pure-black fullscreen |
 | **View & Playback** | `F5` | Toggle slideshow (3s interval) |
+| **View & Playback** | `Space` | Play / pause animated GIF / WebP |
 | **View & Playback** | `Esc` | Exit slideshow → fullscreen → info → toast |
 | **File & Info** | `Alt` + `Enter` (or `I`) | Toggle EXIF info overlay |
 | **File & Info** | `Ctrl` + `O` / `Ctrl` + `Shift` + `O` | Open image / Open folder |
@@ -168,7 +170,7 @@ git clone https://github.com/pandaJS404/ViewRS.git
 cd ViewRS
 
 cargo run --release
-cargo build --release --features "svg,jxl,avif"
+cargo build --release --features avif # SVG & JXL are enabled by default
 
 # Checks
 cargo fmt --check

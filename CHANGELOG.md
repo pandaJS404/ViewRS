@@ -18,9 +18,13 @@ All notable changes to ViewRS are documented in this file.
 - **Lint & docs hygiene**: Cleared all `cargo clippy --all-targets` warnings, formatted codebase with `cargo fmt`, ignored `/dist` and `*.zip` in `.gitignore`, and aligned icon count (`23`) and printing docs in `README.md` and `THIRD_PARTY_NOTICES.md`.
 
 ### Changed
+- **Default image formats**: Enabled pure-Rust `svg` (`resvg`) and `jxl` (`jxl-oxide`) Cargo features by default so Release builds support `.svg`, `.svgz`, and `.jxl` out of the box (`avif` remains optional via `--features avif`).
 - **Top-left brand logo**: Replaced text `ViewRS` with the embedded transparent-background Rust-gear + mountain-sun icon (`20×20`, hover tooltip `ViewRS`).
 
 ### Added
+- **Animated GIF / WebP playback**: Multi-frame decoding with browser-standard delay normalization, memory/frame-count caps (`300` frames / `256 MiB`), `Space` play/pause hotkey, bottom-bar frame counter toggle (`1/N`), and rotation-preserving animation playback.
+- **AI generation metadata viewer**: Zero-dependency PNG `tEXt` and uncompressed `iTXt` parser supporting Stable Diffusion / Forge (`parameters`), NovelAI (`Comment` / `Description`), and ComfyUI (`prompt` / `workflow`), shown inside the scrollable `I` info overlay with one-click prompt copy.
+- **EXIF GPS & one-click map link**: Extracts `GPSLatitude` / `GPSLongitude` / `GPSAltitude` from EXIF, displays formatted decimal coordinates and altitude inside the `I` info overlay, and opens the location in OpenStreetMap safely without shell interpolation.
 - **Cross-platform installers & optimizations**:
   - Windows Inno Setup `.exe` (`ChineseSimplified.isl`) and WiX v3.14 `.msi` (zh-CN UI) installers, with GUI subsystem (`windows_subsystem = "windows"`) to suppress empty console windows on release builds.
   - macOS Apple Silicon (`arm64`) and Intel (`x64`) `.dmg` bundles (`ViewRS.app` with generated `.icns` and ad-hoc codesign).

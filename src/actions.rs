@@ -53,6 +53,8 @@ actions!(
         ToggleTheme,
         /// 切换底部缩略图栏显示。
         ToggleFilmstrip,
+        /// 播放 / 暂停动图（GIF / WebP）。
+        ToggleAnimation,
     ]
 );
 
@@ -116,5 +118,6 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("t", ToggleCheckerboard, context),
         KeyBinding::new("l", ToggleTheme, context),
         KeyBinding::new("g", ToggleFilmstrip, context),
+        KeyBinding::new("space", ToggleAnimation, context),
     ]);
 }

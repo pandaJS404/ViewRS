@@ -83,7 +83,8 @@
 - **100% 满框等比适配与严格居中**：打开或旋转后无多余留白自动贴满可用画布；放大拖拽偏离中心后，连续缩小回窗口范围内时逐轴严格归零居中。
 - **缩放与旋转体验**：支持光标为中心滚轮缩放（`10%`–`1000%`）、左键拖拽平移、双击 `适应 ↔ 1:1` 切换、顺/逆时针 `90°` 旋转（按 `(路径, 旋转次数)` 缓存，来回旋转秒切）。
 - **缩略图栏（`G`）**：默认收起以把最大面积留给图片；按 `G` 或点击底栏左下角按钮展开，当前图片 `2px` 强调色高亮，支持点击直达。
-- **EXIF 信息浮层（`I` / `Alt+Enter`）**：通过 `kamadak-exif` 解析并展示文件名、分辨率、体积、格式、相机型号、镜头、光圈、快门、ISO、拍摄时间与原始方向。
+- **动图多帧播放（`Space`）**：自动识别 **GIF / WebP** 动图并循环播放（遵循浏览器延迟归一化与内存/帧数上限保护），支持 `Space` 或点击底栏播放按钮随时暂停/继续并实时显示帧进度，旋转后仍保持动图播放。
+- **EXIF 信息、GPS 地图与 AI 元数据浮层（`I` / `Alt+Enter`）**：通过 `kamadak-exif` 展示文件名、分辨率、体积、格式、相机、镜头、光圈、快门、ISO、拍摄时间与原始方向；检测到 **EXIF GPS** 时展示十进制坐标/海拔并提供 **一键「在地图中打开 ↗」**（OpenStreetMap）；检测到 **PNG AI 生成参数**（`tEXt` / 未压缩 `iTXt`：Stable Diffusion / Forge / NovelAI / ComfyUI）时自动解析正向/反向提示词与生成参数，支持 **一键复制完整提示词**。
 - **内置现代中文打印预览 & 批量打印（`Ctrl/Cmd+P`）**：采用与双主题一致的双栏打印对话框，自动读取系统真实打印机列表；支持 **单张 / 全部 / 自选批量打印** 与右侧 **实时翻页预览（`‹ 1 / N ›`）**；支持 **自动（每页按宽高比匹配）/ 纵向 / 横向**、**A4 / A3 / Letter**、**完整适合（默认不裁切）/ 填充页面**、**页边距（正常 / 窄 / 无）** 与 **份数**。多张图片合并为**单个多页打印作业**（`Microsoft Print to PDF` 只弹一次保存框即可导出多页 PDF），由 Windows `.NET PrintDocument` 或 macOS / Linux CUPS `lp` 无黑框精准输出。
 - **幻灯片、剪贴板与回收站**：`F5` 每 3 秒自动轮播；`Ctrl/Cmd+C` 复制图像像素到剪贴板；`Delete` 安全移入系统回收站 / 废纸篓并自动切到下一张。
 - **自动消失提示气泡（Toast）**：普通提示 `2.8s`、错误提示 `4.5s` 自动消失，支持点击气泡或按 `Esc` 立即关闭，多行超长报错自动清洗为单行截断。
@@ -115,8 +116,8 @@
 | QOI | `.qoi` | 默认内置 | — |
 | PNM | `.pnm`, `.ppm`, `.pgm`, `.pbm` | 默认内置 | — |
 | TGA | `.tga` | 默认内置 | — |
-| SVG | `.svg`, `.svgz` | `--features svg`（基于 `resvg`） | — |
-| JPEG XL | `.jxl` | `--features jxl`（基于 `jxl-oxide`） | — |
+| SVG | `.svg`, `.svgz` | 默认内置（基于 `resvg`） | — |
+| JPEG XL | `.jxl` | 默认内置（基于 `jxl-oxide`） | — |
 | AVIF | `.avif` | `--features avif`（基于 `image/avif`） | — |
 
 ## 下载与快速上手
@@ -179,6 +180,7 @@
 | **旋转** | `Ctrl` + `Shift` + `R`（或 `Shift` + `R`） | 逆时针旋转 90° |
 | **查看与播放** | `F11`（或 `F`） | 切换沉浸式纯黑全屏 |
 | **查看与播放** | `F5` | 幻灯片播放 / 暂停（每 3 秒） |
+| **查看与播放** | `Space` | 动图播放 / 暂停（GIF / WebP） |
 | **查看与播放** | `Esc` | 退出幻灯片 → 全屏 → 信息浮层 → 提示 |
 | **文件与信息** | `Alt` + `Enter`（或 `I`） | 切换 EXIF 图片信息浮层 |
 | **文件与信息** | `Ctrl` + `O` | 打开图片（自动加载同目录全部图片） |
@@ -215,8 +217,8 @@ cargo run --release
 # 启动时直接打开文件夹或图片
 cargo run --release -- "C:\Pictures\album"
 
-# 可选：启用 SVG / JPEG XL / AVIF 解码
-cargo build --release --features "svg,jxl,avif"
+# 可选：启用 AVIF 解码（SVG 与 JPEG XL 已默认内置）
+cargo build --release --features avif
 ```
 
 ### 本地开发检查
@@ -298,9 +300,9 @@ cargo build --release
 </details>
 
 <details>
-<summary><b>为什么打不开 <code>.svg</code> / <code>.jxl</code> / <code>.avif</code>？</b></summary>
+<summary><b>为什么打不开 <code>.avif</code>？</b></summary>
 
-为控制默认编译时间与依赖体积，这三种格式作为可选 Cargo feature 提供。从源码构建时加上 `--features "svg,jxl,avif"` 即可启用。
+`SVG` 与 `JPEG XL` 已默认内置；为避免在部分平台上引入额外依赖链，`AVIF` 作为可选 Cargo feature 提供。从源码构建时加上 `--features avif` 即可启用。
 </details>
 
 ## 相关文档与参与贡献

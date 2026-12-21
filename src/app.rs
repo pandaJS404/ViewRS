@@ -22,13 +22,13 @@ use gpui::{
 
 use crate::actions::{
     ActualSize, CopyImage, Escape, FirstImage, FitWindow, LastImage, NextImage, OpenFile,
-    OpenFolder, PrevImage, PrintImage, RotateCcw, RotateCw, ToggleCheckerboard, ToggleFilmstrip,
-    ToggleFitOrActual, ToggleFullscreen, ToggleInfo, ToggleSlideshow, ToggleTheme, TrashImage,
-    ZoomIn, ZoomOut,
+    OpenFolder, PrevImage, PrintImage, RotateCcw, RotateCw, ToggleAnimation, ToggleCheckerboard,
+    ToggleFilmstrip, ToggleFitOrActual, ToggleFullscreen, ToggleInfo, ToggleSlideshow, ToggleTheme,
+    TrashImage, ZoomIn, ZoomOut,
 };
 use crate::cache::{ImageCache, Preloader, THUMBNAIL_MAX_EDGE, ThumbnailCache, ThumbnailLoader};
 use crate::decoder::{self, DecodedImage, Rotation};
-use crate::metadata::ImageMetadata;
+use crate::metadata::{ImageMetadata, open_map_url};
 use crate::print;
 use crate::scanner;
 use crate::viewer::{Viewport, ZOOM_STEP};
@@ -141,6 +141,9 @@ pub struct ViewRsApp {
     print_preview_cursor: usize,
     print_preview_image: Option<Arc<DecodedImage>>,
     print_show_picker: bool,
+    anim_playing: bool,
+    anim_frame_idx: usize,
+    anim_generation: u64,
 }
 
 impl Focusable for ViewRsApp {
@@ -196,6 +199,9 @@ impl ViewRsApp {
             print_preview_cursor: 0,
             print_preview_image: None,
             print_show_picker: false,
+            anim_playing: true,
+            anim_frame_idx: 0,
+            anim_generation: 0,
         };
 
         if let Some(path) = initial_path {
@@ -354,15 +360,107 @@ impl ViewRsApp {
                 }
                 self.current_image = Some(decoded);
                 self.metadata = Some(meta);
+                self.anim_frame_idx = 0;
+                self.anim_playing = true;
+                self.start_animation_loop(cx);
                 self.preloader
                     .schedule_around(&self.files, self.current_index);
             }
             Err(err) => {
                 self.current_image = None;
                 self.metadata = None;
+                self.anim_generation = self.anim_generation.wrapping_add(1);
+                self.anim_frame_idx = 0;
                 self.show_toast(err.to_string(), true, cx);
             }
         }
+    }
+
+    fn toggle_animation(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(image) = self.current_image.as_ref() else {
+            return;
+        };
+        if !image.is_animated() {
+            return;
+        }
+        self.anim_playing = !self.anim_playing;
+        if self.anim_playing {
+            self.start_animation_loop(cx);
+            self.show_toast("已继续播放动图", false, cx);
+        } else {
+            self.anim_generation = self.anim_generation.wrapping_add(1);
+            self.show_toast("已暂停动图播放", false, cx);
+        }
+        cx.notify();
+    }
+
+    fn start_animation_loop(&mut self, cx: &mut Context<Self>) {
+        self.anim_generation = self.anim_generation.wrapping_add(1);
+        let generation = self.anim_generation;
+
+        let Some(anim) = self
+            .current_image
+            .as_ref()
+            .and_then(|img| img.animation.clone())
+        else {
+            return;
+        };
+        if anim.len() < 2 || !self.anim_playing {
+            return;
+        }
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                let delay = this
+                    .update(cx, |app, _cx| {
+                        if !app.anim_playing || app.anim_generation != generation {
+                            return None;
+                        }
+                        if app.show_print_dialog {
+                            return Some(Duration::from_millis(120));
+                        }
+                        let cur_anim = app
+                            .current_image
+                            .as_ref()
+                            .and_then(|img| img.animation.as_ref())?;
+                        cur_anim.frame_at(app.anim_frame_idx).map(|f| f.delay)
+                    })
+                    .ok()
+                    .flatten();
+
+                let Some(wait) = delay else {
+                    break;
+                };
+                cx.background_executor().timer(wait).await;
+
+                let keep_going = this.update(cx, |app, cx| {
+                    if !app.anim_playing || app.anim_generation != generation {
+                        return false;
+                    }
+                    if app.show_print_dialog {
+                        return true;
+                    }
+                    let Some(cur_anim) = app
+                        .current_image
+                        .as_ref()
+                        .and_then(|img| img.animation.as_ref())
+                    else {
+                        return false;
+                    };
+                    if cur_anim.len() < 2 {
+                        return false;
+                    }
+                    app.anim_frame_idx = (app.anim_frame_idx + 1) % cur_anim.len();
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn step_image(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -511,7 +609,11 @@ impl ViewRsApp {
             meta.width = rotated.width;
             meta.height = rotated.height;
         }
+        let restart_anim = rotated.is_animated() && self.anim_playing;
         self.current_image = Some(rotated);
+        if restart_anim {
+            self.start_animation_loop(cx);
+        }
         self.show_toast(
             match direction {
                 Rotation::Cw90 => "已顺时针旋转 90°",
@@ -1379,6 +1481,55 @@ impl ViewRsApp {
             );
         }
 
+        if let Some(image) = self.current_image.as_ref()
+            && image.is_animated()
+        {
+            let frame_total = image.frame_count();
+            let frame_cur = (self.anim_frame_idx % frame_total) + 1;
+            let icon_path = if self.anim_playing {
+                "icons/pause.svg"
+            } else {
+                "icons/play.svg"
+            };
+            let tip = if self.anim_playing {
+                "暂停动图（Space）"
+            } else {
+                "播放动图（Space）"
+            };
+            left_group = left_group.child(
+                div()
+                    .id("anim-toggle-btn")
+                    .tooltip(build_tooltip(tip, self.theme))
+                    .px_2()
+                    .h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_animation(cx);
+                    }))
+                    .child(
+                        svg()
+                            .path(icon_path)
+                            .size(px(12.0))
+                            .text_color(rgb(palette.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .whitespace_nowrap()
+                            .text_color(rgb(palette.text_primary))
+                            .child(format!("{frame_cur}/{frame_total}")),
+                    ),
+            );
+        }
+
         let center_group = div()
             .flex()
             .items_center()
@@ -1577,7 +1728,7 @@ impl ViewRsApp {
         strip
     }
 
-    fn render_info_overlay(&self, palette: ThemePalette) -> AnyElement {
+    fn render_info_overlay(&self, palette: ThemePalette, cx: &mut Context<Self>) -> AnyElement {
         let Some(meta) = self.metadata.as_ref() else {
             return div().into_any_element();
         };
@@ -1589,7 +1740,9 @@ impl ViewRsApp {
             .absolute()
             .top(px(68.0))
             .right_4()
-            .w(px(276.0))
+            .w(px(308.0))
+            .max_h(px(540.0))
+            .overflow_y_scroll()
             .p_4()
             .flex()
             .flex_col()
@@ -1615,6 +1768,16 @@ impl ViewRsApp {
             .child(info_row("体积", &meta.file_size, palette))
             .child(info_row("格式", &meta.format_label, palette));
 
+        if let Some(image) = self.current_image.as_ref()
+            && image.is_animated()
+        {
+            panel = panel.child(info_row(
+                "动图帧数",
+                &format!("{} 帧", image.frame_count()),
+                palette,
+            ));
+        }
+
         if let Some(ref camera) = meta.camera {
             panel = panel.child(info_row("相机", camera, palette));
         }
@@ -1635,6 +1798,153 @@ impl ViewRsApp {
         }
         if let Some(ref orientation) = meta.orientation {
             panel = panel.child(info_row("原始方向", orientation, palette));
+        }
+
+        if let Some(ref gps) = meta.gps {
+            let coords = gps.formatted_coords();
+            let map_url = gps.map_url();
+            panel = panel
+                .child(div().h(px(1.0)).my_1().bg(rgb(palette.border_color)))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("GPS 位置"))
+                .child(info_row("坐标", &coords, palette));
+            if let Some(alt) = gps.altitude_m {
+                panel = panel.child(info_row("海拔", &format!("{alt:.1} m"), palette));
+            }
+            panel = panel.child(
+                div()
+                    .id("open-gps-map-btn")
+                    .mt_1()
+                    .px_3()
+                    .py_1()
+                    .self_start()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(palette.accent))
+                    .text_color(rgb(palette.accent))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| match open_map_url(&map_url) {
+                            Ok(()) => this.show_toast("已在浏览器中打开地图位置", false, cx),
+                            Err(err) => this.show_toast(err, true, cx),
+                        }),
+                    )
+                    .child("在地图中打开 ↗"),
+            );
+        }
+
+        if let Some(ref ai) = meta.ai {
+            panel = panel
+                .child(div().h(px(1.0)).my_1().bg(rgb(palette.border_color)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("AI 生成信息"))
+                        .child(
+                            div()
+                                .px_2()
+                                .py(px(2.0))
+                                .rounded_md()
+                                .bg(rgb(palette.hover_bg))
+                                .text_color(rgb(palette.accent))
+                                .child(ai.source.clone()),
+                        ),
+                );
+            if let Some(ref prompt) = ai.prompt {
+                let full_prompt = prompt.clone();
+                let display_prompt = truncate_chars(prompt, 320);
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_color(rgb(palette.text_muted)).child("提示词"))
+                                .child(
+                                    div()
+                                        .id("copy-ai-prompt-btn")
+                                        .px_2()
+                                        .py(px(1.0))
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(rgb(palette.border_color))
+                                        .text_color(rgb(palette.accent))
+                                        .cursor_pointer()
+                                        .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            match Clipboard::new()
+                                                .and_then(|mut cb| cb.set_text(full_prompt.clone()))
+                                            {
+                                                Ok(()) => {
+                                                    this.show_toast("已复制提示词", false, cx)
+                                                }
+                                                Err(err) => this.show_toast(
+                                                    format!("复制失败：{err}"),
+                                                    true,
+                                                    cx,
+                                                ),
+                                            }
+                                        }))
+                                        .child("复制"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(palette.canvas_bg))
+                                .border_1()
+                                .border_color(rgb(palette.border_color))
+                                .text_color(rgb(palette.text_primary))
+                                .child(display_prompt),
+                        ),
+                );
+            }
+            if let Some(ref neg) = ai.negative_prompt {
+                let display_neg = truncate_chars(neg, 220);
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_color(rgb(palette.text_muted))
+                                .child("反向提示词"),
+                        )
+                        .child(
+                            div()
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(palette.canvas_bg))
+                                .border_1()
+                                .border_color(rgb(palette.border_color))
+                                .text_color(rgb(palette.text_muted))
+                                .child(display_neg),
+                        ),
+                );
+            }
+            if let Some(ref params) = ai.params {
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_color(rgb(palette.text_muted)).child("参数"))
+                        .child(
+                            div()
+                                .text_color(rgb(palette.text_primary))
+                                .child(truncate_chars(params, 260)),
+                        ),
+                );
+            }
         }
 
         panel.into_any_element()
@@ -2561,6 +2871,9 @@ impl Render for ViewRsApp {
                 this.show_filmstrip = !this.show_filmstrip;
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleAnimation, _, cx| {
+                this.toggle_animation(cx);
+            }))
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, w, cx| {
                 if let Some(first) = paths.paths().first() {
                     this.open_path(first, w, cx);
@@ -2617,7 +2930,15 @@ impl Render for ViewRsApp {
                     .border_color(rgb(palette.border_color));
             }
 
-            frame = frame.child(img(Arc::clone(&image.render_image)).size_full());
+            let active_render_image = image
+                .animation
+                .as_ref()
+                .and_then(|anim| anim.frame_at(self.anim_frame_idx))
+                .map_or_else(
+                    || Arc::clone(&image.render_image),
+                    |frame| Arc::clone(&frame.render_image),
+                );
+            frame = frame.child(img(active_render_image).size_full());
 
             // 独立 Flex 画布舞台：pan_x / pan_y 为 0 时严格水平垂直居中，不再依赖易陈旧的绝对坐标。
             let stage = div()
@@ -2648,7 +2969,7 @@ impl Render for ViewRsApp {
         }
 
         if self.show_info && self.metadata.is_some() {
-            canvas = canvas.child(self.render_info_overlay(palette));
+            canvas = canvas.child(self.render_info_overlay(palette, cx));
         }
 
         if self.show_print_dialog
@@ -2860,6 +3181,16 @@ fn info_row(label: &'static str, value: &str, palette: ThemePalette) -> Div {
                 .child(label),
         )
         .child(div().truncate().child(value.to_owned()))
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
