@@ -14,20 +14,24 @@ use std::time::{Duration, Instant};
 
 use arboard::{Clipboard, ImageData};
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, Div, ExternalPaths, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img, px, rgb, svg,
+    AnyElement, AnyView, App, AppContext, Context, Div, ElementId, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta,
+    ScrollEvent, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img, px, rgb,
+    svg,
 };
 
 use crate::actions::{
-    ActualSize, CopyImage, Escape, FirstImage, FitWindow, LastImage, NextImage, OpenFile,
-    OpenFolder, PrevImage, PrintImage, RotateCcw, RotateCw, ToggleAnimation, ToggleCheckerboard,
-    ToggleFilmstrip, ToggleFitOrActual, ToggleFullscreen, ToggleInfo, ToggleSlideshow, ToggleTheme,
-    TrashImage, ZoomIn, ZoomOut,
+    ActualSize, CopyImage, Escape, FirstImage, FitWindow, LastImage, NextImage, OpenEditor,
+    OpenExport, OpenFile, OpenFolder, PrevImage, PrintImage, RotateCcw, RotateCw, ToggleAnimation,
+    ToggleCheckerboard, ToggleFilmstrip, ToggleFitOrActual, ToggleFullscreen, ToggleInfo,
+    ToggleSlideshow, ToggleTheme, TrashImage, ZoomIn, ZoomOut,
 };
 use crate::cache::{ImageCache, Preloader, THUMBNAIL_MAX_EDGE, ThumbnailCache, ThumbnailLoader};
 use crate::decoder::{self, DecodedImage, Rotation};
+use crate::editor::{
+    self, CropAspect, CropRect, EditAdjustments, ExportFormat, ExportSettings, ResizePreset,
+};
 use crate::metadata::{ImageMetadata, open_map_url};
 use crate::print;
 use crate::scanner;
@@ -106,6 +110,19 @@ impl ThemeMode {
 }
 
 /// ViewRS 根视图状态。
+#[derive(Clone, Copy, Debug)]
+enum CropDragMode {
+    Draw {
+        start_x: f32,
+        start_y: f32,
+    },
+    Move {
+        start_x: f32,
+        start_y: f32,
+        orig: CropRect,
+    },
+}
+
 pub struct ViewRsApp {
     focus_handle: FocusHandle,
     files: Vec<PathBuf>,
@@ -150,6 +167,20 @@ pub struct ViewRsApp {
     update_checking: bool,
     update_downloading: bool,
     update_error: Option<String>,
+    show_export_dialog: bool,
+    export_settings: ExportSettings,
+    export_selected: BTreeSet<usize>,
+    export_preview_cursor: usize,
+    export_preview_image: Option<Arc<DecodedImage>>,
+    export_show_picker: bool,
+    export_submitting: bool,
+    export_from_editor: bool,
+    show_editor_dialog: bool,
+    editor_base_rgba: Option<Arc<image::RgbaImage>>,
+    editor_edits: EditAdjustments,
+    editor_preview: Option<Arc<RenderImage>>,
+    editor_crop_drag: Option<CropDragMode>,
+    editor_saving: bool,
 }
 
 impl Focusable for ViewRsApp {
@@ -213,6 +244,20 @@ impl ViewRsApp {
             update_checking: false,
             update_downloading: false,
             update_error: None,
+            show_export_dialog: false,
+            export_settings: ExportSettings::default(),
+            export_selected: BTreeSet::new(),
+            export_preview_cursor: 0,
+            export_preview_image: None,
+            export_show_picker: false,
+            export_submitting: false,
+            export_from_editor: false,
+            show_editor_dialog: false,
+            editor_base_rgba: None,
+            editor_edits: EditAdjustments::default(),
+            editor_preview: None,
+            editor_crop_drag: None,
+            editor_saving: false,
         };
 
         if let Some(path) = initial_path {
@@ -970,6 +1015,14 @@ impl ViewRsApp {
             self.close_print_dialog(cx);
             return;
         }
+        if self.show_export_dialog {
+            self.close_export_dialog(cx);
+            return;
+        }
+        if self.show_editor_dialog {
+            self.close_editor_dialog(cx);
+            return;
+        }
         if self.show_update_dialog {
             self.close_update_dialog(cx);
             return;
@@ -1036,7 +1089,11 @@ impl ViewRsApp {
             self.toggle_fit_actual(_window, cx);
             return;
         }
-        if self.show_print_dialog || self.show_update_dialog {
+        if self.show_print_dialog
+            || self.show_update_dialog
+            || self.show_export_dialog
+            || self.show_editor_dialog
+        {
             return;
         }
         if self.current_image.is_some() {
@@ -1415,6 +1472,1451 @@ impl ViewRsApp {
             .child(card)
     }
 
+    fn open_export_dialog(&mut self, from_editor: bool, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(image) = self.current_image.as_ref() else {
+            self.show_toast("当前没有可导出的图片", true, cx);
+            return;
+        };
+        self.export_from_editor = from_editor;
+        if from_editor {
+            self.show_editor_dialog = false;
+        } else {
+            self.export_settings = ExportSettings::default();
+        }
+        self.export_selected.clear();
+        self.export_selected.insert(self.current_index);
+        self.export_preview_cursor = 0;
+        self.export_show_picker = false;
+        self.export_submitting = false;
+        self.export_preview_image = Some(Arc::clone(image));
+        self.show_export_dialog = true;
+        cx.notify();
+    }
+
+    fn close_export_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.export_submitting {
+            return;
+        }
+        self.show_export_dialog = false;
+        self.export_from_editor = false;
+        self.export_show_picker = false;
+        self.export_preview_image = None;
+        cx.notify();
+    }
+
+    fn selected_export_indices(&self) -> Vec<usize> {
+        if self.files.is_empty() {
+            return Vec::new();
+        }
+        let mut list: Vec<usize> = self
+            .export_selected
+            .iter()
+            .copied()
+            .filter(|&i| i < self.files.len())
+            .collect();
+        if list.is_empty() {
+            list.push(self.current_index.min(self.files.len() - 1));
+        }
+        list
+    }
+
+    fn step_export_preview(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let selected = self.selected_export_indices();
+        if selected.len() <= 1 {
+            return;
+        }
+        let len = selected.len() as isize;
+        self.export_preview_cursor =
+            (self.export_preview_cursor as isize + delta).rem_euclid(len) as usize;
+        self.refresh_export_preview_image(cx);
+        cx.notify();
+    }
+
+    fn refresh_export_preview_image(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selected_export_indices();
+        if selected.is_empty() {
+            return;
+        }
+        let cursor = self.export_preview_cursor.min(selected.len() - 1);
+        self.export_preview_cursor = cursor;
+        let idx = selected[cursor];
+        if idx == self.current_index {
+            self.export_preview_image = self.current_image.clone();
+            return;
+        }
+        let Some(path) = self.files.get(idx).cloned() else {
+            return;
+        };
+        if let Some(cached) = self.cache.get_rotated(&path, 0) {
+            self.export_preview_image = Some(cached);
+            return;
+        }
+        let cache = self.cache.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { cache.get_or_decode(&path) });
+        cx.spawn(async move |this, cx| {
+            let Ok(decoded) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                let sel = app.selected_export_indices();
+                if sel.get(app.export_preview_cursor).copied() == Some(idx) {
+                    app.export_preview_image = Some(decoded);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn pick_export_output_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async move {
+            rfd::FileDialog::new()
+                .set_title("选择导出目录")
+                .pick_folder()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(dir) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.export_settings.output_dir = Some(dir);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit_export_job(&mut self, cx: &mut Context<Self>) {
+        if self.export_submitting {
+            return;
+        }
+        let settings = self.export_settings.clone();
+        let from_editor = self.export_from_editor;
+        let targets: Vec<(PathBuf, Option<image::RgbaImage>)> = if from_editor {
+            let Some(path) = self.files.get(self.current_index).cloned() else {
+                return;
+            };
+            let Some(base) = self.editor_base_rgba.as_ref() else {
+                return;
+            };
+            let edited = editor::apply_edits(base, &self.editor_edits, true);
+            vec![(path, Some(edited))]
+        } else {
+            let selected = self.selected_export_indices();
+            selected
+                .into_iter()
+                .filter_map(|idx| {
+                    let path = self.files.get(idx)?.clone();
+                    let pre = if idx == self.current_index && !self.rotation_turns.is_multiple_of(4)
+                    {
+                        self.current_image.as_ref().map(|img| img.to_rgba_image())
+                    } else {
+                        None
+                    };
+                    Some((path, pre))
+                })
+                .collect()
+        };
+
+        if targets.is_empty() {
+            return;
+        }
+        self.export_submitting = true;
+        cx.notify();
+
+        let task = cx
+            .background_executor()
+            .spawn(async move { editor::batch_export(&targets, &settings, from_editor) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.export_submitting = false;
+                match result {
+                    Ok((count, last_path)) => {
+                        let name = last_path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("文件");
+                        let msg = if count == 1 {
+                            format!("已导出：{name}")
+                        } else {
+                            format!("已批量导出 {count} 张图片")
+                        };
+                        app.show_export_dialog = false;
+                        app.export_from_editor = false;
+                        app.export_show_picker = false;
+                        app.export_preview_image = None;
+                        app.show_toast(msg, false, cx);
+                    }
+                    Err(err) => {
+                        app.show_toast(err, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_editor_dialog(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(image) = self.current_image.as_ref() else {
+            self.show_toast("当前没有可编辑的图片", true, cx);
+            return;
+        };
+        let base_rgba = Arc::new(image.to_rgba_image());
+        self.editor_edits = EditAdjustments::default();
+        self.editor_preview = Some(editor::build_editor_preview(
+            &base_rgba,
+            &self.editor_edits,
+            900,
+        ));
+        self.editor_base_rgba = Some(base_rgba);
+        self.editor_crop_drag = None;
+        self.editor_saving = false;
+        self.show_editor_dialog = true;
+        cx.notify();
+    }
+
+    fn close_editor_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.editor_saving {
+            return;
+        }
+        self.show_editor_dialog = false;
+        self.editor_crop_drag = None;
+        self.editor_preview = None;
+        self.editor_base_rgba = None;
+        cx.notify();
+    }
+
+    fn refresh_editor_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref base) = self.editor_base_rgba {
+            self.editor_preview = Some(editor::build_editor_preview(base, &self.editor_edits, 900));
+            cx.notify();
+        }
+    }
+
+    fn editor_rotate_90(&mut self, dir: Rotation, cx: &mut Context<Self>) {
+        let Some(base) = self.editor_base_rgba.as_ref() else {
+            return;
+        };
+        let rotated = match dir {
+            Rotation::Cw90 => image::imageops::rotate90(base.as_ref()),
+            Rotation::Ccw90 => image::imageops::rotate270(base.as_ref()),
+        };
+        self.editor_edits.crop = CropRect::full();
+        self.editor_edits.crop_aspect = CropAspect::Free;
+        self.editor_base_rgba = Some(Arc::new(rotated));
+        self.refresh_editor_preview(cx);
+    }
+
+    fn quick_save_edited_png(&mut self, cx: &mut Context<Self>) {
+        if self.editor_saving {
+            return;
+        }
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+        let Some(base) = self.editor_base_rgba.clone() else {
+            return;
+        };
+        let edits = self.editor_edits;
+        self.editor_saving = true;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let edited = editor::apply_edits(&base, &edits, true);
+            let settings = ExportSettings::default();
+            let dest = editor::unique_export_path(&path, &settings, true);
+            editor::encode_image_to_path(&edited, &dest, &settings).map(|()| dest)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.editor_saving = false;
+                match result {
+                    Ok(dest) => {
+                        let name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("副本");
+                        app.show_editor_dialog = false;
+                        app.editor_preview = None;
+                        app.editor_base_rgba = None;
+                        app.show_toast(format!("已另存为：{name}"), false, cx);
+                    }
+                    Err(err) => {
+                        app.show_toast(err, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_export_dialog(
+        &self,
+        image: &Arc<DecodedImage>,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let settings = &self.export_settings;
+        let from_editor = self.export_from_editor;
+        let selected_indices = self.selected_export_indices();
+        let selected_count = if from_editor {
+            1
+        } else {
+            selected_indices.len()
+        };
+        let total_files = self.files.len();
+        let is_only_current = selected_count == 1
+            && selected_indices.first() == Some(&self.current_index)
+            && !self.export_show_picker;
+        let is_all_selected =
+            total_files > 0 && selected_count == total_files && !self.export_show_picker;
+        let active_preview_idx = selected_indices
+            .get(
+                self.export_preview_cursor
+                    .min(selected_count.saturating_sub(1)),
+            )
+            .copied()
+            .unwrap_or(self.current_index);
+        let preview_img = self.export_preview_image.as_ref().unwrap_or(image);
+        let preview_file_name = self
+            .files
+            .get(active_preview_idx)
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("图片")
+            .to_owned();
+        let title = if from_editor {
+            format!("导出编辑结果 · {preview_file_name}")
+        } else if selected_count > 1 {
+            format!("批量格式转换（已选 {selected_count} / {total_files} 张）")
+        } else {
+            format!("导出 / 转换格式 · {preview_file_name}")
+        };
+        let primary_fg = match self.theme {
+            ThemeMode::Dark => 0x131314,
+            ThemeMode::Light => 0xffffff,
+        };
+        let overlay_bg = match self.theme {
+            ThemeMode::Dark => gpui::rgba(0x000000b0),
+            ThemeMode::Light => gpui::rgba(0x00000055),
+        };
+        let stage_bg = match self.theme {
+            ThemeMode::Dark => 0x18191b,
+            ThemeMode::Light => 0xf0f2f5,
+        };
+
+        let (src_w, src_h) = if from_editor && let Some(ref base) = self.editor_base_rgba {
+            let (_, _, cw, ch) = self
+                .editor_edits
+                .crop
+                .to_pixel_rect(base.width(), base.height());
+            (cw, ch)
+        } else {
+            (preview_img.width, preview_img.height)
+        };
+        let (out_w, out_h) = settings.resize.target_dimensions(src_w, src_h);
+        let fmt_desc = if settings.format.supports_quality() {
+            format!("{} ({}%)", settings.format.label(), settings.jpeg_quality)
+        } else {
+            settings.format.label().to_owned()
+        };
+        let caption = format!("{out_w} × {out_h} px · {fmt_desc} · 自动防覆盖命名");
+
+        let mut left = div()
+            .id("export-left-panel")
+            .w(px(300.0))
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(rgb(palette.border_color))
+            .px_5()
+            .py_4()
+            .flex()
+            .flex_col()
+            .gap_3();
+
+        if !from_editor && total_files >= 2 {
+            let mut scope_section = div().flex().flex_col().gap_1().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_color(rgb(palette.text_muted)).child("导出范围"))
+                    .child(
+                        div()
+                            .text_color(rgb(palette.text_muted))
+                            .child(format!("已选 {selected_count} / {total_files}")),
+                    ),
+            );
+            scope_section = scope_section.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(option_chip(
+                        "exp-scope-cur",
+                        "当前",
+                        is_only_current,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.export_selected.clear();
+                            this.export_selected.insert(this.current_index);
+                            this.export_preview_cursor = 0;
+                            this.export_show_picker = false;
+                            this.refresh_export_preview_image(cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(option_chip(
+                        "exp-scope-all",
+                        "全部",
+                        is_all_selected,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.export_selected = (0..this.files.len()).collect();
+                            this.export_preview_cursor = 0;
+                            this.export_show_picker = false;
+                            this.refresh_export_preview_image(cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(option_chip(
+                        "exp-scope-custom",
+                        "自选",
+                        self.export_show_picker,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.export_show_picker = !this.export_show_picker;
+                            cx.notify();
+                        }),
+                    )),
+            );
+            if self.export_show_picker {
+                let mut list = div()
+                    .id("export-file-picker")
+                    .max_h(px(108.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_lg()
+                    .bg(rgb(palette.canvas_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color));
+                for (idx, path) in self.files.iter().enumerate() {
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("未命名")
+                        .to_owned();
+                    let checked = self.export_selected.contains(&idx);
+                    list = list.child(
+                        div()
+                            .id(("exp-pick", idx))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .bg(rgb(if checked {
+                                palette.active_bg
+                            } else {
+                                palette.canvas_bg
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.export_selected.contains(&idx) {
+                                    if this.export_selected.len() > 1 {
+                                        this.export_selected.remove(&idx);
+                                    }
+                                } else {
+                                    this.export_selected.insert(idx);
+                                }
+                                this.refresh_export_preview_image(cx);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .w(px(14.0))
+                                    .text_color(rgb(if checked {
+                                        palette.accent
+                                    } else {
+                                        palette.text_muted
+                                    }))
+                                    .child(if checked { "✓" } else { "○" }),
+                            )
+                            .child(div().truncate().child(name)),
+                    );
+                }
+                scope_section = scope_section.child(list);
+            }
+            left = left.child(scope_section);
+        }
+
+        let mut fmt_row_1 = div().flex().gap_2();
+        for &fmt in &ExportFormat::ALL[..4] {
+            let active = settings.format == fmt;
+            fmt_row_1 = fmt_row_1.child(option_chip(
+                ("exp-fmt", fmt as usize),
+                fmt.label(),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.export_settings.format = fmt;
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut fmt_row_2 = div().flex().gap_2();
+        for &fmt in &ExportFormat::ALL[4..] {
+            let active = settings.format == fmt;
+            fmt_row_2 = fmt_row_2.child(option_chip(
+                ("exp-fmt", fmt as usize),
+                fmt.label(),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.export_settings.format = fmt;
+                    cx.notify();
+                }),
+            ));
+        }
+        left = left.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_color(rgb(palette.text_muted)).child("目标格式"))
+                .child(fmt_row_1)
+                .child(fmt_row_2),
+        );
+
+        if settings.format.supports_quality() {
+            let mut q_row = div().flex().gap_1();
+            for q in [75u8, 85, 90, 95, 100] {
+                let active = settings.jpeg_quality == q;
+                let lbl = match q {
+                    75 => "75",
+                    85 => "85",
+                    90 => "90",
+                    95 => "95",
+                    _ => "100",
+                };
+                q_row = q_row.child(option_chip(
+                    ("exp-q", usize::from(q)),
+                    lbl,
+                    active,
+                    palette,
+                    cx.listener(move |this, _, _, cx| {
+                        this.export_settings.jpeg_quality = q;
+                        cx.notify();
+                    }),
+                ));
+            }
+            left = left.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_color(rgb(palette.text_muted)).child("JPEG 质量"))
+                    .child(q_row),
+            );
+        }
+
+        let mut size_row_1 = div().flex().gap_2();
+        for (i, &preset) in ResizePreset::ALL[..4].iter().enumerate() {
+            let active = settings.resize == preset;
+            size_row_1 = size_row_1.child(option_chip(
+                ("exp-sz-a", i),
+                preset.label(),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.export_settings.resize = preset;
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut size_row_2 = div().flex().gap_2();
+        for (i, &preset) in ResizePreset::ALL[4..].iter().enumerate() {
+            let active = settings.resize == preset;
+            size_row_2 = size_row_2.child(option_chip(
+                ("exp-sz-b", i),
+                preset.label(),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.export_settings.resize = preset;
+                    cx.notify();
+                }),
+            ));
+        }
+        left = left.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_color(rgb(palette.text_muted)).child("尺寸缩放"))
+                .child(size_row_1)
+                .child(size_row_2),
+        );
+
+        let dir_label = settings
+            .output_dir
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map_or_else(|| "源文件目录".to_owned(), str::to_owned);
+        left = left.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_color(rgb(palette.text_muted)).child("输出位置"))
+                        .child(
+                            div()
+                                .text_color(rgb(palette.text_muted))
+                                .truncate()
+                                .child(dir_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(option_chip(
+                            "exp-dir-src",
+                            "原目录",
+                            settings.output_dir.is_none(),
+                            palette,
+                            cx.listener(|this, _, _, cx| {
+                                this.export_settings.output_dir = None;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(option_chip(
+                            "exp-dir-pick",
+                            "选择目录…",
+                            settings.output_dir.is_some(),
+                            palette,
+                            cx.listener(|this, _, w, cx| {
+                                this.pick_export_output_dir(w, cx);
+                            }),
+                        )),
+                ),
+        );
+
+        let mut right = div()
+            .flex_1()
+            .p_5()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3();
+        if !from_editor && selected_count > 1 {
+            let cursor = self.export_preview_cursor.min(selected_count - 1);
+            right = right.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("exp-prev-btn")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.step_export_preview(-1, cx)),
+                            )
+                            .child("‹"),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(palette.text_primary))
+                            .truncate()
+                            .max_w(px(300.0))
+                            .child(format!(
+                                "{} / {} · {preview_file_name}",
+                                cursor + 1,
+                                selected_count
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("exp-next-btn")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.step_export_preview(1, cx)))
+                            .child("›"),
+                    ),
+            );
+        }
+        let preview_render = if from_editor && let Some(ref p) = self.editor_preview {
+            Arc::clone(p)
+        } else {
+            Arc::clone(&preview_img.render_image)
+        };
+        right = right
+            .child(
+                div()
+                    .w(px(420.0))
+                    .h(px(300.0))
+                    .rounded_xl()
+                    .bg(rgb(stage_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .p_4()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(img(preview_render).max_w_full().max_h_full()),
+            )
+            .child(div().text_color(rgb(palette.text_muted)).child(caption));
+
+        let submit_label = if self.export_submitting {
+            "正在导出…"
+        } else if selected_count > 1 {
+            "批量导出"
+        } else {
+            "导出"
+        };
+
+        let card = div()
+            .id("export-dialog-card")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .w(px(860.0))
+            .max_w(px(940.0))
+            .rounded_xl()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .flex()
+            .flex_col()
+            .text_xs()
+            .text_color(rgb(palette.text_primary))
+            .child(
+                div()
+                    .h(px(52.0))
+                    .px_5()
+                    .border_b_1()
+                    .border_color(rgb(palette.border_color))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .id("export-close-btn")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_export_dialog(cx)))
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .size(px(14.0))
+                                    .text_color(rgb(palette.text_muted)),
+                            ),
+                    ),
+            )
+            .child(div().flex().min_h(px(420.0)).child(left).child(right))
+            .child(
+                div()
+                    .h(px(58.0))
+                    .px_5()
+                    .border_t_1()
+                    .border_color(rgb(palette.border_color))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_color(rgb(palette.text_muted))
+                            .child("导出自动避开同名文件 · 绝不覆盖原图"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("export-cancel-btn")
+                                    .h(px(34.0))
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.close_export_dialog(cx)),
+                                    )
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("export-submit-btn")
+                                    .h(px(34.0))
+                                    .px_5()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .bg(rgb(palette.accent))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(primary_fg))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.opacity(0.9))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.submit_export_job(cx)),
+                                    )
+                                    .child(if selected_count > 1 && !self.export_submitting {
+                                        format!("{submit_label} ({selected_count} 张)")
+                                    } else {
+                                        submit_label.to_owned()
+                                    }),
+                            ),
+                    ),
+            );
+
+        div()
+            .id("export-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(overlay_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.close_export_dialog(cx)),
+            )
+            .child(card)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_editor_dialog(
+        &self,
+        palette: ThemePalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(ref base) = self.editor_base_rgba else {
+            return div().id("editor-empty");
+        };
+        let Some(ref preview) = self.editor_preview else {
+            return div().id("editor-empty-preview");
+        };
+        let img_w = base.width();
+        let img_h = base.height();
+        let edits = self.editor_edits;
+        let primary_fg = match self.theme {
+            ThemeMode::Dark => 0x131314,
+            ThemeMode::Light => 0xffffff,
+        };
+        let overlay_bg = match self.theme {
+            ThemeMode::Dark => gpui::rgba(0x000000b0),
+            ThemeMode::Light => gpui::rgba(0x00000055),
+        };
+        let stage_bg = match self.theme {
+            ThemeMode::Dark => 0x18191b,
+            ThemeMode::Light => 0xf0f2f5,
+        };
+        let mask_bg = gpui::rgba(0x0000008c);
+
+        let vp = window.viewport_size();
+        let vw = f32::from(vp.width);
+        let vh = f32::from(vp.height);
+        let dialog_w = 880.0_f32;
+        let dialog_h = 540.0_f32;
+        let left_w = 288.0_f32;
+        let right_w = dialog_w - left_w - 1.0;
+        let right_h = 428.0_f32;
+        let max_box_w = 480.0_f32;
+        let max_box_h = 340.0_f32;
+        let scale = (max_box_w / img_w.max(1) as f32).min(max_box_h / img_h.max(1) as f32);
+        let draw_w = (img_w.max(1) as f32 * scale).max(16.0);
+        let draw_h = (img_h.max(1) as f32 * scale).max(16.0);
+        let stage_left = (vw - dialog_w) * 0.5 + left_w + 1.0 + (right_w - draw_w) * 0.5;
+        let stage_top = (vh - dialog_h) * 0.5 + 52.0 + (right_h - 36.0 - draw_h) * 0.5;
+
+        let crop = edits.crop.clamped();
+        let cx_px = crop.x * draw_w;
+        let cy_px = crop.y * draw_h;
+        let cw_px = crop.w * draw_w;
+        let ch_px = crop.h * draw_h;
+        let (_, _, out_cw, out_ch) = crop.to_pixel_rect(img_w, img_h);
+
+        let mut aspect_row_1 = div().flex().gap_2();
+        for (i, &aspect) in CropAspect::ALL[..3].iter().enumerate() {
+            let active = edits.crop_aspect == aspect;
+            aspect_row_1 = aspect_row_1.child(option_chip(
+                ("ed-asp-a", i),
+                aspect.label(),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.editor_edits.crop_aspect = aspect;
+                    if let Some(ref b) = this.editor_base_rgba {
+                        this.editor_edits.crop =
+                            CropRect::centered_for_aspect(aspect, b.width(), b.height());
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut aspect_row_2 = div().flex().gap_2();
+        for (i, &aspect) in CropAspect::ALL[3..].iter().enumerate() {
+            let active = edits.crop_aspect == aspect;
+            aspect_row_2 = aspect_row_2.child(option_chip(
+                ("ed-asp-b", i),
+                aspect.label(),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.editor_edits.crop_aspect = aspect;
+                    if let Some(ref b) = this.editor_base_rgba {
+                        this.editor_edits.crop =
+                            CropRect::centered_for_aspect(aspect, b.width(), b.height());
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let left = div()
+            .id("editor-left-panel")
+            .w(px(left_w))
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(rgb(palette.border_color))
+            .px_5()
+            .py_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_color(rgb(palette.text_muted)).child("裁剪比例"))
+                            .child(
+                                div()
+                                    .id("ed-reset-crop")
+                                    .text_color(rgb(palette.accent))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.editor_edits.crop_aspect = CropAspect::Free;
+                                        this.editor_edits.crop = CropRect::full();
+                                        cx.notify();
+                                    }))
+                                    .child("重置裁剪"),
+                            ),
+                    )
+                    .child(aspect_row_1)
+                    .child(aspect_row_2),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_color(rgb(palette.text_muted))
+                            .child("翻转与旋转"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(option_chip(
+                                "ed-flip-h",
+                                "水平翻转",
+                                edits.flip_h,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_edits.flip_h = !this.editor_edits.flip_h;
+                                    this.refresh_editor_preview(cx);
+                                }),
+                            ))
+                            .child(option_chip(
+                                "ed-flip-v",
+                                "垂直翻转",
+                                edits.flip_v,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_edits.flip_v = !this.editor_edits.flip_v;
+                                    this.refresh_editor_preview(cx);
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(option_chip(
+                                "ed-rot-ccw",
+                                "左转 90°",
+                                false,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_rotate_90(Rotation::Ccw90, cx);
+                                }),
+                            ))
+                            .child(option_chip(
+                                "ed-rot-cw",
+                                "右转 90°",
+                                false,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_rotate_90(Rotation::Cw90, cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_color(rgb(palette.text_muted)).child("基础调色"))
+                    .child(editor_stepper_row(
+                        "ed-bri",
+                        "亮度",
+                        edits.brightness,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.brightness =
+                                (this.editor_edits.brightness - 10).max(-100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.brightness =
+                                (this.editor_edits.brightness + 10).min(100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                    ))
+                    .child(editor_stepper_row(
+                        "ed-con",
+                        "对比度",
+                        edits.contrast,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.contrast =
+                                (this.editor_edits.contrast - 10).max(-100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.contrast = (this.editor_edits.contrast + 10).min(100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                    ))
+                    .child(editor_stepper_row(
+                        "ed-sat",
+                        "饱和度",
+                        edits.saturation,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.saturation =
+                                (this.editor_edits.saturation - 10).max(-100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.saturation =
+                                (this.editor_edits.saturation + 10).min(100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(option_chip(
+                                "ed-gray",
+                                "灰度",
+                                edits.grayscale,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_edits.grayscale = !this.editor_edits.grayscale;
+                                    this.refresh_editor_preview(cx);
+                                }),
+                            ))
+                            .child(option_chip(
+                                "ed-inv",
+                                "反色",
+                                edits.invert,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_edits.invert = !this.editor_edits.invert;
+                                    this.refresh_editor_preview(cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ed-reset-all")
+                    .mt_1()
+                    .h(px(30.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .text_color(rgb(palette.text_muted))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.editor_edits.reset_all();
+                        this.refresh_editor_preview(cx);
+                    }))
+                    .child("全部重置"),
+            );
+
+        let crop_stage = div()
+            .id("editor-crop-stage")
+            .relative()
+            .w(px(draw_w))
+            .h(px(draw_h))
+            .bg(rgb(stage_bg))
+            .cursor_crosshair()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
+                    let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
+                    let cur = this.editor_edits.crop.clamped();
+                    let inside = !cur.is_full()
+                        && nx >= cur.x
+                        && nx <= cur.x + cur.w
+                        && ny >= cur.y
+                        && ny <= cur.y + cur.h;
+                    this.editor_crop_drag = Some(if inside {
+                        CropDragMode::Move {
+                            start_x: nx,
+                            start_y: ny,
+                            orig: cur,
+                        }
+                    } else {
+                        CropDragMode::Draw {
+                            start_x: nx,
+                            start_y: ny,
+                        }
+                    });
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                let Some(mode) = this.editor_crop_drag else {
+                    return;
+                };
+                let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
+                let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
+                match mode {
+                    CropDragMode::Move {
+                        start_x,
+                        start_y,
+                        orig,
+                    } => {
+                        this.editor_edits.crop = CropRect {
+                            x: orig.x + (nx - start_x),
+                            y: orig.y + (ny - start_y),
+                            w: orig.w,
+                            h: orig.h,
+                        }
+                        .clamped();
+                    }
+                    CropDragMode::Draw { start_x, start_y } => {
+                        let mut dx = (nx - start_x).abs().max(0.04);
+                        let mut dy = (ny - start_y).abs().max(0.04);
+                        if let Some(target_ratio) = this.editor_edits.crop_aspect.ratio() {
+                            let norm_ratio = target_ratio * (draw_h / draw_w);
+                            dy = dx / norm_ratio;
+                            if start_y + dy > 1.0 && ny >= start_y {
+                                dy = (1.0 - start_y).max(0.04);
+                                dx = dy * norm_ratio;
+                            } else if start_y - dy < 0.0 && ny < start_y {
+                                dy = start_y.max(0.04);
+                                dx = dy * norm_ratio;
+                            }
+                        }
+                        let x = if nx >= start_x { start_x } else { start_x - dx };
+                        let y = if ny >= start_y { start_y } else { start_y - dy };
+                        this.editor_edits.crop = CropRect { x, y, w: dx, h: dy }.clamped();
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .child(img(Arc::clone(preview)).size_full())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(cy_px))
+                    .bg(mask_bg),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(cy_px + ch_px))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .bg(mask_bg),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(cy_px))
+                    .left_0()
+                    .w(px(cx_px))
+                    .h(px(ch_px))
+                    .bg(mask_bg),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(cy_px))
+                    .left(px(cx_px + cw_px))
+                    .right_0()
+                    .h(px(ch_px))
+                    .bg(mask_bg),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(cx_px))
+                    .top(px(cy_px))
+                    .w(px(cw_px))
+                    .h(px(ch_px))
+                    .border_2()
+                    .border_color(rgb(palette.accent)),
+            );
+
+        let right = div()
+            .w(px(right_w))
+            .h(px(right_h))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(crop_stage)
+            .child(div().text_color(rgb(palette.text_muted)).child(format!(
+                "输出尺寸：{out_cw} × {out_ch} px · {} · 在图上拖拽可框选或移动裁剪框",
+                edits.crop_aspect.label()
+            )));
+
+        let card = div()
+            .id("editor-dialog-card")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .w(px(dialog_w))
+            .h(px(dialog_h))
+            .rounded_xl()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .flex()
+            .flex_col()
+            .text_xs()
+            .text_color(rgb(palette.text_primary))
+            .child(
+                div()
+                    .h(px(52.0))
+                    .px_5()
+                    .border_b_1()
+                    .border_color(rgb(palette.border_color))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("轻量编辑与裁剪（另存为副本，不破坏原图）"),
+                    )
+                    .child(
+                        div()
+                            .id("editor-close-btn")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_editor_dialog(cx)))
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .size(px(14.0))
+                                    .text_color(rgb(palette.text_muted)),
+                            ),
+                    ),
+            )
+            .child(div().flex().h(px(right_h)).child(left).child(right))
+            .child(
+                div()
+                    .h(px(60.0))
+                    .px_5()
+                    .border_t_1()
+                    .border_color(rgb(palette.border_color))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_color(rgb(palette.text_muted)).child(
+                        if edits.is_identity() {
+                            "尚未改动 · 拖动预览图开始裁剪"
+                        } else {
+                            "已应用编辑 · 可直接另存或选择其他格式导出"
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("editor-cancel-btn")
+                                    .h(px(34.0))
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.close_editor_dialog(cx)),
+                                    )
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("editor-to-export-btn")
+                                    .h(px(34.0))
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(rgb(palette.accent))
+                                    .text_color(rgb(palette.accent))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_export_dialog(true, cx);
+                                    }))
+                                    .child("导出 / 转换格式…"),
+                            )
+                            .child(
+                                div()
+                                    .id("editor-save-png-btn")
+                                    .h(px(34.0))
+                                    .px_5()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .bg(rgb(palette.accent))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(primary_fg))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.opacity(0.9))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.quick_save_edited_png(cx)
+                                        }),
+                                    )
+                                    .child(if self.editor_saving {
+                                        "保存中…"
+                                    } else {
+                                        "另存 PNG 副本"
+                                    }),
+                            ),
+                    ),
+            );
+
+        div()
+            .id("editor-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(overlay_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.close_editor_dialog(cx)),
+            )
+            .child(card)
+    }
+
     fn render_top_bar(
         &self,
         palette: ThemePalette,
@@ -1485,6 +2987,14 @@ impl ViewRsApp {
         let print_tip = "打印（⌘P）";
         #[cfg(not(target_os = "macos"))]
         let print_tip = "打印（Ctrl+P）";
+        #[cfg(target_os = "macos")]
+        let edit_tip = "编辑与裁剪（⌘E）";
+        #[cfg(not(target_os = "macos"))]
+        let edit_tip = "编辑与裁剪（Ctrl+E）";
+        #[cfg(target_os = "macos")]
+        let export_tip = "导出 / 格式转换（⌘S）";
+        #[cfg(not(target_os = "macos"))]
+        let export_tip = "导出 / 格式转换（Ctrl+S）";
 
         let theme = self.theme;
 
@@ -1643,6 +3153,28 @@ impl ViewRsApp {
                 false,
                 cx.listener(|this, _, _, cx| {
                     this.copy_current_to_clipboard(cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "edit",
+                "icons/crop.svg",
+                edit_tip,
+                theme,
+                palette,
+                self.show_editor_dialog,
+                cx.listener(|this, _, _, cx| {
+                    this.open_editor_dialog(cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "export",
+                "icons/download.svg",
+                export_tip,
+                theme,
+                palette,
+                self.show_export_dialog,
+                cx.listener(|this, _, _, cx| {
+                    this.open_export_dialog(false, cx);
                 }),
             ))
             .child(toolbar_icon_button(
@@ -3255,6 +4787,8 @@ impl Render for ViewRsApp {
             && !self.show_info
             && !self.show_print_dialog
             && !self.show_update_dialog
+            && !self.show_export_dialog
+            && !self.show_editor_dialog
             && !self.is_dragging
             && !self.slideshow_active
             && self.last_activity.elapsed() > CHROME_IDLE_TIMEOUT
@@ -3348,6 +4882,12 @@ impl Render for ViewRsApp {
             }))
             .on_action(cx.listener(|this, _: &ToggleAnimation, _, cx| {
                 this.toggle_animation(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenExport, _, cx| {
+                this.open_export_dialog(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenEditor, _, cx| {
+                this.open_editor_dialog(cx);
             }))
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, w, cx| {
                 if let Some(first) = paths.paths().first() {
@@ -3459,6 +4999,16 @@ impl Render for ViewRsApp {
             && let Some(image) = self.current_image.as_ref()
         {
             canvas = canvas.child(self.render_print_dialog(image, palette, cx));
+        }
+
+        if self.show_export_dialog
+            && let Some(image) = self.current_image.as_ref()
+        {
+            canvas = canvas.child(self.render_export_dialog(image, palette, cx));
+        }
+
+        if self.show_editor_dialog {
+            canvas = canvas.child(self.render_editor_dialog(palette, window, cx));
         }
 
         if self.show_update_dialog && self.available_update.is_some() {
@@ -3668,6 +5218,119 @@ fn info_row(label: &'static str, value: &str, palette: ThemePalette) -> Div {
                 .child(label),
         )
         .child(div().truncate().child(value.to_owned()))
+}
+
+fn option_chip(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    active: bool,
+    palette: ThemePalette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let bg = if active {
+        palette.active_bg
+    } else {
+        palette.canvas_bg
+    };
+    let border = if active {
+        palette.accent
+    } else {
+        palette.border_color
+    };
+    let fg = if active {
+        palette.accent
+    } else {
+        palette.text_primary
+    };
+    div()
+        .id(id)
+        .flex_1()
+        .h(px(30.0))
+        .px_2()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_lg()
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(border))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(palette.hover_bg)))
+        .text_xs()
+        .font_weight(if active {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(rgb(fg))
+        .on_click(on_click)
+        .child(label)
+}
+
+fn editor_stepper_row(
+    id_prefix: &'static str,
+    label: &'static str,
+    value: i32,
+    palette: ThemePalette,
+    on_dec: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    on_inc: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let display = if value > 0 {
+        format!("+{value}")
+    } else {
+        value.to_string()
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(div().text_color(rgb(palette.text_muted)).child(label))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id((id_prefix, 0usize))
+                        .w(px(26.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(palette.border_color))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                        .on_click(on_dec)
+                        .child("−"),
+                )
+                .child(
+                    div()
+                        .w(px(40.0))
+                        .flex()
+                        .justify_center()
+                        .text_color(rgb(palette.text_primary))
+                        .child(display),
+                )
+                .child(
+                    div()
+                        .id((id_prefix, 1usize))
+                        .w(px(26.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(palette.border_color))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                        .on_click(on_inc)
+                        .child("+"),
+                ),
+        )
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {

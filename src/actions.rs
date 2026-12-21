@@ -55,6 +55,10 @@ actions!(
         ToggleFilmstrip,
         /// 播放 / 暂停动图（GIF / WebP）。
         ToggleAnimation,
+        /// 打开导出 / 批量格式转换弹窗（Ctrl/Cmd+S）。
+        OpenExport,
+        /// 打开轻量编辑 / 裁剪弹窗（Ctrl/Cmd+E）。
+        OpenEditor,
     ]
 );
 
@@ -119,5 +123,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("l", ToggleTheme, context),
         KeyBinding::new("g", ToggleFilmstrip, context),
         KeyBinding::new("space", ToggleAnimation, context),
+        KeyBinding::new(sec!("s"), OpenExport, context),
+        KeyBinding::new(sec!("e"), OpenEditor, context),
     ]);
 }

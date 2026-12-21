@@ -2,6 +2,20 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.18] - 2026-12-21
+
+### Added
+- **Lightweight image editor & visual drag crop (`Ctrl/Cmd+E`, `src/editor.rs`)**:
+  - Interactive dual-pane editor with real-time downscaled preview (`900px` max edge for zero lag on 4K images).
+  - Visual drag-to-crop stage with dimmed mask outside the crop box, **move & redraw** support, aspect ratio locks (`自由` / `1:1` / `4:3` / `16:9` / `3:4` / `9:16`), and live output pixel size display.
+  - Horizontal/vertical flips, 90° CW/CCW rotation, brightness / contrast / saturation steppers (`-100..=100`), grayscale (alpha-preserving), invert, and one-click reset.
+  - Non-destructive save: quick save as `_edited.png` copy or hand off directly to the Export / Format Converter dialog.
+- **Batch format converter & resizer (`Ctrl/Cmd+S`, `src/editor.rs`)**:
+  - Supports **Current / All / Custom** selection with scrollable file picker and `‹ 1 / N ›` live preview.
+  - Converts to `PNG`, `JPEG` (quality presets `75`/`85`/`90`/`95`/`100`, alpha composited over white), lossless `WebP`, `BMP`, `TIFF`, `ICO` (auto-capped to `256px`), `QOI`, and `TGA` with zero new dependencies.
+  - Aspect-preserving resize presets (`原尺寸` / `75%` / `50%` / `25%` / `≤3840` / `≤1920` / `≤1080`, never upscaling `MaxEdge`) and original/custom output folder with automatic anti-overwrite renaming.
+- **New embedded Lucide icons**: Added `assets/icons/crop.svg` and `assets/icons/download.svg` (`23` embedded SVG icons total).
+
 ## [v0.2.17] - 2026-12-21
 
 ### Changed
