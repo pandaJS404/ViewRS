@@ -2,6 +2,14 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.21] - 2026-12-21
+
+### Changed
+- **Format Converter dialog polish (`src/app.rs`)**:
+  - Renamed `导出` labels consistently to **`转换格式`** (`转换格式 · …`, `批量转换 (X / Y)`, `范围`, `格式`, `尺寸`, `保存到`, `转换`).
+  - Added a **`复制`** button to the Format Converter dialog footer (applies active resize / editor changes and copies the image directly to clipboard).
+  - Default target format now picks a different format automatically (`PNG` → `JPEG`, others → `PNG`).
+
 ## [v0.2.20] - 2026-12-21
 
 ### Changed

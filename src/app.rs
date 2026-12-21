@@ -1475,14 +1475,22 @@ impl ViewRsApp {
     fn open_export_dialog(&mut self, from_editor: bool, cx: &mut Context<Self>) {
         self.mark_active();
         let Some(image) = self.current_image.as_ref() else {
-            self.show_toast("当前没有可导出的图片", true, cx);
+            self.show_toast("当前没有可转换的图片", true, cx);
             return;
         };
         self.export_from_editor = from_editor;
         if from_editor {
             self.show_editor_dialog = false;
         } else {
-            self.export_settings = ExportSettings::default();
+            let default_fmt = if image.format_label.eq_ignore_ascii_case("PNG") {
+                ExportFormat::Jpeg
+            } else {
+                ExportFormat::Png
+            };
+            self.export_settings = ExportSettings {
+                format: default_fmt,
+                ..ExportSettings::default()
+            };
         }
         self.export_selected.clear();
         self.export_selected.insert(self.current_index);
@@ -1589,6 +1597,49 @@ impl ViewRsApp {
         .detach();
     }
 
+    fn copy_export_preview_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        let base_rgba = if self.export_from_editor {
+            self.editor_base_rgba
+                .as_ref()
+                .map(|b| editor::apply_edits(b, &self.editor_edits, true))
+        } else {
+            self.export_preview_image
+                .as_ref()
+                .or(self.current_image.as_ref())
+                .map(|img| img.to_rgba_image())
+        };
+        let Some(rgba) = base_rgba else {
+            return;
+        };
+        let (tw, th) = self
+            .export_settings
+            .resize
+            .target_dimensions(rgba.width(), rgba.height());
+        let final_rgba = if (tw, th) != (rgba.width(), rgba.height()) {
+            image::imageops::resize(&rgba, tw, th, image::imageops::FilterType::Lanczos3)
+        } else {
+            rgba
+        };
+        let img_data = ImageData {
+            width: final_rgba.width() as usize,
+            height: final_rgba.height() as usize,
+            bytes: Cow::Borrowed(final_rgba.as_raw()),
+        };
+        match Clipboard::new().and_then(|mut cb| cb.set_image(img_data)) {
+            Ok(()) => {
+                self.show_export_dialog = false;
+                self.export_from_editor = false;
+                self.export_show_picker = false;
+                self.export_preview_image = None;
+                self.show_toast("已复制图片到剪贴板", false, cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("剪贴板暂不可用：{err}"), true, cx);
+            }
+        }
+    }
+
     fn submit_export_job(&mut self, cx: &mut Context<Self>) {
         if self.export_submitting {
             return;
@@ -1641,9 +1692,9 @@ impl ViewRsApp {
                             .and_then(|s| s.to_str())
                             .unwrap_or("文件");
                         let msg = if count == 1 {
-                            format!("已导出：{name}")
+                            format!("已转换：{name}")
                         } else {
-                            format!("已批量导出 {count} 张图片")
+                            format!("已批量转换 {count} 张图片")
                         };
                         app.show_export_dialog = false;
                         app.export_from_editor = false;
@@ -1816,11 +1867,11 @@ impl ViewRsApp {
             .unwrap_or("图片")
             .to_owned();
         let title = if from_editor {
-            format!("导出 · {preview_file_name}")
+            format!("转换格式 · {preview_file_name}")
         } else if selected_count > 1 {
-            format!("批量导出 ({selected_count} / {total_files})")
+            format!("批量转换 ({selected_count} / {total_files})")
         } else {
-            format!("导出 · {preview_file_name}")
+            format!("转换格式 · {preview_file_name}")
         };
         let primary_fg = match self.theme {
             ThemeMode::Dark => 0x131314,
@@ -1871,7 +1922,7 @@ impl ViewRsApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_color(rgb(palette.text_muted)).child("导出范围"))
+                    .child(div().text_color(rgb(palette.text_muted)).child("范围"))
                     .child(
                         div()
                             .text_color(rgb(palette.text_muted))
@@ -2017,7 +2068,7 @@ impl ViewRsApp {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_color(rgb(palette.text_muted)).child("目标格式"))
+                .child(div().text_color(rgb(palette.text_muted)).child("格式"))
                 .child(fmt_row_1)
                 .child(fmt_row_2),
         );
@@ -2087,7 +2138,7 @@ impl ViewRsApp {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_color(rgb(palette.text_muted)).child("尺寸缩放"))
+                .child(div().text_color(rgb(palette.text_muted)).child("尺寸"))
                 .child(size_row_1)
                 .child(size_row_2),
         );
@@ -2108,7 +2159,7 @@ impl ViewRsApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(div().text_color(rgb(palette.text_muted)).child("输出位置"))
+                        .child(div().text_color(rgb(palette.text_muted)).child("保存到"))
                         .child(
                             div()
                                 .text_color(rgb(palette.text_muted))
@@ -2219,11 +2270,9 @@ impl ViewRsApp {
             .child(div().text_color(rgb(palette.text_muted)).child(caption));
 
         let submit_label = if self.export_submitting {
-            "正在导出…"
-        } else if selected_count > 1 {
-            "批量导出"
+            "转换中…"
         } else {
-            "导出"
+            "转换"
         };
 
         let card = div()
@@ -2307,6 +2356,24 @@ impl ViewRsApp {
                                         cx.listener(|this, _, _, cx| this.close_export_dialog(cx)),
                                     )
                                     .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("export-copy-btn")
+                                    .h(px(34.0))
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.copy_export_preview_to_clipboard(cx)
+                                    }))
+                                    .child("复制"),
                             )
                             .child(
                                 div()
@@ -2883,7 +2950,7 @@ impl ViewRsApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_export_dialog(true, cx);
                                     }))
-                                    .child("导出…"),
+                                    .child("转换格式…"),
                             )
                             .child(
                                 div()
@@ -3022,9 +3089,9 @@ impl ViewRsApp {
         #[cfg(not(target_os = "macos"))]
         let edit_tip = "编辑与裁剪（Ctrl+E）";
         #[cfg(target_os = "macos")]
-        let export_tip = "导出 / 格式转换（⌘S）";
+        let export_tip = "转换格式（⌘S）";
         #[cfg(not(target_os = "macos"))]
-        let export_tip = "导出 / 格式转换（Ctrl+S）";
+        let export_tip = "转换格式（Ctrl+S）";
 
         let theme = self.theme;
 
