@@ -181,6 +181,7 @@ pub struct ViewRsApp {
     editor_preview: Option<Arc<RenderImage>>,
     editor_crop_drag: Option<CropDragMode>,
     editor_saving: bool,
+    preload_generation: u64,
 }
 
 impl Focusable for ViewRsApp {
@@ -258,13 +259,13 @@ impl ViewRsApp {
             editor_preview: None,
             editor_crop_drag: None,
             editor_saving: false,
+            preload_generation: 0,
         };
 
         if let Some(path) = initial_path {
             app.open_path(&path, window, cx);
         }
 
-        app.start_startup_update_check(cx);
         window.focus(&app.focus_handle, cx);
         app
     }
@@ -397,12 +398,15 @@ impl ViewRsApp {
 
         match self.cache.get_or_decode(&path) {
             Ok(decoded) => {
-                let meta = ImageMetadata::from_path(
+                let mut meta = ImageMetadata::basic_from_path(
                     &path,
                     decoded.width,
                     decoded.height,
                     &decoded.format_label,
                 );
+                if self.show_info {
+                    meta.load_details(&path);
+                }
                 if reset_viewport {
                     self.viewport.reset_fit(
                         decoded.width as f32,
@@ -425,8 +429,7 @@ impl ViewRsApp {
                 self.anim_frame_idx = 0;
                 self.anim_playing = true;
                 self.start_animation_loop(cx);
-                self.preloader
-                    .schedule_around(&self.files, self.current_index);
+                self.schedule_delayed_preload(cx);
             }
             Err(err) => {
                 self.current_image = None;
@@ -1144,23 +1147,31 @@ impl ViewRsApp {
         self.last_mouse_pos = None;
     }
 
-    fn start_startup_update_check(&mut self, cx: &mut Context<Self>) {
-        let task = cx
-            .background_executor()
-            .spawn(async move { updater::check_for_updates() });
+    fn schedule_delayed_preload(&mut self, cx: &mut Context<Self>) {
+        self.preload_generation = self.preload_generation.wrapping_add(1);
+        let generation = self.preload_generation;
+        if self.files.len() <= 1 {
+            return;
+        }
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-            let result = task.await;
-            let _ = this.update(cx, |app, cx| {
-                if let Ok(Some(info)) = result {
-                    let msg = format!("发现新版本 v{}，点击顶栏更新按钮升级", info.version);
-                    app.available_update = Some(info);
-                    app.show_toast(msg, false, cx);
-                    cx.notify();
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            let _ = this.update(cx, |app, _cx| {
+                if app.preload_generation == generation {
+                    app.preloader.schedule_around(&app.files, app.current_index);
                 }
             });
         })
         .detach();
+    }
+
+    fn ensure_metadata_details_loaded(&mut self) {
+        if let (Some(path), Some(meta)) =
+            (self.files.get(self.current_index), self.metadata.as_mut())
+        {
+            meta.load_details(path);
+        }
     }
 
     fn check_updates_manual(&mut self, cx: &mut Context<Self>) {
@@ -3225,6 +3236,9 @@ impl ViewRsApp {
                 self.show_info,
                 cx.listener(|this, _, _, cx| {
                     this.show_info = !this.show_info;
+                    if this.show_info {
+                        this.ensure_metadata_details_loaded();
+                    }
                     cx.notify();
                 }),
             ))
@@ -4946,6 +4960,9 @@ impl Render for ViewRsApp {
             .on_action(cx.listener(|this, _: &ToggleInfo, _, cx| {
                 this.mark_active();
                 this.show_info = !this.show_info;
+                if this.show_info {
+                    this.ensure_metadata_details_loaded();
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleCheckerboard, _, cx| {

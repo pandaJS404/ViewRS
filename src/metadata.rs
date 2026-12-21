@@ -94,12 +94,14 @@ pub struct ImageMetadata {
     pub gps: Option<GpsInfo>,
     /// AI 绘图生成元数据（若存在）。
     pub ai: Option<AiMetadata>,
+    /// 是否已完成 EXIF / GPS / AI 详情解析（按需懒加载，避免打开图片时重复读盘）。
+    pub details_loaded: bool,
 }
 
 impl ImageMetadata {
-    /// 从文件路径与解码结果构建完整元数据。
+    /// 轻量构建基础元数据（仅 `stat` 文件大小，不读取文件内容、不解析 EXIF/AI）。
     #[must_use]
-    pub fn from_path(path: &Path, width: u32, height: u32, format_label: &str) -> Self {
+    pub fn basic_from_path(path: &Path, width: u32, height: u32, format_label: &str) -> Self {
         let file_name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -110,46 +112,62 @@ impl ImageMetadata {
             .map(|m| format_file_size(m.len()))
             .unwrap_or_else(|_| "未知".to_owned());
 
-        let mut meta = Self {
+        Self {
             file_name,
             width,
             height,
             file_size,
             format_label: format_label.to_owned(),
+            details_loaded: false,
             ..Self::default()
-        };
+        }
+    }
+
+    /// 按需读取 EXIF、GPS 与 AI 绘图生成元数据（仅在展开 `I` 信息面板时调用）。
+    pub fn load_details(&mut self, path: &Path) {
+        if self.details_loaded {
+            return;
+        }
+        self.details_loaded = true;
 
         if let Some(exif) = read_exif(path) {
-            meta.camera = exif_text(&exif, Tag::Model);
-            meta.lens = exif_text(&exif, Tag::LensModel);
-            meta.aperture = exif_text(&exif, Tag::FNumber).map(|v| format!("f/{v}"));
-            meta.shutter_speed = exif_text(&exif, Tag::ExposureTime).map(|v| format!("{v} s"));
-            meta.iso = exif_text(&exif, Tag::PhotographicSensitivity).map(|v| format!("ISO {v}"));
-            meta.taken_at = exif_text(&exif, Tag::DateTimeOriginal);
-            meta.orientation = exif
+            self.camera = exif_text(&exif, Tag::Model);
+            self.lens = exif_text(&exif, Tag::LensModel);
+            self.aperture = exif_text(&exif, Tag::FNumber).map(|v| format!("f/{v}"));
+            self.shutter_speed = exif_text(&exif, Tag::ExposureTime).map(|v| format!("{v} s"));
+            self.iso = exif_text(&exif, Tag::PhotographicSensitivity).map(|v| format!("ISO {v}"));
+            self.taken_at = exif_text(&exif, Tag::DateTimeOriginal);
+            self.orientation = exif
                 .get_field(Tag::Orientation, In::PRIMARY)
                 .and_then(|f| f.value.get_uint(0))
                 .map(|code| orientation_label(code as u16).to_owned());
-            meta.software = exif_text(&exif, Tag::Software);
-            meta.gps = extract_gps(&exif);
-            meta.ai = extract_exif_ai_metadata(&exif, meta.software.as_deref());
+            self.software = exif_text(&exif, Tag::Software);
+            self.gps = extract_gps(&exif);
+            self.ai = extract_exif_ai_metadata(&exif, self.software.as_deref());
         }
 
         if let Ok(bytes) = fs::read(path) {
-            let is_png = format_label.eq_ignore_ascii_case("PNG")
+            let is_png = self.format_label.eq_ignore_ascii_case("PNG")
                 || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
                 || path
                     .extension()
                     .and_then(|s| s.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("png"));
-            if meta.ai.is_none() && is_png {
-                meta.ai = parse_png_ai_metadata(&bytes);
+            if self.ai.is_none() && is_png {
+                self.ai = parse_png_ai_metadata(&bytes);
             }
-            if meta.ai.is_none() {
-                meta.ai = parse_xmp_ai_metadata(&bytes);
+            if self.ai.is_none() {
+                self.ai = parse_xmp_ai_metadata(&bytes);
             }
         }
+    }
 
+    /// 从文件路径与解码结果构建完整元数据。
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn from_path(path: &Path, width: u32, height: u32, format_label: &str) -> Self {
+        let mut meta = Self::basic_from_path(path, width, height, format_label);
+        meta.load_details(path);
         meta
     }
 }

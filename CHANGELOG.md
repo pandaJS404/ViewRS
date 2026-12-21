@@ -2,6 +2,16 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.22] - 2026-12-21
+
+### Changed
+- **Zero startup network activity (`src/app.rs`, `src/updater.rs`)**:
+  - Removed automatic startup update check completely — updates are now checked **manually only** via the empty-state screen or `I` info panel, eliminating startup `curl.exe` subprocesses and network spikes.
+  - Manual update checks now probe the un-rate-limited `github.com/.../releases/latest` redirect first (avoiding `403` stalls), and only call the REST API for release notes when a newer tag exists.
+- **Lazy metadata loading & delayed preload (`src/metadata.rs`, `src/app.rs`)**:
+  - Split `ImageMetadata::basic_from_path` (cheap `stat` only, zero extra file reads) from `load_details` (EXIF / GPS / AI / XMP), which runs **only** when the user opens the `I` info overlay.
+  - Delayed background neighbor preloading by `500 ms` with generation cancellation so opening a large photo folder or rapidly flipping images stays snappy with lower CPU spikes.
+
 ## [v0.2.21] - 2026-12-21
 
 ### Changed

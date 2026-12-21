@@ -101,7 +101,7 @@
 - **Slideshow, Clipboard & Trash**: 3-second slideshow (`F5`), clipboard image copy (`Ctrl/Cmd+C`), and Recycle Bin / Trash removal (`Delete`).
 - **Built-in Light Editor & Visual Drag Crop (`Ctrl/Cmd+E`)**: Real-time preview with interactive drag-to-crop / move box (`Free` / `1:1` / `4:3` / `16:9` / `3:4` / `9:16`), horizontal/vertical flips, 90° rotation, brightness/contrast/saturation, grayscale (alpha-preserving), and invert. Always saves as a non-destructive copy.
 - **Batch Format Converter & Resizer (`Ctrl/Cmd+S`)**: Convert `Current / All / Custom` selections to `PNG`, `JPEG` (quality `75–100`), lossless `WebP`, `BMP`, `TIFF`, `ICO`, `QOI`, or `TGA` with aspect-preserving resize presets and automatic anti-overwrite renaming.
-- **Built-in Update Checker & Windows Silent Upgrade**: Silently checks GitHub Releases 2s after launch (or manually via the empty-state screen / `I` info overlay). Displays a top-bar `更新 vX.Y.Z` pill and release notes dialog, verifies **SHA-256** before running any binary, and performs one-click silent in-place upgrades with automatic relaunch on Windows (opens the release page on macOS/Linux).
+- **Manual Update Checker & Windows Silent Upgrade**: Zero network activity on startup. Check GitHub Releases manually from the empty-state screen or `I` info overlay; verifies **SHA-256** before running any binary and performs one-click silent in-place upgrades with automatic relaunch on Windows (opens the release page on macOS/Linux).
 - **Auto-Dismissing Toasts**: `2.8s` for info, `4.5s` for errors, click or press `Esc` to dismiss, sanitized single-line truncation.
 - **Complete Shortcut Tooltips**: Every top-bar, window-control, and status-bar icon button includes a descriptive tooltip with shortcut hints.
 

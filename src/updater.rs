@@ -93,29 +93,29 @@ impl UpdateInfo {
 
 /// 检查 GitHub Releases 是否存在比 `CURRENT_VERSION` 更高的正式版本。
 ///
-/// 优先请求 GitHub REST API 以获取完整更新说明；当共享代理 IP 触发 `403` 限流等错误时，
-/// 自动回退至无速率限制的 `github.com/.../releases/latest` 重定向地址解析最新标签。
+/// 优先通过无速率限制的 `github.com/.../releases/latest` 重定向快速探测最新标签（避免共享代理 IP 触发 `403`）；
+/// 仅在确认存在更新版本时才尝试请求 REST API 拉取完整更新说明。
 pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
-    let info = match curl_get_text(LATEST_RELEASE_API)
-        .ok()
-        .and_then(|body| parse_latest_release(&body))
-    {
-        Some(api_info) => api_info,
-        None => check_latest_via_web_redirect()?,
-    };
+    let fallback = check_latest_via_web_redirect()?;
     let current = SemVer::parse(CURRENT_VERSION).unwrap_or(SemVer {
         major: 0,
         minor: 0,
         patch: 0,
     });
-    let Some(remote) = SemVer::parse(&info.tag_name) else {
+    let Some(remote) = SemVer::parse(&fallback.tag_name) else {
         return Ok(None);
     };
-    if remote > current {
-        Ok(Some(info))
-    } else {
-        Ok(None)
+    if remote <= current {
+        return Ok(None);
     }
+    if let Some(api_info) = curl_get_text(LATEST_RELEASE_API)
+        .ok()
+        .and_then(|body| parse_latest_release(&body))
+        && api_info.tag_name == fallback.tag_name
+    {
+        return Ok(Some(api_info));
+    }
+    Ok(Some(fallback))
 }
 
 fn check_latest_via_web_redirect() -> Result<UpdateInfo, String> {
