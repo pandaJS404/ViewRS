@@ -2,6 +2,14 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.24] - 2026-12-21
+
+### Changed
+- **Display proxy downsampling (`src/decoder.rs`, `src/cache.rs`, `src/app.rs`)**:
+  - Large images (> `2048px` max edge) now decode to a crisp `2048px` display proxy (`DISPLAY_PROXY_MAX_EDGE = 2048`) for viewport viewing (`3844×2164` drops from `31.7 MB` to `9.0 MB` per image — **3.5× less RAM** and smaller D3D11 textures).
+  - Original dimensions remain displayed accurately in the titlebar, status bar, and `I` info panel; **Copy**, **Print**, **Edit**, and **Format Convert** seamlessly load the full-resolution original with zero quality loss.
+  - Tightened `ImageCache` budget to **`3 entries / 48 MiB`** (smooth `±1` neighbor flipping with dramatically lower memory footprint on large photo folders).
+
 ## [v0.2.23] - 2026-12-21
 
 ### Fixed

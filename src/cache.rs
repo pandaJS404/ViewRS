@@ -15,9 +15,9 @@ use gpui::RenderImage;
 use crate::decoder::{self, DecodeError, DecodedImage, Rotation};
 
 /// 默认最大缓存图片张数（收紧以降低大图目录内存占用）。
-pub const DEFAULT_MAX_ENTRIES: usize = 4;
-/// 默认最大缓存内存预算（96 MiB，足以保留当前 + 前后 1 张 4K 图）。
-pub const DEFAULT_MAX_BYTES: usize = 96 * 1024 * 1024;
+pub const DEFAULT_MAX_ENTRIES: usize = 3;
+/// 默认最大缓存内存预算（48 MiB，配合 2048px 显示代理可流畅缓存当前 + 前后 1 张）。
+pub const DEFAULT_MAX_BYTES: usize = 48 * 1024 * 1024;
 /// 切图时向前后预加载全尺寸原图的张数半径（±1 兼顾秒切与低内存）。
 pub const PRELOAD_RADIUS: usize = 1;
 /// 后台预加载跳过超过该文件大小的超大原图（20 MiB），切图时按需解码。

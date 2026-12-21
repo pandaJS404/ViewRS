@@ -448,8 +448,8 @@ impl ViewRsApp {
             Ok(decoded) => {
                 let mut meta = ImageMetadata::basic_from_path(
                     &path,
-                    decoded.width,
-                    decoded.height,
+                    decoded.orig_width,
+                    decoded.orig_height,
                     &decoded.format_label,
                 );
                 if self.show_info {
@@ -727,8 +727,8 @@ impl ViewRsApp {
             stage_size.1,
         );
         if let Some(meta) = self.metadata.as_mut() {
-            meta.width = rotated.width;
-            meta.height = rotated.height;
+            meta.width = rotated.orig_width;
+            meta.height = rotated.orig_height;
         }
         let restart_anim = rotated.is_animated() && self.anim_playing;
         let old = self.current_image.replace(rotated);
@@ -749,9 +749,23 @@ impl ViewRsApp {
         cx.notify();
     }
 
+    fn load_current_full_image(&self) -> Option<Arc<DecodedImage>> {
+        let image = self.current_image.as_ref()?;
+        if !image.is_proxy {
+            return Some(Arc::clone(image));
+        }
+        let path = self.files.get(self.current_index)?;
+        let mut full = decoder::decode_file_full(path).ok()?;
+        let turns = self.rotation_turns % 4;
+        for _ in 0..turns {
+            full = full.rotated(Rotation::Cw90);
+        }
+        Some(Arc::new(full))
+    }
+
     fn copy_current_to_clipboard(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
-        let Some(image) = self.current_image.as_ref() else {
+        let Some(image) = self.load_current_full_image() else {
             return;
         };
         let rgba = image.to_rgba_image();
@@ -901,7 +915,7 @@ impl ViewRsApp {
             .filter_map(|i| self.files.get(i).cloned().map(|p| (i, p)))
             .collect();
         let current_idx = self.current_index;
-        let current_img = self.current_image.clone();
+        let current_img = self.load_current_full_image();
         let cache = self.cache.clone();
         let settings = self.print_settings.clone();
         self.print_submitting = true;
@@ -1671,10 +1685,16 @@ impl ViewRsApp {
             self.editor_base_rgba
                 .as_ref()
                 .map(|b| editor::apply_edits(b, &self.editor_edits, true))
-        } else {
+        } else if self
+            .export_preview_image
+            .as_ref()
+            .is_some_and(|i| !i.is_proxy)
+        {
             self.export_preview_image
                 .as_ref()
-                .or(self.current_image.as_ref())
+                .map(|img| img.to_rgba_image())
+        } else {
+            self.load_current_full_image()
                 .map(|img| img.to_rgba_image())
         };
         let Some(rgba) = base_rgba else {
@@ -1732,7 +1752,8 @@ impl ViewRsApp {
                     let path = self.files.get(idx)?.clone();
                     let pre = if idx == self.current_index && !self.rotation_turns.is_multiple_of(4)
                     {
-                        self.current_image.as_ref().map(|img| img.to_rgba_image())
+                        self.load_current_full_image()
+                            .map(|img| img.to_rgba_image())
                     } else {
                         None
                     };
@@ -1783,7 +1804,7 @@ impl ViewRsApp {
 
     fn open_editor_dialog(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
-        let Some(image) = self.current_image.as_ref() else {
+        let Some(image) = self.load_current_full_image() else {
             self.show_toast("当前没有可编辑的图片", true, cx);
             return;
         };
@@ -1971,7 +1992,7 @@ impl ViewRsApp {
                 .to_pixel_rect(base.width(), base.height());
             (cw, ch)
         } else {
-            (preview_img.width, preview_img.height)
+            (preview_img.orig_width, preview_img.orig_height)
         };
         let (out_w, out_h) = settings.resize.target_dimensions(src_w, src_h);
         let fmt_desc = if settings.format.supports_quality() {

@@ -537,7 +537,7 @@ pub fn batch_export(
     for (path, preloaded_rgba) in targets {
         let rgba = match preloaded_rgba {
             Some(buf) => buf.clone(),
-            None => decoder::decode_file(path)
+            None => decoder::decode_file_full(path)
                 .map_err(|err| format!("读取 {} 失败：{err}", path.display()))?
                 .to_rgba_image(),
         };

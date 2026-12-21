@@ -130,15 +130,25 @@ impl AnimationData {
     }
 }
 
+/// 默认显示代理最长边（像素）：适应窗口浏览时大幅降低 4K/8K 原图与 GPU 纹理内存，
+/// 放大超过代理分辨率或执行复制/打印/编辑/转换时自动切换完整原图。
+pub const DISPLAY_PROXY_MAX_EDGE: u32 = 2048;
+
 /// 解码完成且可直接交给 GPUI 使用的单缓冲图片对象（仅常驻单份预乘 BGRA8）。
 #[derive(Clone, Debug)]
 pub struct DecodedImage {
     /// 预乘 BGRA8 格式的 GPUI 渲染句柄（零拷贝跨帧复用）。
     pub render_image: Arc<RenderImage>,
-    /// 图片宽度（像素）。
+    /// 显示纹理宽度（像素；若为代理图则小于 `orig_width`）。
     pub width: u32,
-    /// 图片高度（像素）。
+    /// 显示纹理高度（像素；若为代理图则小于 `orig_height`）。
     pub height: u32,
+    /// 原始图片宽度（像素）。
+    pub orig_width: u32,
+    /// 原始图片高度（像素）。
+    pub orig_height: u32,
+    /// 当前是否处于降采样显示代理状态。
+    pub is_proxy: bool,
     /// 格式短名称（如 `PNG`、`JPEG`）。
     pub format_label: String,
     /// 若为动图（GIF / WebP 多帧），存储完整帧序列。
@@ -156,6 +166,38 @@ impl DecodedImage {
             render_image,
             width,
             height,
+            orig_width: width,
+            orig_height: height,
+            is_proxy: false,
+            format_label,
+            animation: None,
+        }
+    }
+
+    /// 构造带显示代理降采样的 `DecodedImage`（原图宽高仍完整保留）。
+    #[must_use]
+    pub fn from_rgba_with_proxy(rgba: RgbaImage, format_label: String, max_edge: u32) -> Self {
+        let orig_width = rgba.width();
+        let orig_height = rgba.height();
+        let limit = max_edge.max(1);
+        let longest = orig_width.max(orig_height);
+        if longest <= limit {
+            return Self::from_rgba(rgba, format_label);
+        }
+        let scale = limit as f32 / longest as f32;
+        let new_w = ((orig_width as f32 * scale).round() as u32).max(1);
+        let new_h = ((orig_height as f32 * scale).round() as u32).max(1);
+        let resized =
+            image::imageops::resize(&rgba, new_w, new_h, image::imageops::FilterType::Triangle);
+        drop(rgba);
+        let render_image = build_render_image_owned(resized);
+        Self {
+            render_image,
+            width: new_w,
+            height: new_h,
+            orig_width,
+            orig_height,
+            is_proxy: true,
             format_label,
             animation: None,
         }
@@ -173,6 +215,9 @@ impl DecodedImage {
             render_image,
             width,
             height,
+            orig_width: width,
+            orig_height: height,
+            is_proxy: false,
             format_label,
             animation,
         })
@@ -206,6 +251,9 @@ impl DecodedImage {
                     render_image: Arc::clone(&first.render_image),
                     width: first.width,
                     height: first.height,
+                    orig_width: first.width,
+                    orig_height: first.height,
+                    is_proxy: false,
                     format_label: self.format_label.clone(),
                     animation: Some(Arc::new(rotated_anim)),
                 };
@@ -217,6 +265,9 @@ impl DecodedImage {
             render_image,
             width,
             height,
+            orig_width: self.orig_height,
+            orig_height: self.orig_width,
+            is_proxy: self.is_proxy,
             format_label: self.format_label.clone(),
             animation: None,
         }
@@ -233,8 +284,20 @@ impl DecodedImage {
     }
 }
 
-/// 按路径扩展名分派到对应解码器。
+/// 按路径扩展名分派到对应解码器（默认启用 `DISPLAY_PROXY_MAX_EDGE` 显示代理降低内存）。
 pub fn decode_file(path: &Path) -> Result<DecodedImage, DecodeError> {
+    decode_file_with_limit(path, Some(DISPLAY_PROXY_MAX_EDGE))
+}
+
+/// 按路径扩展名分派到对应解码器，解码完整原始分辨率（用于打印 / 复制 / 编辑 / 格式转换 / 放大至 1:1）。
+pub fn decode_file_full(path: &Path) -> Result<DecodedImage, DecodeError> {
+    decode_file_with_limit(path, None)
+}
+
+fn decode_file_with_limit(
+    path: &Path,
+    proxy_max_edge: Option<u32>,
+) -> Result<DecodedImage, DecodeError> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -243,12 +306,16 @@ pub fn decode_file(path: &Path) -> Result<DecodedImage, DecodeError> {
 
     match ext.as_str() {
         "svg" | "svgz" => decode_svg(path),
-        "jxl" => decode_jxl(path),
-        _ => decode_raster(path, &ext),
+        "jxl" => decode_jxl(path, proxy_max_edge),
+        _ => decode_raster(path, &ext, proxy_max_edge),
     }
 }
 
-fn decode_raster(path: &Path, ext: &str) -> Result<DecodedImage, DecodeError> {
+fn decode_raster(
+    path: &Path,
+    ext: &str,
+    proxy_max_edge: Option<u32>,
+) -> Result<DecodedImage, DecodeError> {
     let raw_bytes = fs::read(path)?;
     let guessed = image::guess_format(&raw_bytes).ok();
 
@@ -266,6 +333,7 @@ fn decode_raster(path: &Path, ext: &str) -> Result<DecodedImage, DecodeError> {
     let orientation = read_exif_orientation(path).unwrap_or(1);
 
     let decoded = image::load_from_memory(&raw_bytes)?;
+    drop(raw_bytes);
     let oriented = apply_exif_orientation(decoded, orientation);
     let rgba = oriented.into_rgba8();
 
@@ -279,7 +347,10 @@ fn decode_raster(path: &Path, ext: &str) -> Result<DecodedImage, DecodeError> {
             }
         });
 
-    Ok(DecodedImage::from_rgba(rgba, format_label))
+    Ok(match proxy_max_edge {
+        Some(limit) => DecodedImage::from_rgba_with_proxy(rgba, format_label, limit),
+        None => DecodedImage::from_rgba(rgba, format_label),
+    })
 }
 
 fn try_decode_gif_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
@@ -394,7 +465,7 @@ fn decode_svg(_path: &Path) -> Result<DecodedImage, DecodeError> {
 }
 
 #[cfg(feature = "jxl")]
-fn decode_jxl(path: &Path) -> Result<DecodedImage, DecodeError> {
+fn decode_jxl(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, DecodeError> {
     let image =
         jxl_oxide::JxlImage::builder()
             .open(path)
@@ -436,7 +507,10 @@ fn decode_jxl(path: &Path) -> Result<DecodedImage, DecodeError> {
         }
     })?;
 
-    Ok(DecodedImage::from_rgba(rgba, "JXL".to_owned()))
+    Ok(match proxy_max_edge {
+        Some(limit) => DecodedImage::from_rgba_with_proxy(rgba, "JXL".to_owned(), limit),
+        None => DecodedImage::from_rgba(rgba, "JXL".to_owned()),
+    })
 }
 
 #[cfg(feature = "jxl")]
@@ -445,7 +519,7 @@ fn clamp_to_u8(sample: f32) -> u8 {
 }
 
 #[cfg(not(feature = "jxl"))]
-fn decode_jxl(_path: &Path) -> Result<DecodedImage, DecodeError> {
+fn decode_jxl(_path: &Path, _proxy_max_edge: Option<u32>) -> Result<DecodedImage, DecodeError> {
     Err(DecodeError::FeatureDisabled {
         format: "JXL",
         feature: "jxl",
