@@ -67,19 +67,19 @@
 ## Why ViewRS
 
 <p align="center">
-  <img src="docs/images/benchmark-vs-photos.webp" alt="ViewRS v0.2.17 vs Windows 11 Photos Benchmark" width="100%" />
+  <img src="docs/images/benchmark-vs-photos.webp" alt="ViewRS v0.2.26 vs Windows 11 Photos Benchmark" width="100%" />
 </p>
 
-| Metric (lower is better) | ViewRS | Windows 11 Photos | Difference |
+| Metric (lower is better) | ViewRS `v0.2.26` | Windows 11 Photos | Difference |
 | --- | --- | --- | --- |
-| **Disk Footprint** | **16.51 MB** (`v0.2.26`, single binary incl. SVG/JXL) | 881.2 MB | **53.4× smaller** (-98.1%) |
-| **Window Ready Time (median of 5)** | **148 ms** (`v0.2.17`, warm 128–154 ms) | 329 ms (317–466 ms) | **2.2× faster** (-55.0%) |
-| **Private WS RAM — JPEG** | **32.5 MB** (`v0.2.17`, 1 process) | 138.9 MB (2 processes) | **4.3× less** (-76.6%) |
-| **Private WS RAM — 4K PNG Folder** | **116.0 MB** (`v0.2.17`, 1 process) | 173.3 MB (2 processes) | **33.1% less** |
-| **Private WS RAM — 16× 3844×2164 JPG Folder** | **59.8 MB** (`v0.2.24` display proxy, 1 process) | 187.7 MB (2 processes) | **3.1× less** (-68.1%) |
-| **Total Working Set — JPEG** | **67.1 MB** (`v0.2.17`) | 342.5 MB | **5.1× less** (-80.4%) |
+| **Disk Footprint** | **16.51 MB** (single binary incl. SVG/JXL & 23 icons) | 881.2 MB | **53.4× smaller** (-98.1%) |
+| **Window Ready Time (median of 5)** | **124 ms** (124–125 ms) | 348 ms (333–348 ms) | **2.8× faster** (-64.4%) |
+| **Private WS RAM — JPEG** | **30.3 MB** (1 process) | 142.0 MB (2 processes) | **4.7× less** (-78.7%) |
+| **Private WS RAM — 4K PNG Folder** | **50.6 MB** (1 process) | 184.7 MB (2 processes) | **3.7× less** (-72.6%) |
+| **Private WS RAM — 16× 3844×2164 JPG Folder** | **59.8 MB** (1 process, 2048px proxy) | 186.6 MB (2 processes) | **3.1× less** (-68.0%) |
+| **Total Working Set — JPEG** | **63.0 MB** | 350.4 MB | **5.6× less** (-82.0%) |
 
-<sub>Measured on Windows 11 Pro (26300) · AMD Ryzen 7 9700X · 31.1 GB RAM · RX 7800 XT · Photos `2026.11090.22001.0` using Task Manager's exact **Private Working Set (`PrivateWS`)** metric summed across all Photos child processes. The chart shows `v0.2.17` baseline runs; the 16-photo group folder result was measured on `v0.2.24` with the `2048px` display proxy.</sub>
+<sub>Measured on Windows 11 Pro (26300) · AMD Ryzen 7 9700X · 31.1 GB RAM · RX 7800 XT · Photos `2026.11090.22001.0` in the same session on `v0.2.26` using Task Manager's exact **Private Working Set (`PrivateWS`)** metric summed across all Photos child processes. Tests: 1344×756 JPEG, three 3840×2160 RGBA PNGs, and a 16-photo 3844×2164 JPEG folder.</sub>
 
 ### Feature Comparison: ViewRS vs Windows 11 Photos
 
