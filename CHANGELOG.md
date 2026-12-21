@@ -2,6 +2,11 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.19] - 2026-12-21
+
+### Fixed
+- **Update checker HTTP 403 rate-limit fallback (`src/updater.rs`)**: Automatically falls back to the un-rate-limited `github.com/.../releases/latest` web redirect when `api.github.com` returns `403` (common on shared proxy IPs), deriving the latest tag and verified `.sha256` download URLs reliably.
+
 ## [v0.2.18] - 2026-12-21
 
 ### Added

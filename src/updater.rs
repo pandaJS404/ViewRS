@@ -92,10 +92,16 @@ impl UpdateInfo {
 }
 
 /// 检查 GitHub Releases 是否存在比 `CURRENT_VERSION` 更高的正式版本。
+///
+/// 优先请求 GitHub REST API 以获取完整更新说明；当共享代理 IP 触发 `403` 限流等错误时，
+/// 自动回退至无速率限制的 `github.com/.../releases/latest` 重定向地址解析最新标签。
 pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
-    let body = curl_get_text(LATEST_RELEASE_API)?;
-    let Some(info) = parse_latest_release(&body) else {
-        return Err("无法解析 GitHub Release 响应".to_owned());
+    let info = match curl_get_text(LATEST_RELEASE_API)
+        .ok()
+        .and_then(|body| parse_latest_release(&body))
+    {
+        Some(api_info) => api_info,
+        None => check_latest_via_web_redirect()?,
     };
     let current = SemVer::parse(CURRENT_VERSION).unwrap_or(SemVer {
         major: 0,
@@ -109,6 +115,69 @@ pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
         Ok(Some(info))
     } else {
         Ok(None)
+    }
+}
+
+fn check_latest_via_web_redirect() -> Result<UpdateInfo, String> {
+    let final_url = curl_effective_url(RELEASES_PAGE)?;
+    let Some(tag_name) = extract_tag_from_release_url(&final_url) else {
+        return Err("检查更新失败：未能解析最新版本号".to_owned());
+    };
+    Ok(build_fallback_update_info(&tag_name, &final_url))
+}
+
+/// 从 `https://github.com/owner/repo/releases/tag/vX.Y.Z` 提取 Tag 名称。
+#[must_use]
+pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = url.find(marker)?;
+    let raw = url[idx + marker.len()..]
+        .split(['?', '#', '/'])
+        .next()?
+        .trim();
+    (!raw.is_empty()).then(|| raw.to_owned())
+}
+
+/// 在 GitHub API 限流时按仓库标准命名规则构造对应平台安装包与 `.sha256` 校验链接。
+#[must_use]
+pub fn build_fallback_update_info(tag_name: &str, release_url: &str) -> UpdateInfo {
+    let version = tag_name
+        .strip_prefix('v')
+        .or_else(|| tag_name.strip_prefix('V'))
+        .unwrap_or(tag_name)
+        .to_owned();
+    let base = format!("https://github.com/{GITHUB_REPO}/releases/download/{tag_name}");
+    let installer_name = if cfg!(target_os = "windows") {
+        format!("ViewRS-{tag_name}-windows-x64-setup.exe")
+    } else if cfg!(target_os = "macos") {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        format!("ViewRS-{tag_name}-macos-{arch}.dmg")
+    } else {
+        format!("ViewRS-{tag_name}-linux-x64.deb")
+    };
+    let sha_name = format!("{installer_name}.sha256");
+    let safe_url = if release_url.starts_with("https://") {
+        release_url.to_owned()
+    } else {
+        RELEASES_PAGE.to_owned()
+    };
+    UpdateInfo {
+        version,
+        tag_name: tag_name.to_owned(),
+        notes: "检测到新版本（当前为精简通道，GitHub API 暂时限流）。点击下方按钮可校验 SHA-256 并静默升级，或打开网页查看完整更新日志。".to_owned(),
+        release_url: safe_url,
+        installer_asset: Some(UpdateAsset {
+            download_url: format!("{base}/{installer_name}"),
+            name: installer_name,
+        }),
+        sha256_asset: Some(UpdateAsset {
+            download_url: format!("{base}/{sha_name}"),
+            name: sha_name,
+        }),
     }
 }
 
@@ -305,6 +374,48 @@ fn curl_command() -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+fn curl_effective_url(url: &str) -> Result<String, String> {
+    if !url.starts_with("https://") {
+        return Err("仅允许 HTTPS 请求".to_owned());
+    }
+    let null_sink = if cfg!(target_os = "windows") {
+        "NUL"
+    } else {
+        "/dev/null"
+    };
+    let ua = format!("ViewRS/{CURRENT_VERSION}");
+    let output = curl_command()
+        .args([
+            "-fsSL",
+            "--max-time",
+            "12",
+            "-o",
+            null_sink,
+            "-w",
+            "%{url_effective}",
+            "-H",
+            &format!("User-Agent: {ua}"),
+            url,
+        ])
+        .output()
+        .map_err(|err| format!("无法调用 curl 检查更新：{err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("网络请求失败");
+        return Err(format!("检查更新失败：{msg}"));
+    }
+    let effective = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if effective.starts_with("https://") {
+        Ok(effective)
+    } else {
+        Err("检查更新失败：重定向地址无效".to_owned())
+    }
 }
 
 fn curl_get_text(url: &str) -> Result<String, String> {
@@ -745,5 +856,23 @@ mod tests {
         assert!(info.notes.contains("\"Safe\""));
         assert!(info.installer_asset.is_some());
         assert!(info.sha256_asset.is_some());
+    }
+
+    #[test]
+    fn extracts_tag_from_redirect_and_builds_fallback_assets() {
+        let url = "https://github.com/pandaJS404/ViewRS/releases/tag/v0.2.19?ref=test";
+        let tag = extract_tag_from_release_url(url).expect("extract tag");
+        assert_eq!(tag, "v0.2.19");
+        assert!(extract_tag_from_release_url("https://github.com/pandaJS404/ViewRS").is_none());
+
+        let fallback = build_fallback_update_info(&tag, url);
+        assert_eq!(fallback.version, "0.2.19");
+        let inst = fallback.installer_asset.expect("installer");
+        let sha = fallback.sha256_asset.expect("sha256");
+        assert!(
+            inst.download_url
+                .starts_with("https://github.com/pandaJS404/ViewRS/releases/download/v0.2.19/")
+        );
+        assert_eq!(sha.name, format!("{}.sha256", inst.name));
     }
 }
