@@ -49,6 +49,8 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Maintainer: ViewRS Contributors <https://github.com/pandaJS404/ViewRS/issues>
 Homepage: https://github.com/pandaJS404/ViewRS
+Depends: libc6, libfontconfig1, libfreetype6, libxkbcommon0, libxcb1, libwayland-client0
+Recommends: libxkbcommon-x11-0, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libvulkan1, libasound2t64 | libasound2, xdg-desktop-portal
 Description: Minimalist, GPU-accelerated cross-platform image viewer
  Built with Rust and GPUI. Supports EXIF metadata, filmstrip preview,
  slideshow playback, native printing, and Windows Photos shortcuts.

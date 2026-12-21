@@ -21,6 +21,11 @@ All notable changes to ViewRS are documented in this file.
 - **Top-left brand logo**: Replaced text `ViewRS` with the embedded transparent-background Rust-gear + mountain-sun icon (`20×20`, hover tooltip `ViewRS`).
 
 ### Added
+- **Cross-platform installers & optimizations**:
+  - Windows Inno Setup `.exe` (`ChineseSimplified.isl`) and WiX v3.14 `.msi` (zh-CN UI) installers, with GUI subsystem (`windows_subsystem = "windows"`) to suppress empty console windows on release builds.
+  - macOS Apple Silicon (`arm64`) and Intel (`x64`) `.dmg` bundles (`ViewRS.app` with generated `.icns` and ad-hoc codesign).
+  - Linux `x64` `.deb` package with `.desktop` entry, icon, and runtime `Depends`/`Recommends` declarations compatible with Ubuntu 22.04/24.04 & Debian.
+  - Switched Windows printing to `WIA.CommonDialog.ShowPhotoPrintingWizard` (`-STA` + `CREATE_NO_WINDOW`) and macOS printing to Preview-first confirmation.
 - **Repository open-source setup**: Added multi-language READMEs (`README.md`, `README.en.md`, `README.ja.md`), GitHub Actions CI & Release workflows, Dependabot config, `.gitattributes`, bilingual Issue/PR templates, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, and `CHANGELOG.md`.
 - **Cleanup**: Removed unused `assets/icons/gallery-horizontal.svg` and `assets/icons/scan.svg` icons (`21` embedded SVG icons total); dropped nightly-only options from `rustfmt.toml`; upgraded GitHub Actions to `checkout@v7`, `upload-artifact@v7`, and `download-artifact@v8`.
 

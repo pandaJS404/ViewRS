@@ -227,32 +227,33 @@ fn dispatch_to_system_print(path: &Path) -> Result<String, PrintError> {
 
 #[cfg(target_os = "macos")]
 fn dispatch_to_system_print(path: &Path) -> Result<String, PrintError> {
-    match build_lp_command(path).output() {
-        Ok(output) if output.status.success() => {
-            return Ok("已发送到系统打印队列（lp）".to_owned());
-        }
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            log::warn!("macOS lp 打印失败，回退至预览：{stderr}");
-        }
-        Err(err) => {
-            log::warn!("macOS 未找到 lp 命令，回退至预览：{err}");
-        }
-    }
-
+    // 优先打开系统「预览」供用户确认布局与打印机，避免误按 Cmd+P 直接静默出纸。
     let preview_output = build_macos_preview_command(path)
         .output()
         .map_err(|err| PrintError::CommandFailed(format!("无法打开「预览」：{err}")))?;
 
     if preview_output.status.success() {
-        Ok("未找到默认打印机，已在「预览」中打开以便打印".to_owned())
+        Ok("已在「预览」中打开，请按 Cmd+P 确认打印".to_owned())
     } else {
         let stderr = String::from_utf8_lossy(&preview_output.stderr);
-        Err(PrintError::CommandFailed(if stderr.trim().is_empty() {
+        let preview_err = if stderr.trim().is_empty() {
             "打开「预览」失败".to_owned()
         } else {
             first_line_error(&stderr)
-        }))
+        };
+        log::warn!("macOS 打开「预览」失败，尝试回退 lp：{preview_err}");
+        match build_lp_command(path).output() {
+            Ok(output) if output.status.success() => Ok("已发送到系统打印队列（lp）".to_owned()),
+            Ok(output) => {
+                let lp_err = String::from_utf8_lossy(&output.stderr);
+                Err(PrintError::CommandFailed(if lp_err.trim().is_empty() {
+                    preview_err
+                } else {
+                    first_line_error(&lp_err)
+                }))
+            }
+            Err(_) => Err(PrintError::CommandFailed(preview_err)),
+        }
     }
 }
 

@@ -79,7 +79,7 @@
 - **缩放与旋转体验**：支持光标为中心滚轮缩放（`10%`–`1000%`）、左键拖拽平移、双击 `适应 ↔ 1:1` 切换、顺/逆时针 `90°` 旋转（按 `(路径, 旋转次数)` 缓存，来回旋转秒切）。
 - **缩略图栏（`G`）**：默认收起以把最大面积留给图片；按 `G` 或点击底栏左下角按钮展开，当前图片 `2px` 强调色高亮，支持点击直达。
 - **EXIF 信息浮层（`I` / `Alt+Enter`）**：通过 `kamadak-exif` 解析并展示文件名、分辨率、体积、格式、相机型号、镜头、光圈、快门、ISO、拍摄时间与原始方向。
-- **跨平台原生打印（`Ctrl/Cmd+P`）**：后台线程零阻塞执行。Windows 通过 `$env:VIEWRS_PRINT_PATH` 调用原生 `WIA.CommonDialog.ShowPhotoPrintingWizard`「打印图片」向导（不受默认软件关联影响，无黑框闪烁，失败自动回退 `mspaint.exe /p`）；macOS 优先 `lp --`（无默认打印机回退「预览」）；Linux 优先 `lp --` 并回退 `lpr --`。旋转或非原生格式会自动导出临时 PNG 确保所见即所得。
+- **跨平台原生打印（`Ctrl/Cmd+P`）**：后台线程零阻塞执行。Windows 通过 `$env:VIEWRS_PRINT_PATH` 调用原生 `WIA.CommonDialog.ShowPhotoPrintingWizard`「打印图片」向导（不受默认软件关联影响，无黑框闪烁，失败自动回退 `mspaint.exe /p`）；macOS 优先打开系统「预览」供确认打印（避免误触直接出纸，失败回退 `lp --`）；Linux 优先 `lp --` 并回退 `lpr --`。旋转或非原生格式会自动导出临时 PNG 确保所见即所得。
 - **幻灯片、剪贴板与回收站**：`F5` 每 3 秒自动轮播；`Ctrl/Cmd+C` 复制图像像素到剪贴板；`Delete` 安全移入系统回收站 / 废纸篓并自动切到下一张。
 - **自动消失提示气泡（Toast）**：普通提示 `2.8s`、错误提示 `4.5s` 自动消失，支持点击气泡或按 `Esc` 立即关闭，多行超长报错自动清洗为单行截断。
 - **全按钮中文 Tooltip**：顶栏、窗口三键与底栏全部 20+ 图标按钮均附中文名称与快捷键提示。
@@ -124,6 +124,7 @@
    | --- | --- | --- |
    | **Windows (x64)** | `ViewRS-v*-windows-x64-setup.exe`（安装向导）<br />`ViewRS-v*-windows-x64.msi`（标准 MSI） | `ViewRS-v*-windows-x64.zip` |
    | **macOS (Apple Silicon)** | `ViewRS-v*-macos-arm64.dmg`（拖入 Applications） | `ViewRS-v*-macos-arm64.tar.gz` |
+   | **macOS (Intel)** | `ViewRS-v*-macos-x64.dmg`（拖入 Applications） | `ViewRS-v*-macos-x64.tar.gz` |
    | **Linux (x64)** | `ViewRS-v*-linux-x64.deb`（Debian / Ubuntu） | `ViewRS-v*-linux-x64.tar.gz` |
 
 2. （可选）校验 SHA-256 完整性：

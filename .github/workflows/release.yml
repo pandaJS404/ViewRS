@@ -25,6 +25,12 @@ jobs:
             artifact: linux-x64
           - os: macos-latest
             artifact: macos-arm64
+            arch: arm64
+            rust_target: ""
+          - os: macos-latest
+            artifact: macos-x64
+            arch: x64
+            rust_target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -40,11 +46,21 @@ jobs:
             libfontconfig1-dev libfreetype6-dev libvulkan-dev libasound2-dev
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.artifact }}
 
       - name: Build release binary
-        run: cargo build --release
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            cargo build --release --target "${{ matrix.rust_target }}"
+          else
+            cargo build --release
+          fi
 
       - name: Package Windows (ZIP + EXE Setup + MSI)
         if: runner.os == 'Windows'
@@ -102,14 +118,19 @@ jobs:
         shell: bash
         run: |
           TAG="${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0' }}"
+          ARCH="${{ matrix.arch }}"
+          BIN="target/release/viewrs"
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            BIN="target/${{ matrix.rust_target }}/release/viewrs"
+          fi
           NAME="ViewRS-${TAG}-${{ matrix.artifact }}"
           STAGE="dist/${NAME}"
           mkdir -p "${STAGE}"
-          cp target/release/viewrs README.md README.en.md README.ja.md TESTING.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
+          cp "${BIN}" README.md README.en.md README.ja.md TESTING.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
           tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
           (cd dist && shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
           chmod +x packaging/macos/package-dmg.sh
-          packaging/macos/package-dmg.sh "${TAG}" "arm64" "target/release/viewrs" "dist"
+          packaging/macos/package-dmg.sh "${TAG}" "${ARCH}" "${BIN}" "dist"
 
       - name: Package Linux (DEB + TAR.GZ)
         if: runner.os == 'Linux'

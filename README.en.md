@@ -77,7 +77,7 @@
 - **Smooth Zoom & Rotation**: Cursor-anchored scroll zoom (`10%`–`1000%`), left-drag panning, double-click Fit ↔ 1:1 toggle, and CW/CCW `90°` rotation cached per `(path, rotation)`.
 - **Filmstrip (`G`)**: Starts collapsed (`show_filmstrip = false`). Press `G` or click the bottom-left icon to reveal thumbnails decoded outward from the current image.
 - **EXIF Info Overlay (`I` / `Alt+Enter`)**: Displays file name, dimensions, size, format, camera, lens, aperture, shutter speed, ISO, capture time, and orientation via `kamadak-exif`.
-- **Safe Cross-Platform Printing (`Ctrl/Cmd+P`)**: Background-threaded printing with zero shell interpolation. Windows launches the native `WIA.CommonDialog.ShowPhotoPrintingWizard` dialog via `$env:VIEWRS_PRINT_PATH` (works regardless of default image association, `CREATE_NO_WINDOW`, falls back to `mspaint.exe /p`); macOS tries `lp --` then Preview; Linux tries `lp --` then `lpr --`. Rotated/non-native images are exported to a temporary PNG for WYSIWYG output.
+- **Safe Cross-Platform Printing (`Ctrl/Cmd+P`)**: Background-threaded printing with zero shell interpolation. Windows launches the native `WIA.CommonDialog.ShowPhotoPrintingWizard` dialog via `$env:VIEWRS_PRINT_PATH` (works regardless of default image association, `CREATE_NO_WINDOW`, falls back to `mspaint.exe /p`); macOS opens Preview first so you can confirm layout/printer (falls back to `lp --`); Linux tries `lp --` then `lpr --`. Rotated/non-native images are exported to a temporary PNG for WYSIWYG output.
 - **Slideshow, Clipboard & Trash**: 3-second slideshow (`F5`), clipboard image copy (`Ctrl/Cmd+C`), and Recycle Bin / Trash removal (`Delete`).
 - **Auto-Dismissing Toasts**: `2.8s` for info, `4.5s` for errors, click or press `Esc` to dismiss, sanitized single-line truncation.
 - **Complete Shortcut Tooltips**: Every top-bar, window-control, and status-bar icon button includes a descriptive tooltip with shortcut hints.
@@ -111,6 +111,7 @@
    | --- | --- | --- |
    | **Windows (x64)** | `ViewRS-v*-windows-x64-setup.exe` (Setup wizard)<br />`ViewRS-v*-windows-x64.msi` (Standard MSI) | `ViewRS-v*-windows-x64.zip` |
    | **macOS (Apple Silicon)** | `ViewRS-v*-macos-arm64.dmg` (`ViewRS.app`) | `ViewRS-v*-macos-arm64.tar.gz` |
+   | **macOS (Intel)** | `ViewRS-v*-macos-x64.dmg` (`ViewRS.app`) | `ViewRS-v*-macos-x64.tar.gz` |
    | **Linux (x64)** | `ViewRS-v*-linux-x64.deb` (Debian / Ubuntu) | `ViewRS-v*-linux-x64.tar.gz` |
 
 2. *(Optional)* Verify SHA-256 checksums using the accompanying `.sha256` files.
