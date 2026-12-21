@@ -1,11 +1,18 @@
-//! 图片文件属性、EXIF 元数据（含 GPS）、PNG AI 生成参数解析模块。
+//! 图片文件属性、EXIF 元数据（含 GPS）与多格式 AI 生成参数解析模块。
+//!
+//! 支持 PNG（`tEXt` / `zTXt` / 压缩及未压缩 `iTXt`）、JPEG / WebP / TIFF（EXIF `UserComment` / `ImageDescription`）
+//! 以及 XMP `<dc:description>` 中的常见 AI 绘图元数据。
 
 use std::fs::{self, File};
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::Path;
 use std::process::Command;
 
 use exif::{Exif, In, Reader, Tag, Value};
+use flate2::read::ZlibDecoder;
+
+/// 解压 PNG `zTXt` / 压缩 `iTXt` 的单块最大字节上限（8 MiB，防压缩炸弹）。
+const MAX_DECOMPRESSED_TEXT_BYTES: u64 = 8 * 1024 * 1024;
 
 /// EXIF GPS 地理坐标与可选海拔信息。
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +88,8 @@ pub struct ImageMetadata {
     pub taken_at: Option<String>,
     /// 原始方向说明（EXIF `Orientation`）。
     pub orientation: Option<String>,
+    /// 软件名称（EXIF `Software`）。
+    pub software: Option<String>,
     /// GPS 地理坐标（若存在）。
     pub gps: Option<GpsInfo>,
     /// AI 绘图生成元数据（若存在）。
@@ -121,16 +130,24 @@ impl ImageMetadata {
                 .get_field(Tag::Orientation, In::PRIMARY)
                 .and_then(|f| f.value.get_uint(0))
                 .map(|code| orientation_label(code as u16).to_owned());
+            meta.software = exif_text(&exif, Tag::Software);
             meta.gps = extract_gps(&exif);
+            meta.ai = extract_exif_ai_metadata(&exif, meta.software.as_deref());
         }
 
-        let is_png = format_label.eq_ignore_ascii_case("PNG")
-            || path
-                .extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("png"));
-        if is_png && let Ok(bytes) = fs::read(path) {
-            meta.ai = parse_png_ai_metadata(&bytes);
+        if let Ok(bytes) = fs::read(path) {
+            let is_png = format_label.eq_ignore_ascii_case("PNG")
+                || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                || path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+            if meta.ai.is_none() && is_png {
+                meta.ai = parse_png_ai_metadata(&bytes);
+            }
+            if meta.ai.is_none() {
+                meta.ai = parse_xmp_ai_metadata(&bytes);
+            }
         }
 
         meta
@@ -245,7 +262,7 @@ fn dms_to_decimal([deg, min, sec]: [f64; 3]) -> Option<f64> {
     val.is_finite().then_some(val)
 }
 
-/// 从 PNG 字节流中读取 `tEXt` 与未压缩 `iTXt` 块并解析常见 AI 绘图元数据。
+/// 从 PNG 字节流中读取 `tEXt`、`zTXt` 与 `iTXt`（含压缩）块并解析常见 AI 绘图元数据。
 #[must_use]
 pub fn parse_png_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
     const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -274,6 +291,10 @@ pub fn parse_png_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
             if let Some(pair) = decode_png_text(data) {
                 texts.push(pair);
             }
+        } else if chunk_type == b"zTXt" {
+            if let Some(pair) = decode_png_ztxt(data) {
+                texts.push(pair);
+            }
         } else if chunk_type == b"iTXt" {
             if let Some(pair) = decode_png_itxt(data) {
                 texts.push(pair);
@@ -287,10 +308,34 @@ pub fn parse_png_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
     interpret_ai_texts(&texts)
 }
 
+fn inflate_zlib(compressed: &[u8]) -> Option<Vec<u8>> {
+    let decoder = ZlibDecoder::new(compressed);
+    let mut out = Vec::new();
+    decoder
+        .take(MAX_DECOMPRESSED_TEXT_BYTES)
+        .read_to_end(&mut out)
+        .ok()?;
+    Some(out)
+}
+
 fn decode_png_text(data: &[u8]) -> Option<(String, String)> {
     let nul = data.iter().position(|&b| b == 0)?;
     let keyword = String::from_utf8_lossy(&data[..nul]).into_owned();
     let text = String::from_utf8_lossy(&data[nul + 1..]).trim().to_owned();
+    (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text))
+}
+
+fn decode_png_ztxt(data: &[u8]) -> Option<(String, String)> {
+    let nul = data.iter().position(|&b| b == 0)?;
+    let keyword = String::from_utf8_lossy(&data[..nul]).into_owned();
+    // compression_method (1B) + zlib stream
+    let rest = data.get(nul + 1..)?;
+    let compression_method = *rest.first()?;
+    if compression_method != 0 {
+        return None;
+    }
+    let inflated = inflate_zlib(rest.get(1..)?)?;
+    let text = String::from_utf8_lossy(&inflated).trim().to_owned();
     (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text))
 }
 
@@ -303,17 +348,138 @@ fn decode_png_itxt(data: &[u8]) -> Option<(String, String)> {
         return None;
     }
     let compression_flag = rest[0];
-    if compression_flag != 0 {
-        return None;
-    }
+    let compression_method = rest[1];
     let after_flags = rest.get(2..)?;
     // language_tag\0translated_keyword\0text
     let lang_end = after_flags.iter().position(|&b| b == 0)?;
     let after_lang = after_flags.get(lang_end + 1..)?;
     let trans_end = after_lang.iter().position(|&b| b == 0)?;
     let text_bytes = after_lang.get(trans_end + 1..)?;
-    let text = String::from_utf8_lossy(text_bytes).trim().to_owned();
+    let owned;
+    let decoded_slice = if compression_flag == 1 && compression_method == 0 {
+        owned = inflate_zlib(text_bytes)?;
+        owned.as_slice()
+    } else if compression_flag == 0 {
+        text_bytes
+    } else {
+        return None;
+    };
+    let text = String::from_utf8_lossy(decoded_slice).trim().to_owned();
     (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text))
+}
+
+/// 从 EXIF `UserComment` / `ImageDescription` 提取 AI 绘图元数据（覆盖 JPEG / WebP / PNG `eXIf` / TIFF）。
+fn extract_exif_ai_metadata(exif: &Exif, software: Option<&str>) -> Option<AiMetadata> {
+    let mut texts: Vec<(String, String)> = Vec::new();
+    if let Some(sw) = software {
+        texts.push(("Software".to_owned(), sw.to_owned()));
+    }
+    if let Some(field) = exif.get_field(Tag::UserComment, In::PRIMARY)
+        && let Some(decoded) = decode_exif_user_comment(&field.value)
+    {
+        texts.push(("UserComment".to_owned(), decoded));
+    }
+    if let Some(desc) = exif_text(exif, Tag::ImageDescription) {
+        texts.push(("Description".to_owned(), desc));
+    }
+    interpret_ai_texts(&texts)
+}
+
+/// 解码 EXIF `UserComment` 字节流（支持 `UNICODE\0` UTF-16BE/LE、`ASCII\0\0\0` 与原始 UTF-8）。
+#[must_use]
+pub fn decode_exif_user_comment(value: &Value) -> Option<String> {
+    let Value::Undefined(bytes, _) = value else {
+        return None;
+    };
+    if bytes.is_empty() {
+        return None;
+    }
+    let text = if bytes.starts_with(b"UNICODE\0") {
+        decode_utf16_auto(&bytes[8..])
+    } else if bytes.len() >= 8
+        && matches!(
+            &bytes[..8],
+            b"ASCII\0\0\0" | b"JIS\0\0\0\0\0" | b"\0\0\0\0\0\0\0\0"
+        )
+    {
+        String::from_utf8_lossy(&bytes[8..]).into_owned()
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    let trimmed = text.trim_matches('\0').trim().to_owned();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn decode_utf16_auto(bytes: &[u8]) -> String {
+    if bytes.len() < 2 {
+        return String::new();
+    }
+    let use_be = if bytes.starts_with(&[0xfe, 0xff]) {
+        true
+    } else if bytes.starts_with(&[0xff, 0xfe]) {
+        false
+    } else {
+        // 统计偶数/奇数位置零字节数判断端序（ASCII 文本在 UTF-16 中每字符含一个 0x00）
+        let even_zeros = bytes.iter().step_by(2).filter(|&&b| b == 0).count();
+        let odd_zeros = bytes.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
+        even_zeros >= odd_zeros
+    };
+    let start = if bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe]) {
+        2
+    } else {
+        0
+    };
+    let mut units = Vec::with_capacity((bytes.len() - start) / 2);
+    for pair in bytes[start..].as_chunks::<2>().0 {
+        let code = if use_be {
+            u16::from_be_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_le_bytes([pair[0], pair[1]])
+        };
+        if code == 0 {
+            continue;
+        }
+        units.push(code);
+    }
+    String::from_utf16_lossy(&units)
+}
+
+/// 从原始字节流中的 XMP `<dc:description>` 提取潜在 AI 提示词（覆盖 WebP / JPEG / PNG）。
+fn parse_xmp_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
+    const MAX_SCAN: usize = 512 * 1024;
+    let slice = if bytes.len() > MAX_SCAN {
+        // XMP 通常位于文件头部或尾部，首尾各检查 256 KiB
+        let head = &bytes[..MAX_SCAN / 2];
+        let tail = &bytes[bytes.len() - MAX_SCAN / 2..];
+        return parse_xmp_slice(head).or_else(|| parse_xmp_slice(tail));
+    } else {
+        bytes
+    };
+    parse_xmp_slice(slice)
+}
+
+fn parse_xmp_slice(bytes: &[u8]) -> Option<AiMetadata> {
+    let text = String::from_utf8_lossy(bytes);
+    let desc_start = text.find("<dc:description>")?;
+    let after = &text[desc_start..];
+    let li_start = after.find("<rdf:li")?;
+    let tag_end = after[li_start..].find('>')?;
+    let content_start = li_start + tag_end + 1;
+    let content_end = after[content_start..].find("</rdf:li>")?;
+    let raw = unescape_xml(&after[content_start..content_start + content_end]);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    interpret_ai_texts(&[("Description".to_owned(), trimmed.to_owned())])
+}
+
+fn unescape_xml(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
@@ -321,7 +487,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
         return None;
     }
 
-    // 1. Automatic1111 / Forge / SD.Next
+    // 1. Automatic1111 / Forge / reForge / SD.Next
     if let Some((_, raw)) = texts
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("parameters"))
@@ -329,16 +495,73 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
         return Some(parse_a1111_parameters(raw));
     }
 
-    // 2. NovelAI (`Comment` JSON or `Description`)
+    // 2. SwarmUI (`sui_image_params` / `generation_data`)
+    if let Some((_, raw)) = texts.iter().find(|(k, _)| {
+        k.eq_ignore_ascii_case("sui_image_params") || k.eq_ignore_ascii_case("generation_data")
+    }) {
+        let prompt = extract_json_string(raw, "prompt");
+        let negative_prompt = extract_json_string(raw, "negativeprompt")
+            .or_else(|| extract_json_string(raw, "negative_prompt"));
+        let model = extract_json_string(raw, "model");
+        let mut param_parts = Vec::new();
+        if let Some(m) = model {
+            param_parts.push(format!("Model: {m}"));
+        }
+        if let Some(steps) = extract_json_scalar(raw, "steps") {
+            param_parts.push(format!("Steps: {steps}"));
+        }
+        if let Some(cfg) =
+            extract_json_scalar(raw, "cfgscale").or_else(|| extract_json_scalar(raw, "cfg"))
+        {
+            param_parts.push(format!("CFG: {cfg}"));
+        }
+        if let Some(seed) = extract_json_scalar(raw, "seed") {
+            param_parts.push(format!("Seed: {seed}"));
+        }
+        return Some(AiMetadata {
+            source: "SwarmUI".to_owned(),
+            prompt: prompt.or_else(|| Some(raw.to_owned())),
+            negative_prompt,
+            params: (!param_parts.is_empty()).then(|| param_parts.join(" · ")),
+        });
+    }
+
+    // 3. InvokeAI (`invokeai_metadata` / `sd-metadata`)
+    if let Some((_, raw)) = texts.iter().find(|(k, _)| {
+        k.eq_ignore_ascii_case("invokeai_metadata") || k.eq_ignore_ascii_case("sd-metadata")
+    }) {
+        let prompt = extract_json_string(raw, "positive_prompt")
+            .or_else(|| extract_json_string(raw, "prompt"));
+        let negative_prompt = extract_json_string(raw, "negative_prompt");
+        let mut param_parts = Vec::new();
+        if let Some(steps) = extract_json_scalar(raw, "steps") {
+            param_parts.push(format!("Steps: {steps}"));
+        }
+        if let Some(cfg) = extract_json_scalar(raw, "cfg_scale") {
+            param_parts.push(format!("CFG: {cfg}"));
+        }
+        if let Some(seed) = extract_json_scalar(raw, "seed") {
+            param_parts.push(format!("Seed: {seed}"));
+        }
+        return Some(AiMetadata {
+            source: "InvokeAI".to_owned(),
+            prompt,
+            negative_prompt,
+            params: (!param_parts.is_empty()).then(|| param_parts.join(" · ")),
+        });
+    }
+
+    // 4. NovelAI (`Comment` JSON or `Description`)
     let software = texts
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("software"))
         .map(|(_, v)| v.as_str())
         .unwrap_or("");
+    let software_lower = software.to_ascii_lowercase();
     if let Some((_, comment)) = texts
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("comment"))
-        && (software.to_ascii_lowercase().contains("novelai")
+        && (software_lower.contains("novelai")
             || comment.contains("\"prompt\"")
             || comment.contains("\"uc\""))
     {
@@ -362,7 +585,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
         if let Some(seed) = extract_json_scalar(comment, "seed") {
             param_parts.push(format!("Seed: {seed}"));
         }
-        let source = if software.to_ascii_lowercase().contains("novelai") {
+        let source = if software_lower.contains("novelai") {
             "NovelAI"
         } else {
             "AI 生成"
@@ -375,7 +598,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
         });
     }
 
-    // 3. ComfyUI (`prompt` JSON graph)
+    // 5. ComfyUI (`prompt` JSON graph)
     if let Some((_, comfy_raw)) = texts.iter().find(|(k, _)| k.eq_ignore_ascii_case("prompt"))
         && comfy_raw.trim_start().starts_with('{')
     {
@@ -405,7 +628,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
         });
     }
 
-    // 4. ComfyUI fallback (`workflow` only)
+    // 6. ComfyUI fallback (`workflow` only)
     if texts
         .iter()
         .any(|(k, v)| k.eq_ignore_ascii_case("workflow") && v.trim_start().starts_with('{'))
@@ -416,6 +639,68 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             negative_prompt: None,
             params: Some("包含 Workflow 节点图".to_owned()),
         });
+    }
+
+    // 7. DreamStudio (`Dream`)
+    if let Some((_, raw)) = texts.iter().find(|(k, _)| k.eq_ignore_ascii_case("dream")) {
+        return Some(AiMetadata {
+            source: "DreamStudio".to_owned(),
+            prompt: Some(raw.to_owned()),
+            negative_prompt: None,
+            params: None,
+        });
+    }
+
+    // 8. 任意文本块（如 EXIF `UserComment` / `Description` / `Comment`）中内嵌 A1111 格式
+    for (_, raw) in texts {
+        if raw.contains("Negative prompt:")
+            || (raw.contains("Steps:") && (raw.contains("Sampler:") || raw.contains("Seed:")))
+        {
+            return Some(parse_a1111_parameters(raw));
+        }
+    }
+
+    // 9. Midjourney / 通用 AI 提示词启发式匹配
+    for (k, raw) in texts {
+        if k.eq_ignore_ascii_case("software") {
+            continue;
+        }
+        let lower = raw.to_ascii_lowercase();
+        if lower.contains("--ar ")
+            || lower.contains("--v ")
+            || lower.contains("--niji ")
+            || lower.contains("job id:")
+        {
+            return Some(AiMetadata {
+                source: "Midjourney".to_owned(),
+                prompt: Some(raw.to_owned()),
+                negative_prompt: None,
+                params: None,
+            });
+        }
+        if k.eq_ignore_ascii_case("description")
+            && (software_lower.contains("novelai")
+                || software_lower.contains("midjourney")
+                || software_lower.contains("comfyui")
+                || software_lower.contains("stable diffusion")
+                || software_lower.contains("flux")
+                || software_lower.contains("jimeng")
+                || software_lower.contains("liblib")
+                || software_lower.contains("firefly")
+                || software_lower.contains("dall")
+                || software_lower.contains("imagen"))
+        {
+            return Some(AiMetadata {
+                source: if software.is_empty() {
+                    "AI 生成".to_owned()
+                } else {
+                    software.to_owned()
+                },
+                prompt: Some(raw.to_owned()),
+                negative_prompt: None,
+                params: None,
+            });
+        }
     }
 
     None
@@ -654,5 +939,52 @@ mod tests {
         };
         assert_eq!(south_west.formatted_coords(), "33.86880° S, 70.66930° W");
         assert!(open_map_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn parses_compressed_png_ztxt_and_itxt_chunks() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let text = "cyberpunk street\nNegative prompt: blurry\nSteps: 20, Sampler: Euler, Seed: 7";
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(text.as_bytes()).expect("zlib write");
+        let compressed = enc.finish().expect("zlib finish");
+
+        let mut ztxt_payload = b"parameters\0\0".to_vec();
+        ztxt_payload.extend_from_slice(&compressed);
+        let ztxt_png = make_png_with_text(b"zTXt", &ztxt_payload);
+        let ai = parse_png_ai_metadata(&ztxt_png).expect("parse compressed zTXt");
+        assert_eq!(ai.source, "Stable Diffusion");
+        assert_eq!(ai.prompt.as_deref(), Some("cyberpunk street"));
+        assert_eq!(ai.negative_prompt.as_deref(), Some("blurry"));
+
+        let mut itxt_payload = b"parameters\0\x01\0\0\0".to_vec();
+        itxt_payload.extend_from_slice(&compressed);
+        let itxt_png = make_png_with_text(b"iTXt", &itxt_payload);
+        let ai2 = parse_png_ai_metadata(&itxt_png).expect("parse compressed iTXt");
+        assert_eq!(ai2.prompt.as_deref(), Some("cyberpunk street"));
+    }
+
+    #[test]
+    fn decodes_exif_user_comment_and_midjourney_text() {
+        let mut utf16 = b"UNICODE\0".to_vec();
+        for ch in "aurora lake\nNegative prompt: fog\nSteps: 30, Seed: 123".encode_utf16() {
+            utf16.extend_from_slice(&ch.to_be_bytes());
+        }
+        let decoded = decode_exif_user_comment(&Value::Undefined(utf16, 0))
+            .expect("decode utf16 user comment");
+        let ai = interpret_ai_texts(&[("UserComment".to_owned(), decoded)])
+            .expect("parse a1111 in user comment");
+        assert_eq!(ai.source, "Stable Diffusion");
+        assert_eq!(ai.prompt.as_deref(), Some("aurora lake"));
+
+        let mj = interpret_ai_texts(&[(
+            "Description".to_owned(),
+            "minimalist mountain cabin --ar 16:9 --v 6.1".to_owned(),
+        )])
+        .expect("parse midjourney description");
+        assert_eq!(mj.source, "Midjourney");
     }
 }

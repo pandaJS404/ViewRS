@@ -2,6 +2,17 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.16] - 2026-12-21
+
+### Fixed
+- **Free image dragging (`src/viewer.rs`, `src/app.rs`)**:
+  - Unlocked free panning in `Viewport::pan_by` at any zoom level (including default FitWindow and single-axis fit), keeping a `48px` minimum grab margin inside the viewport so images can never be dragged completely off-screen, while continuing to re-center strictly to `(0, 0)` when zooming back out.
+  - Added `.on_mouse_up_out` so releasing the mouse outside the window never leaves drag state stuck, ignored drag starts behind modal dialogs, and added `grab` / `grabbing` cursor feedback.
+- **Broadened AI metadata detection (`src/metadata.rs`)**:
+  - Added `flate2` zlib decompression (8 MiB cap) for PNG **`zTXt`** and **compressed `iTXt`** chunks.
+  - Added **EXIF `UserComment`** (`UNICODE\0` UTF-16BE/LE, `ASCII\0\0\0`, raw UTF-8), **`ImageDescription`**, **`Software`** (displayed in `I` info overlay), and **XMP `<dc:description>`** scanning to support JPEG / WebP / TIFF / PNG `eXIf` AI images.
+  - Added recognition for **SwarmUI**, **InvokeAI**, **DreamStudio**, **Midjourney**, and embedded A1111 parameters inside any text chunk alongside Automatic1111 / Forge / NovelAI / ComfyUI.
+
 ## [v0.2.15] - 2026-12-21
 
 ### Added

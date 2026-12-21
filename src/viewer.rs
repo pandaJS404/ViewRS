@@ -170,12 +170,23 @@ impl Viewport {
         self.clamp_pan(img_w, img_h, view_w, view_h);
     }
 
-    /// 按增量平移视图并施加边界约束，防止图片被拖出窗口丢失。
+    /// 按增量自由平移视图：允许在任意缩放倍率下拖动图片，同时保留最小抓手边距防止拖丢。
     pub fn pan_by(&mut self, dx: f32, dy: f32, img_w: f32, img_h: f32, view_w: f32, view_h: f32) {
         self.pan_x += dx;
         self.pan_y += dy;
         self.mode = FitMode::Manual;
-        self.clamp_pan(img_w, img_h, view_w, view_h);
+        self.clamp_free_pan(img_w, img_h, view_w, view_h);
+    }
+
+    /// 自由拖拽边界约束：至少保留 `48px` 图片区域位于视口内，防止图片完全拖出窗口丢失。
+    fn clamp_free_pan(&mut self, img_w: f32, img_h: f32, view_w: f32, view_h: f32) {
+        const MIN_VISIBLE_PX: f32 = 48.0;
+        let draw_w = img_w * self.zoom;
+        let draw_h = img_h * self.zoom;
+        let max_pan_x = ((draw_w + view_w) * 0.5 - MIN_VISIBLE_PX).max(0.0);
+        let max_pan_y = ((draw_h + view_h) * 0.5 - MIN_VISIBLE_PX).max(0.0);
+        self.pan_x = self.pan_x.clamp(-max_pan_x, max_pan_x);
+        self.pan_y = self.pan_y.clamp(-max_pan_y, max_pan_y);
     }
 
     /// 逐轴严格约束平移偏移：某轴绘制尺寸 <= 视口尺寸时自动钳制为 `0.0`（严格居中）。
@@ -274,12 +285,19 @@ mod tests {
     }
 
     #[test]
-    fn pan_clamp_keeps_image_inside_viewport() {
+    fn pan_allows_free_drag_and_keeps_grab_margin_visible() {
         let mut vp = Viewport::new();
         vp.reset_fit(1000.0, 800.0, 1000.0, 800.0);
+
+        // 适应窗口倍率下也支持自由拖动
+        vp.pan_by(120.0, -80.0, 1000.0, 800.0, 1000.0, 800.0);
+        assert!((vp.pan_x() - 120.0).abs() < f32::EPSILON);
+        assert!((vp.pan_y() + 80.0).abs() < f32::EPSILON);
+
+        // 极大偏移仍保留至少 48px 可见抓手边距，防止图片拖丢
         vp.pan_by(5000.0, -5000.0, 1000.0, 800.0, 1000.0, 800.0);
-        assert!((vp.pan_x() - 0.0).abs() < f32::EPSILON);
-        assert!((vp.pan_y() - 0.0).abs() < f32::EPSILON);
+        assert!((vp.pan_x() - (1000.0 - 48.0)).abs() < f32::EPSILON);
+        assert!((vp.pan_y() + (800.0 - 48.0)).abs() < f32::EPSILON);
     }
 
     #[test]

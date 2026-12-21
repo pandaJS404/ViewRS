@@ -1,6 +1,6 @@
 [package]
 name = "viewrs"
-version = "0.2.15"
+version = "0.2.16"
 edition = "2024"
 # 自定义源码可用协议（SPDX 标识: LicenseRef-MITNC-1.0）。
 # 按 MITNC-1.0 规范要求，使用 license-file 且不填写 license 字段，避免 SPDX 校验器报错。
@@ -52,6 +52,9 @@ image = { version = "0.25", default-features = false, features = [
 
 # 读取 JPEG/TIFF/PNG 等格式的 EXIF 元数据
 kamadak-exif = "0.6"
+
+# 解压 PNG zTXt 与压缩 iTXt 元数据块（已在依赖图中存在，零额外体积负担）
+flate2 = "1"
 
 # 跨平台剪贴板（复制图片像素数据）
 arboard = "3"

@@ -1026,8 +1026,14 @@ impl ViewRsApp {
             self.toggle_fit_actual(_window, cx);
             return;
         }
-        self.is_dragging = true;
-        self.last_mouse_pos = Some(event.position);
+        if self.show_print_dialog || self.show_update_dialog {
+            return;
+        }
+        if self.current_image.is_some() {
+            self.is_dragging = true;
+            self.last_mouse_pos = Some(event.position);
+            cx.notify();
+        }
     }
 
     fn on_mouse_move(
@@ -2167,6 +2173,9 @@ impl ViewRsApp {
         }
         if let Some(ref orientation) = meta.orientation {
             panel = panel.child(info_row("原始方向", orientation, palette));
+        }
+        if let Some(ref software) = meta.software {
+            panel = panel.child(info_row("软件", software, palette));
         }
 
         if let Some(ref gps) = meta.gps {
@@ -3332,7 +3341,8 @@ impl Render for ViewRsApp {
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up));
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up));
 
         if let Some(image) = self.current_image.as_ref() {
             let top_inset = if is_fullscreen {
@@ -3389,7 +3399,7 @@ impl Render for ViewRsApp {
             frame = frame.child(img(active_render_image).size_full());
 
             // 独立 Flex 画布舞台：pan_x / pan_y 为 0 时严格水平垂直居中，不再依赖易陈旧的绝对坐标。
-            let stage = div()
+            let mut stage = div()
                 .absolute()
                 .top(px(top_inset))
                 .bottom(px(bottom_inset))
@@ -3400,6 +3410,11 @@ impl Render for ViewRsApp {
                 .items_center()
                 .justify_center()
                 .child(frame);
+            stage = if self.is_dragging {
+                stage.cursor_grabbing()
+            } else {
+                stage.cursor_grab()
+            };
 
             canvas = canvas.child(stage);
         } else {
