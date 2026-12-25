@@ -8,17 +8,19 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arboard::{Clipboard, ImageData};
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, Div, ElementId, ExternalPaths, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta,
-    ScrollEvent, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img, px, rgb,
-    svg,
+    AnyElement, AnyView, App, AppContext, Bounds, Context, Div, ElementId, ElementInputHandler,
+    EntityInputHandler, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent,
+    StatefulInteractiveElement, Styled, UTF16Selection, Window, WindowControlArea,
+    canvas as gpui_canvas, div, img, px, rgb, svg,
 };
 
 use crate::actions::{
@@ -36,13 +38,15 @@ use crate::editor::{
 use crate::metadata::{ImageMetadata, open_map_url};
 use crate::print;
 use crate::scanner;
+use crate::settings::{
+    self, AppSettings, FULLSCREEN_HIDE_OPTIONS, NAV_BUTTONS_HIDE_OPTIONS,
+    SLIDESHOW_INTERVAL_OPTIONS, TransitionMode, WHEEL_ZOOM_OPTIONS,
+};
 use crate::updater::{self, UpdateInfo};
 use crate::viewer::{Viewport, ZOOM_STEP};
 
-/// 全屏模式下悬浮顶栏与底部进度条在鼠标静置后自动淡出的超时时间。
-const CHROME_IDLE_TIMEOUT: Duration = Duration::from_millis(2600);
-/// 幻灯片自动播放间隔（3 秒）。
-const SLIDESHOW_INTERVAL: Duration = Duration::from_secs(3);
+/// 切图过渡动画时长（毫秒）。
+const TRANSITION_DURATION_MS: f32 = 170.0;
 /// 普通提示自动消失时长。
 const TOAST_INFO_DURATION: Duration = Duration::from_millis(2800);
 /// 错误提示自动消失时长。
@@ -124,6 +128,15 @@ enum CropDragMode {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SettingsTab {
+    #[default]
+    Appearance,
+    Browsing,
+    Associations,
+    About,
+}
+
 pub struct ViewRsApp {
     focus_handle: FocusHandle,
     files: Vec<PathBuf>,
@@ -145,6 +158,11 @@ pub struct ViewRsApp {
     slideshow_active: bool,
     slideshow_generation: u64,
     chrome_visible: bool,
+    nav_buttons_visible: bool,
+    nav_hide_timer_active: bool,
+    transition_start: Option<Instant>,
+    transition_dir: i8,
+    transition_generation: u64,
     last_activity: Instant,
     is_dragging: bool,
     last_mouse_pos: Option<Point<Pixels>>,
@@ -188,6 +206,18 @@ pub struct ViewRsApp {
     assoc_items: Vec<ExtensionStatus>,
     assoc_selected: BTreeSet<String>,
     assoc_notice: Option<String>,
+    assoc_last_refreshed: Option<Instant>,
+    show_trash_confirm: bool,
+    show_rename_dialog: bool,
+    rename_focus: FocusHandle,
+    rename_stem: String,
+    rename_ext: String,
+    rename_cursor: usize,
+    rename_select_all: bool,
+    rename_marked_range: Option<Range<usize>>,
+    rename_error: Option<String>,
+    settings: AppSettings,
+    settings_tab: SettingsTab,
     preload_generation: u64,
 }
 
@@ -206,7 +236,14 @@ impl ViewRsApp {
         let thumb_loader = ThumbnailLoader::new(thumbs.clone(), cache.clone());
         let last_thumb_revision = thumbs.revision();
         let focus_handle = cx.focus_handle();
+        let rename_focus = cx.focus_handle();
         let viewport_size = current_viewport_size(window);
+        let settings = settings::load_settings();
+        let theme = if settings.dark_theme {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
 
         let mut app = Self {
             focus_handle,
@@ -222,13 +259,18 @@ impl ViewRsApp {
             last_thumb_revision,
             thumb_poll_generation: 0,
             viewport: Viewport::new(),
-            theme: ThemeMode::Dark,
+            theme,
             show_info: false,
-            show_checkerboard: false,
-            show_filmstrip: false,
+            show_checkerboard: settings.show_checkerboard,
+            show_filmstrip: settings.show_filmstrip,
             slideshow_active: false,
             slideshow_generation: 0,
             chrome_visible: true,
+            nav_buttons_visible: settings.nav_buttons_hide_secs == 0,
+            nav_hide_timer_active: false,
+            transition_start: None,
+            transition_dir: 0,
+            transition_generation: 0,
             last_activity: Instant::now(),
             is_dragging: false,
             last_mouse_pos: None,
@@ -244,7 +286,7 @@ impl ViewRsApp {
             print_preview_cursor: 0,
             print_preview_image: None,
             print_show_picker: false,
-            anim_playing: true,
+            anim_playing: settings.anim_auto_play,
             anim_frame_idx: 0,
             anim_generation: 0,
             available_update: None,
@@ -272,6 +314,18 @@ impl ViewRsApp {
             assoc_items: Vec::new(),
             assoc_selected: BTreeSet::new(),
             assoc_notice: None,
+            assoc_last_refreshed: None,
+            show_trash_confirm: false,
+            show_rename_dialog: false,
+            rename_focus,
+            rename_stem: String::new(),
+            rename_ext: String::new(),
+            rename_cursor: 0,
+            rename_select_all: false,
+            rename_marked_range: None,
+            rename_error: None,
+            settings,
+            settings_tab: SettingsTab::Appearance,
             preload_generation: 0,
         };
 
@@ -486,8 +540,12 @@ impl ViewRsApp {
                 self.flush_evicted_textures(cx);
                 self.metadata = Some(meta);
                 self.anim_frame_idx = 0;
-                self.anim_playing = true;
-                self.start_animation_loop(cx);
+                self.anim_playing = self.settings.anim_auto_play;
+                if self.anim_playing {
+                    self.start_animation_loop(cx);
+                } else {
+                    self.anim_generation = self.anim_generation.wrapping_add(1);
+                }
                 self.schedule_delayed_preload(cx);
             }
             Err(err) => {
@@ -589,18 +647,70 @@ impl ViewRsApp {
         .detach();
     }
 
+    fn start_image_transition(&mut self, dir: i8, cx: &mut Context<Self>) {
+        if self.settings.transition_mode == TransitionMode::None {
+            self.transition_start = None;
+            return;
+        }
+        self.transition_start = Some(Instant::now());
+        self.transition_dir = dir;
+        self.transition_generation = self.transition_generation.wrapping_add(1);
+        let generation = self.transition_generation;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let keep_going = this.update(cx, |app, cx| {
+                    if app.transition_generation != generation {
+                        return false;
+                    }
+                    let Some(started) = app.transition_start else {
+                        return false;
+                    };
+                    if started.elapsed().as_secs_f32() * 1000.0 >= TRANSITION_DURATION_MS {
+                        app.transition_start = None;
+                        cx.notify();
+                        return false;
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn step_image(&mut self, delta: isize, cx: &mut Context<Self>) {
         self.mark_active();
         if self.files.is_empty() {
             return;
         }
         let len = self.files.len() as isize;
-        let next = (self.current_index as isize + delta).rem_euclid(len) as usize;
+        let next = if self.settings.loop_navigation {
+            (self.current_index as isize + delta).rem_euclid(len) as usize
+        } else {
+            let candidate = self.current_index as isize + delta;
+            if candidate < 0 {
+                self.show_toast("已是第一张", false, cx);
+                return;
+            }
+            if candidate >= len {
+                self.show_toast("已是最后一张", false, cx);
+                return;
+            }
+            candidate as usize
+        };
         if next != self.current_index {
             self.current_index = next;
             self.rotation_turns = 0;
             self.clear_toast(cx);
             self.load_current_image(true, cx);
+            let dir = if delta >= 0 { 1 } else { -1 };
+            self.start_image_transition(dir, cx);
             cx.notify();
         }
     }
@@ -612,10 +722,12 @@ impl ViewRsApp {
         }
         let clamped = target.min(self.files.len() - 1);
         if clamped != self.current_index {
+            let dir = if clamped > self.current_index { 1 } else { -1 };
             self.current_index = clamped;
             self.rotation_turns = 0;
             self.clear_toast(cx);
             self.load_current_image(true, cx);
+            self.start_image_transition(dir, cx);
             cx.notify();
         }
     }
@@ -679,19 +791,31 @@ impl ViewRsApp {
         let generation = self.slideshow_generation;
 
         if self.slideshow_active {
+            let secs = self.settings.slideshow_interval_secs;
             self.show_toast(
-                "已开始幻灯片播放（每 3 秒自动切换，按 F5 或 Esc 停止）",
+                format!("已开始幻灯片播放（每 {secs} 秒自动切换，按 F5 或 Esc 停止）"),
                 false,
                 cx,
             );
             cx.spawn_in(window, async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(SLIDESHOW_INTERVAL).await;
+                    let wait = this
+                        .update(cx, |app, _| app.settings.slideshow_interval())
+                        .unwrap_or(Duration::from_secs(3));
+                    cx.background_executor().timer(wait).await;
                     let keep_going = this.update(cx, |app, cx| {
                         if !app.slideshow_active || app.slideshow_generation != generation {
                             return false;
                         }
                         if app.files.len() > 1 {
+                            if !app.settings.loop_navigation
+                                && app.current_index + 1 >= app.files.len()
+                            {
+                                app.slideshow_active = false;
+                                app.show_toast("幻灯片已播放完毕", false, cx);
+                                cx.notify();
+                                return false;
+                            }
                             app.step_image(1, cx);
                         }
                         true
@@ -976,7 +1100,23 @@ impl ViewRsApp {
 
     fn trash_current(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
+        if self.files.get(self.current_index).is_none() {
+            return;
+        }
+        self.show_trash_confirm = true;
+        cx.notify();
+    }
+
+    fn close_trash_confirm(&mut self, cx: &mut Context<Self>) {
+        self.show_trash_confirm = false;
+        cx.notify();
+    }
+
+    fn confirm_trash_current(&mut self, cx: &mut Context<Self>) {
+        self.show_trash_confirm = false;
+        self.mark_active();
         let Some(path) = self.files.get(self.current_index).cloned() else {
+            cx.notify();
             return;
         };
         let name = path
@@ -1012,6 +1152,581 @@ impl ViewRsApp {
                 self.show_toast(format!("移入回收站失败：{err}"), true, cx);
             }
         }
+        cx.notify();
+    }
+
+    fn open_rename_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.files.get(self.current_index) else {
+            return;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        self.mark_active();
+        self.show_trash_confirm = false;
+        self.show_assoc_dialog = false;
+        self.show_print_dialog = false;
+        self.show_export_dialog = false;
+        self.show_editor_dialog = false;
+        self.show_update_dialog = false;
+        self.rename_cursor = stem.len();
+        self.rename_stem = stem;
+        self.rename_ext = ext;
+        self.rename_select_all = true;
+        self.rename_marked_range = None;
+        self.rename_error = None;
+        self.show_rename_dialog = true;
+        window.focus(&self.rename_focus, cx);
+        cx.notify();
+    }
+
+    fn close_rename_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_rename_dialog = false;
+        self.rename_marked_range = None;
+        self.rename_error = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn confirm_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(old_path) = self.files.get(self.current_index).cloned() else {
+            self.close_rename_dialog(window, cx);
+            return;
+        };
+        let trimmed = self.rename_stem.trim();
+        if trimmed.is_empty() {
+            self.rename_error = Some("文件名不能为空".to_owned());
+            cx.notify();
+            return;
+        }
+        if trimmed.chars().any(|c| {
+            matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+        }) || trimmed.ends_with('.')
+        {
+            self.rename_error = Some("文件名不能包含非法字符或以小数点结尾".to_owned());
+            cx.notify();
+            return;
+        }
+        let parent = old_path.parent().unwrap_or_else(|| Path::new("."));
+        let new_file_name = format!("{trimmed}{}", self.rename_ext);
+        let new_path = parent.join(&new_file_name);
+        if new_path == old_path {
+            self.close_rename_dialog(window, cx);
+            return;
+        }
+        let same_ci = old_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|old_n| old_n.eq_ignore_ascii_case(&new_file_name));
+        if !same_ci && new_path.exists() {
+            self.rename_error = Some("当前目录已存在同名文件".to_owned());
+            cx.notify();
+            return;
+        }
+        if let Err(err) = std::fs::rename(&old_path, &new_path) {
+            self.rename_error = Some(format!("重命名失败：{err}"));
+            cx.notify();
+            return;
+        }
+
+        self.files[self.current_index] = new_path.clone();
+        if let Some(cur_img) = self.current_image.as_ref().cloned() {
+            self.cache
+                .insert_rotated(new_path.clone(), self.rotation_turns % 4, cur_img);
+        }
+        if let Some(thumb) = self.thumbs.get(&old_path) {
+            self.thumbs.insert(new_path.clone(), thumb);
+        }
+        self.cache.invalidate_path(&old_path);
+        self.thumbs.invalidate_path(&old_path);
+        if let Some(meta) = self.metadata.as_mut() {
+            meta.file_name = new_file_name.clone();
+        }
+        self.close_rename_dialog(window, cx);
+        self.show_toast(format!("已重命名为：{new_file_name}"), false, cx);
+    }
+
+    fn on_rename_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.show_rename_dialog {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        let cmd_or_ctrl = if cfg!(target_os = "macos") {
+            mods.platform
+        } else {
+            mods.control
+        };
+
+        if key == "escape" {
+            self.close_rename_dialog(window, cx);
+            return;
+        }
+        if key == "enter" {
+            if self.rename_marked_range.is_none() {
+                self.confirm_rename(window, cx);
+            }
+            return;
+        }
+        if cmd_or_ctrl && key.eq_ignore_ascii_case("a") {
+            self.rename_select_all = true;
+            self.rename_cursor = self.rename_stem.len();
+            cx.notify();
+            return;
+        }
+        if cmd_or_ctrl && key.eq_ignore_ascii_case("c") {
+            if let Ok(mut cb) = Clipboard::new() {
+                let _ = cb.set_text(self.rename_stem.clone());
+            }
+            return;
+        }
+        if cmd_or_ctrl && key.eq_ignore_ascii_case("v") {
+            if let Ok(mut cb) = Clipboard::new()
+                && let Ok(text) = cb.get_text()
+            {
+                let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                if !clean.is_empty() {
+                    self.rename_insert_text(&clean);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if self.rename_marked_range.is_some() {
+            return;
+        }
+        match key {
+            "backspace" => {
+                if self.rename_select_all {
+                    self.rename_stem.clear();
+                    self.rename_cursor = 0;
+                    self.rename_select_all = false;
+                } else if self.rename_cursor > 0 {
+                    let prev = prev_char_boundary(&self.rename_stem, self.rename_cursor);
+                    self.rename_stem.drain(prev..self.rename_cursor);
+                    self.rename_cursor = prev;
+                }
+                self.rename_error = None;
+                cx.notify();
+            }
+            "delete" => {
+                if self.rename_select_all {
+                    self.rename_stem.clear();
+                    self.rename_cursor = 0;
+                    self.rename_select_all = false;
+                } else if self.rename_cursor < self.rename_stem.len() {
+                    let next = next_char_boundary(&self.rename_stem, self.rename_cursor);
+                    self.rename_stem.drain(self.rename_cursor..next);
+                }
+                self.rename_error = None;
+                cx.notify();
+            }
+            "left" => {
+                if self.rename_select_all {
+                    self.rename_select_all = false;
+                    self.rename_cursor = 0;
+                } else {
+                    self.rename_cursor = prev_char_boundary(&self.rename_stem, self.rename_cursor);
+                }
+                cx.notify();
+            }
+            "right" => {
+                if self.rename_select_all {
+                    self.rename_select_all = false;
+                    self.rename_cursor = self.rename_stem.len();
+                } else {
+                    self.rename_cursor = next_char_boundary(&self.rename_stem, self.rename_cursor);
+                }
+                cx.notify();
+            }
+            "home" => {
+                self.rename_select_all = false;
+                self.rename_cursor = 0;
+                cx.notify();
+            }
+            "end" => {
+                self.rename_select_all = false;
+                self.rename_cursor = self.rename_stem.len();
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn rename_insert_text(&mut self, text: &str) {
+        if self.rename_select_all {
+            self.rename_stem.clear();
+            self.rename_cursor = 0;
+            self.rename_select_all = false;
+        }
+        let pos = self.rename_cursor.min(self.rename_stem.len());
+        self.rename_stem.insert_str(pos, text);
+        self.rename_cursor = pos + text.len();
+        self.rename_error = None;
+    }
+
+    fn render_trash_confirm_dialog(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let overlay_bg = match self.theme {
+            ThemeMode::Dark => gpui::rgba(0x000000b0),
+            ThemeMode::Light => gpui::rgba(0x00000055),
+        };
+        let file_name = self
+            .files
+            .get(self.current_index)
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("当前图片")
+            .to_owned();
+
+        div()
+            .id("trash-confirm-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(overlay_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("trash-confirm-panel")
+                    .w(px(400.0))
+                    .rounded_xl()
+                    .bg(rgb(palette.surface_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .px_6()
+                    .py_5()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(palette.text_primary))
+                                    .child("移入回收站"),
+                            )
+                            .child(
+                                div()
+                                    .id("trash-confirm-close")
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .rounded_md()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_trash_confirm(cx);
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path("icons/x.svg")
+                                            .size(px(14.0))
+                                            .text_color(rgb(palette.text_muted)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(palette.text_primary))
+                            .child(format!("确定将「{file_name}」移入系统回收站？")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("trash-confirm-cancel")
+                                    .h(px(34.0))
+                                    .px_4()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .bg(rgb(palette.canvas_bg))
+                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(rgb(palette.text_primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_trash_confirm(cx);
+                                    }))
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("trash-confirm-ok")
+                                    .h(px(34.0))
+                                    .px_4()
+                                    .rounded_lg()
+                                    .bg(rgb(0xd93025))
+                                    .hover(move |s| s.opacity(0.9))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(0xffffff))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_trash_current(cx);
+                                    }))
+                                    .child("移入回收站"),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_rename_dialog(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let primary_fg = match self.theme {
+            ThemeMode::Dark => 0x131314,
+            ThemeMode::Light => 0xffffff,
+        };
+        let overlay_bg = match self.theme {
+            ThemeMode::Dark => gpui::rgba(0x000000b0),
+            ThemeMode::Light => gpui::rgba(0x00000055),
+        };
+        let focus = self.rename_focus.clone();
+        let entity = cx.entity();
+        let cursor = self.rename_cursor.min(self.rename_stem.len());
+        let before = self.rename_stem[..cursor].to_owned();
+        let after = self.rename_stem[cursor..].to_owned();
+        let select_all = self.rename_select_all && !self.rename_stem.is_empty();
+
+        let text_display = if select_all {
+            div().flex().items_center().min_w_0().child(
+                div()
+                    .px(px(2.0))
+                    .rounded(px(3.0))
+                    .bg(rgb(palette.active_bg))
+                    .text_xs()
+                    .text_color(rgb(palette.accent))
+                    .child(self.rename_stem.clone()),
+            )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.text_primary))
+                        .child(before),
+                )
+                .child(div().w(px(1.5)).h(px(15.0)).bg(rgb(palette.accent)))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.text_primary))
+                        .child(after),
+                )
+        };
+
+        let input_box = div()
+            .id("rename-input-box")
+            .track_focus(&self.rename_focus)
+            .on_key_down(cx.listener(Self::on_rename_key_down))
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(36.0))
+            .px_3()
+            .rounded_lg()
+            .bg(rgb(palette.canvas_bg))
+            .border_1()
+            .border_color(rgb(palette.accent))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| {
+                    this.rename_select_all = false;
+                    this.rename_cursor = this.rename_stem.len();
+                    w.focus(&this.rename_focus, cx);
+                    cx.notify();
+                }),
+            )
+            .child(text_display)
+            .child(
+                gpui_canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, entity.clone()),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+
+        let mut panel = div()
+            .id("rename-dialog-panel")
+            .w(px(460.0))
+            .rounded_xl()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .px_6()
+            .py_5()
+            .flex()
+            .flex_col()
+            .gap_3p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.text_primary))
+                            .child("重命名"),
+                    )
+                    .child(
+                        div()
+                            .id("rename-close-btn")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.close_rename_dialog(w, cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .size(px(14.0))
+                                    .text_color(rgb(palette.text_muted)),
+                            ),
+                    ),
+            )
+            .child(
+                div().flex().items_center().gap_2().child(input_box).child(
+                    div()
+                        .h(px(36.0))
+                        .px_3()
+                        .rounded_lg()
+                        .bg(rgb(palette.canvas_bg))
+                        .border_1()
+                        .border_color(rgb(palette.border_color))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.text_muted))
+                        .child(self.rename_ext.clone()),
+                ),
+            );
+
+        if let Some(ref err) = self.rename_error {
+            panel = panel.child(div().text_xs().text_color(rgb(0xf28b82)).child(err.clone()));
+        }
+
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(
+                    div()
+                        .id("rename-cancel-btn")
+                        .h(px(34.0))
+                        .px_4()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(palette.border_color))
+                        .bg(rgb(palette.canvas_bg))
+                        .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(rgb(palette.text_primary))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.close_rename_dialog(w, cx);
+                        }))
+                        .child("取消"),
+                )
+                .child(
+                    div()
+                        .id("rename-confirm-btn")
+                        .h(px(34.0))
+                        .px_5()
+                        .rounded_lg()
+                        .bg(rgb(palette.accent))
+                        .hover(move |s| s.opacity(0.9))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(primary_fg))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.confirm_rename(w, cx);
+                        }))
+                        .child("确定"),
+                ),
+        );
+
+        div()
+            .id("rename-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(overlay_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(panel)
     }
 
     fn set_fit_window(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1109,6 +1824,14 @@ impl ViewRsApp {
             self.close_update_dialog(cx);
             return;
         }
+        if self.show_rename_dialog {
+            self.close_rename_dialog(window, cx);
+            return;
+        }
+        if self.show_trash_confirm {
+            self.close_trash_confirm(cx);
+            return;
+        }
         if self.show_assoc_dialog {
             self.close_assoc_dialog(cx);
             return;
@@ -1129,8 +1852,21 @@ impl ViewRsApp {
         }
     }
 
+    fn has_modal_dialog(&self) -> bool {
+        self.show_print_dialog
+            || self.show_update_dialog
+            || self.show_export_dialog
+            || self.show_editor_dialog
+            || self.show_assoc_dialog
+            || self.show_trash_confirm
+            || self.show_rename_dialog
+    }
+
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
+        if self.has_modal_dialog() {
+            return;
+        }
         let Some(image) = self.current_image.as_ref() else {
             return;
         };
@@ -1143,11 +1879,21 @@ impl ViewRsApp {
         if delta_y.abs() < f32::EPSILON {
             return;
         }
-        let factor = if delta_y > 0.0 {
-            1.12_f32
+        let ctrl_or_cmd = if cfg!(target_os = "macos") {
+            event.modifiers.platform
         } else {
-            1.0 / 1.12_f32
+            event.modifiers.control
         };
+        if ctrl_or_cmd {
+            if delta_y > 0.0 {
+                self.step_image(-1, cx);
+            } else {
+                self.step_image(1, cx);
+            }
+            return;
+        }
+        let step = self.settings.wheel_zoom_factor();
+        let factor = if delta_y > 0.0 { step } else { 1.0 / step };
         let stage_cursor_y =
             (f32::from(event.position.y) - stage_top).clamp(0.0, self.viewport_size.1);
         self.viewport.zoom_at(
@@ -1165,20 +1911,22 @@ impl ViewRsApp {
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.mark_active();
-        if event.click_count >= 2 && self.current_image.is_some() {
-            self.toggle_fit_actual(_window, cx);
+        if self.has_modal_dialog() {
             return;
         }
-        if self.show_print_dialog
-            || self.show_update_dialog
-            || self.show_export_dialog
-            || self.show_editor_dialog
-            || self.show_assoc_dialog
-        {
+        if !window.is_fullscreen() && f32::from(event.position.y) < 52.0 {
+            return;
+        }
+        if self.show_info {
+            self.show_info = false;
+            cx.notify();
+        }
+        if event.click_count >= 2 && self.current_image.is_some() {
+            self.toggle_fit_actual(window, cx);
             return;
         }
         if self.current_image.is_some() {
@@ -1196,6 +1944,9 @@ impl ViewRsApp {
     ) {
         let was_hidden = !self.chrome_visible;
         self.mark_active();
+        if !self.has_modal_dialog() {
+            self.wake_nav_buttons(cx);
+        }
         if self.is_dragging
             && let (Some(prev), Some(image)) = (self.last_mouse_pos, self.current_image.as_ref())
         {
@@ -1365,6 +2116,88 @@ impl ViewRsApp {
         .detach();
     }
 
+    fn wake_nav_buttons(&mut self, cx: &mut Context<Self>) {
+        if self.files.len() <= 1 {
+            return;
+        }
+        let was_hidden = !self.nav_buttons_visible;
+        self.nav_buttons_visible = true;
+        if was_hidden {
+            cx.notify();
+        }
+        if self.settings.nav_buttons_hide_timeout().is_none() || self.nav_hide_timer_active {
+            return;
+        }
+        self.nav_hide_timer_active = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let remaining = this
+                    .update(cx, |app, cx| {
+                        let Some(timeout) = app.settings.nav_buttons_hide_timeout() else {
+                            app.nav_buttons_visible = true;
+                            app.nav_hide_timer_active = false;
+                            return None;
+                        };
+                        let elapsed = app.last_activity.elapsed();
+                        if elapsed >= timeout {
+                            app.nav_buttons_visible = false;
+                            app.nav_hide_timer_active = false;
+                            cx.notify();
+                            None
+                        } else {
+                            Some(timeout - elapsed)
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                let Some(wait) = remaining else {
+                    break;
+                };
+                cx.background_executor().timer(wait).await;
+            }
+        })
+        .detach();
+    }
+
+    fn persist_settings(&mut self) {
+        self.settings.dark_theme = self.theme == ThemeMode::Dark;
+        self.settings.show_checkerboard = self.show_checkerboard;
+        self.settings.show_filmstrip = self.show_filmstrip;
+        settings::save_settings(self.settings);
+    }
+
+    fn reset_settings_to_default(&mut self, cx: &mut Context<Self>) {
+        self.settings = AppSettings::default();
+        self.theme = ThemeMode::Dark;
+        self.show_checkerboard = self.settings.show_checkerboard;
+        self.show_filmstrip = self.settings.show_filmstrip;
+        settings::save_settings(self.settings);
+        self.show_toast("已恢复默认设置", false, cx);
+        cx.notify();
+    }
+
+    fn ensure_assoc_cache_loaded(&mut self, cx: &mut Context<Self>) {
+        if !self.assoc_items.is_empty()
+            && self
+                .assoc_last_refreshed
+                .is_some_and(|t| t.elapsed() < associations::ASSOC_CACHE_TTL)
+        {
+            return;
+        }
+        if let Some(cached) = associations::load_cached_associations(associations::ASSOC_CACHE_TTL)
+        {
+            self.assoc_selected = cached
+                .iter()
+                .filter(|item| item.registered || item.is_default)
+                .map(|item| item.ext.to_owned())
+                .collect();
+            self.assoc_items = cached;
+            self.assoc_last_refreshed = Some(Instant::now());
+            return;
+        }
+        self.refresh_associations(cx);
+    }
+
     fn open_assoc_dialog(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
         self.show_print_dialog = false;
@@ -1373,7 +2206,10 @@ impl ViewRsApp {
         self.show_update_dialog = false;
         self.show_assoc_dialog = true;
         self.assoc_notice = None;
-        self.refresh_associations(cx);
+        if self.settings_tab == SettingsTab::Associations {
+            self.ensure_assoc_cache_loaded(cx);
+        }
+        cx.notify();
     }
 
     fn close_assoc_dialog(&mut self, cx: &mut Context<Self>) {
@@ -1397,12 +2233,14 @@ impl ViewRsApp {
                 app.assoc_loading = false;
                 match result {
                     Ok(items) => {
+                        associations::save_cached_associations(&items);
                         app.assoc_selected = items
                             .iter()
                             .filter(|item| item.registered || item.is_default)
                             .map(|item| item.ext.to_owned())
                             .collect();
                         app.assoc_items = items;
+                        app.assoc_last_refreshed = Some(Instant::now());
                     }
                     Err(err) => {
                         app.show_toast(err, true, cx);
@@ -1437,12 +2275,14 @@ impl ViewRsApp {
                 match outcome {
                     Ok((report, refreshed)) => {
                         if let Some(items) = refreshed {
+                            associations::save_cached_associations(&items);
                             app.assoc_selected = items
                                 .iter()
                                 .filter(|item| item.registered || item.is_default)
                                 .map(|item| item.ext.to_owned())
                                 .collect();
                             app.assoc_items = items;
+                            app.assoc_last_refreshed = Some(Instant::now());
                         }
                         let msg = if report.registered_count == 0 {
                             format!("已取消 {} 项格式关联", report.unregistered_count)
@@ -1492,13 +2332,13 @@ impl ViewRsApp {
             ThemeMode::Dark => gpui::rgba(0x000000b0),
             ThemeMode::Light => gpui::rgba(0x00000055),
         };
-        let total = self.assoc_items.len();
-        let selected_count = self.assoc_selected.len();
         let theme_icon = match self.theme {
             ThemeMode::Dark => "icons/moon.svg",
             ThemeMode::Light => "icons/sun.svg",
         };
         let is_dark = self.theme == ThemeMode::Dark;
+        let active_tab = self.settings_tab;
+        let has_update = self.available_update.is_some();
 
         let switch_pill =
             |id: &'static str,
@@ -1510,6 +2350,7 @@ impl ViewRsApp {
                     .h(px(20.0))
                     .px(px(2.0))
                     .rounded_full()
+                    .flex_shrink_0()
                     .cursor_pointer()
                     .bg(rgb(if on { palette.accent } else { palette.track_bg }))
                     .flex()
@@ -1529,549 +2370,1196 @@ impl ViewRsApp {
 
         let cell_divider = || div().mx_4().h(px(1.0)).bg(rgb(palette.border_color));
 
-        // Group 1: 外观与显示 (Cell Group)
-        let appearance_group = div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .child(
-                div()
-                    .px_1()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(palette.text_muted))
-                    .child("外观与显示"),
-            )
-            .child(
-                div()
-                    .rounded_xl()
-                    .bg(rgb(palette.surface_bg))
-                    .border_1()
-                    .border_color(rgb(palette.border_color))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    // Cell 1: 主题
-                    .child(
-                        div()
-                            .h(px(46.0))
-                            .px_4()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(
-                                        svg()
-                                            .path(theme_icon)
-                                            .size(px(15.0))
-                                            .text_color(rgb(palette.text_muted)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(palette.text_primary))
-                                            .child("主题"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(palette.text_muted))
-                                            .child("L"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .p(px(2.0))
-                                    .rounded_lg()
-                                    .bg(rgb(palette.canvas_bg))
-                                    .border_1()
-                                    .border_color(rgb(palette.border_color))
-                                    .child(
-                                        div()
-                                            .id("settings-theme-dark")
-                                            .h(px(24.0))
-                                            .px_3()
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .bg(rgb(if is_dark {
-                                                palette.active_bg
-                                            } else {
-                                                palette.canvas_bg
-                                            }))
-                                            .text_xs()
-                                            .font_weight(if is_dark {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(rgb(if is_dark {
-                                                palette.accent
-                                            } else {
-                                                palette.text_muted
-                                            }))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.theme = ThemeMode::Dark;
-                                                cx.notify();
-                                            }))
-                                            .child("深色"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("settings-theme-light")
-                                            .h(px(24.0))
-                                            .px_3()
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .bg(rgb(if !is_dark {
-                                                palette.active_bg
-                                            } else {
-                                                palette.canvas_bg
-                                            }))
-                                            .text_xs()
-                                            .font_weight(if !is_dark {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(rgb(if !is_dark {
-                                                palette.accent
-                                            } else {
-                                                palette.text_muted
-                                            }))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.theme = ThemeMode::Light;
-                                                cx.notify();
-                                            }))
-                                            .child("浅色"),
-                                    ),
-                            ),
-                    )
-                    .child(cell_divider())
-                    // Cell 2: 透明底纹
-                    .child(
-                        div()
-                            .h(px(46.0))
-                            .px_4()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(
-                                        svg()
-                                            .path("icons/grid-2x2.svg")
-                                            .size(px(15.0))
-                                            .text_color(rgb(palette.text_muted)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(palette.text_primary))
-                                            .child("透明底纹"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(palette.text_muted))
-                                            .child("T"),
-                                    ),
-                            )
-                            .child(switch_pill(
-                                "settings-checker-toggle",
-                                self.show_checkerboard,
-                                |this, _, cx| {
-                                    this.show_checkerboard = !this.show_checkerboard;
-                                    cx.notify();
-                                },
-                            )),
-                    )
-                    .child(cell_divider())
-                    // Cell 3: 底部缩略图栏
-                    .child(
-                        div()
-                            .h(px(46.0))
-                            .px_4()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(
-                                        svg()
-                                            .path("icons/images.svg")
-                                            .size(px(15.0))
-                                            .text_color(rgb(palette.text_muted)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(palette.text_primary))
-                                            .child("底部缩略图栏"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(palette.text_muted))
-                                            .child("G"),
-                                    ),
-                            )
-                            .child(switch_pill(
-                                "settings-filmstrip-toggle",
-                                self.show_filmstrip,
-                                |this, w, cx| {
-                                    this.show_filmstrip = !this.show_filmstrip;
-                                    if this.show_filmstrip && this.files.len() >= 2 {
-                                        this.thumb_loader.schedule(&this.files, this.current_index);
-                                        this.start_thumb_watcher(w, cx);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                    ),
-            );
-
-        // Group 2: 默认应用 (Cell Group)
-        let mut grid = div()
-            .id("assoc-grid-scroll")
-            .max_h(px(236.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .pr_1();
-
-        if self.assoc_loading && self.assoc_items.is_empty() {
-            grid = grid.child(
-                div()
-                    .w_full()
-                    .py_5()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(rgb(palette.text_muted))
-                    .child("正在读取系统文件关联…"),
-            );
-        } else {
-            for (idx, item) in self.assoc_items.iter().enumerate() {
-                let checked = self.assoc_selected.contains(item.ext);
-                let ext_owned = item.ext.to_owned();
-                let handler_color = if item.is_default {
-                    palette.accent
+        let nav_item = |id: &'static str,
+                        tab: SettingsTab,
+                        icon: &'static str,
+                        label: &'static str,
+                        show_dot: bool| {
+            let selected = active_tab == tab;
+            let mut row = div()
+                .id(id)
+                .h(px(36.0))
+                .px_3()
+                .rounded_lg()
+                .cursor_pointer()
+                .bg(rgb(if selected {
+                    palette.active_bg
                 } else {
-                    palette.text_muted
-                };
-
-                grid = grid.child(
+                    palette.surface_bg
+                }))
+                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                .flex()
+                .items_center()
+                .justify_between()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings_tab = tab;
+                    if tab == SettingsTab::Associations {
+                        this.ensure_assoc_cache_loaded(cx);
+                    }
+                    cx.notify();
+                }))
+                .child(
                     div()
-                        .id(("assoc-item", idx))
-                        .w(px(258.0))
-                        .px_3()
-                        .py_1p5()
-                        .rounded_lg()
-                        .cursor_pointer()
-                        .bg(rgb(if checked {
-                            palette.active_bg
-                        } else {
-                            palette.canvas_bg
-                        }))
-                        .border_1()
-                        .border_color(rgb(if checked {
-                            palette.accent
-                        } else {
-                            palette.border_color
-                        }))
-                        .hover(move |s| s.bg(rgb(palette.hover_bg)))
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.assoc_selected.contains(&ext_owned) {
-                                this.assoc_selected.remove(&ext_owned);
-                            } else {
-                                this.assoc_selected.insert(ext_owned.clone());
-                            }
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .w(px(15.0))
-                                        .h(px(15.0))
-                                        .rounded(px(4.0))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(rgb(if checked {
-                                            palette.accent
-                                        } else {
-                                            palette.surface_bg
-                                        }))
-                                        .border_1()
-                                        .border_color(rgb(if checked {
-                                            palette.accent
-                                        } else {
-                                            palette.border_color
-                                        }))
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(primary_fg))
-                                        .child(if checked { "✓" } else { "" }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(palette.text_primary))
-                                        .child(format!(".{}", item.ext)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(palette.text_muted))
-                                        .child(item.format_label),
-                                ),
-                        )
+                        .gap_2p5()
+                        .child(svg().path(icon).size(px(15.0)).text_color(rgb(if selected {
+                            palette.accent
+                        } else {
+                            palette.text_muted
+                        })))
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(handler_color))
-                                .truncate()
-                                .max_w(px(92.0))
-                                .child(item.current_handler.clone()),
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(rgb(if selected {
+                                    palette.accent
+                                } else {
+                                    palette.text_primary
+                                }))
+                                .child(label),
                         ),
                 );
+            if show_dot {
+                row = row.child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(rgb(palette.accent)),
+                );
             }
-        }
+            row
+        };
 
-        let quick_btn =
-            |id: &'static str,
-             label: &'static str,
-             on_click: fn(&mut ViewRsApp, &mut Context<ViewRsApp>)| {
-                div()
-                    .id(id)
-                    .h(px(24.0))
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgb(palette.canvas_bg))
-                    .border_1()
-                    .border_color(rgb(palette.border_color))
-                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(rgb(palette.text_primary))
-                    .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
-                    .child(label)
-            };
-
-        let mut assoc_card = div()
-            .rounded_xl()
+        let sidebar = div()
+            .w(px(184.0))
+            .flex_shrink_0()
+            .h_full()
             .bg(rgb(palette.surface_bg))
-            .border_1()
+            .border_r_1()
             .border_color(rgb(palette.border_color))
-            .overflow_hidden()
             .flex()
             .flex_col()
             .child(
                 div()
-                    .h(px(44.0))
+                    .h(px(52.0))
                     .px_4()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .gap_2p5()
+                    .child(img("app-icon.png").w(px(18.0)).h(px(18.0)).flex_shrink_0())
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.text_primary))
+                            .child("设置"),
+                    ),
+            )
+            .child(
+                div()
+                    .px_2p5()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(nav_item(
+                        "settings-tab-appearance",
+                        SettingsTab::Appearance,
+                        theme_icon,
+                        "外观与显示",
+                        false,
+                    ))
+                    .child(nav_item(
+                        "settings-tab-browsing",
+                        SettingsTab::Browsing,
+                        "icons/play.svg",
+                        "浏览与播放",
+                        false,
+                    ))
+                    .child(nav_item(
+                        "settings-tab-assoc",
+                        SettingsTab::Associations,
+                        "icons/file-image.svg",
+                        "默认应用",
+                        false,
+                    ))
+                    .child(nav_item(
+                        "settings-tab-about",
+                        SettingsTab::About,
+                        "icons/info.svg",
+                        "关于与更新",
+                        has_update,
+                    )),
+            )
+            .child(
+                div()
+                    .mt_auto()
+                    .px_4()
+                    .py_3()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child(format!("ViewRS v{}", updater::CURRENT_VERSION)),
+            );
+
+        let page_title = match active_tab {
+            SettingsTab::Appearance => "外观与显示",
+            SettingsTab::Browsing => "浏览与播放",
+            SettingsTab::Associations => "默认应用",
+            SettingsTab::About => "关于与更新",
+        };
+
+        let mut content = div()
+            .id("settings-scroll-body")
+            .flex_1()
+            .overflow_y_scroll()
+            .px_6()
+            .py_5()
+            .flex()
+            .flex_col()
+            .gap_4();
+
+        match active_tab {
+            SettingsTab::Appearance => {
+                // Fullscreen hide chips
+                let mut fs_chips = div().flex().items_center().gap_1p5();
+                for (i, &secs) in FULLSCREEN_HIDE_OPTIONS.iter().enumerate() {
+                    let selected = self.settings.fullscreen_hide_secs == secs;
+                    let label = if secs == 0 {
+                        "常驻".to_owned()
+                    } else {
+                        format!("{secs}秒")
+                    };
+                    fs_chips = fs_chips.child(
+                        div()
+                            .id(("settings-fshide", i))
+                            .h(px(26.0))
+                            .px_2p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgb(if selected {
+                                palette.active_bg
+                            } else {
+                                palette.canvas_bg
+                            }))
+                            .border_1()
+                            .border_color(rgb(if selected {
+                                palette.accent
+                            } else {
+                                palette.border_color
+                            }))
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if selected {
+                                palette.accent
+                            } else {
+                                palette.text_primary
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.fullscreen_hide_secs = secs;
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .child(label),
+                    );
+                }
+
+                // Nav buttons hide chips
+                let mut nav_chips = div().flex().items_center().gap_1p5();
+                for (i, &secs) in NAV_BUTTONS_HIDE_OPTIONS.iter().enumerate() {
+                    let selected = self.settings.nav_buttons_hide_secs == secs;
+                    let label = if secs == 0 {
+                        "常驻".to_owned()
+                    } else {
+                        format!("{secs}秒")
+                    };
+                    nav_chips = nav_chips.child(
+                        div()
+                            .id(("settings-navhide", i))
+                            .h(px(26.0))
+                            .px_2p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgb(if selected {
+                                palette.active_bg
+                            } else {
+                                palette.canvas_bg
+                            }))
+                            .border_1()
+                            .border_color(rgb(if selected {
+                                palette.accent
+                            } else {
+                                palette.border_color
+                            }))
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if selected {
+                                palette.accent
+                            } else {
+                                palette.text_primary
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.nav_buttons_hide_secs = secs;
+                                this.nav_buttons_visible = secs == 0;
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .child(label),
+                    );
+                }
+
+                content = content
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_2p5()
+                            .flex_col()
+                            .gap_1p5()
                             .child(
-                                svg()
-                                    .path("icons/file-image.svg")
-                                    .size(px(15.0))
-                                    .text_color(rgb(palette.text_muted)),
+                                div()
+                                    .px_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.text_muted))
+                                    .child("界面外观"),
                             )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(palette.text_primary))
-                                    .child("按类型设置默认打开"),
+                                    .rounded_xl()
+                                    .bg(rgb(palette.surface_bg))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path(theme_icon)
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("主题"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(palette.text_muted))
+                                                            .child("L"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .p(px(2.0))
+                                                    .rounded_lg()
+                                                    .bg(rgb(palette.canvas_bg))
+                                                    .border_1()
+                                                    .border_color(rgb(palette.border_color))
+                                                    .child(
+                                                        div()
+                                                            .id("settings-theme-dark")
+                                                            .h(px(24.0))
+                                                            .px_3()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .bg(rgb(if is_dark {
+                                                                palette.active_bg
+                                                            } else {
+                                                                palette.canvas_bg
+                                                            }))
+                                                            .text_xs()
+                                                            .font_weight(if is_dark {
+                                                                FontWeight::MEDIUM
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            })
+                                                            .text_color(rgb(if is_dark {
+                                                                palette.accent
+                                                            } else {
+                                                                palette.text_muted
+                                                            }))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.theme = ThemeMode::Dark;
+                                                                    this.persist_settings();
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child("深色"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("settings-theme-light")
+                                                            .h(px(24.0))
+                                                            .px_3()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .bg(rgb(if !is_dark {
+                                                                palette.active_bg
+                                                            } else {
+                                                                palette.canvas_bg
+                                                            }))
+                                                            .text_xs()
+                                                            .font_weight(if !is_dark {
+                                                                FontWeight::MEDIUM
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            })
+                                                            .text_color(rgb(if !is_dark {
+                                                                palette.accent
+                                                            } else {
+                                                                palette.text_muted
+                                                            }))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.theme = ThemeMode::Light;
+                                                                    this.persist_settings();
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child("浅色"),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(cell_divider())
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/grid-2x2.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("透明底纹"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(palette.text_muted))
+                                                            .child("T"),
+                                                    ),
+                                            )
+                                            .child(switch_pill(
+                                                "settings-checker-toggle",
+                                                self.show_checkerboard,
+                                                |this, _, cx| {
+                                                    this.show_checkerboard =
+                                                        !this.show_checkerboard;
+                                                    this.persist_settings();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(cell_divider())
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/images.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("底部缩略图栏"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(palette.text_muted))
+                                                            .child("G"),
+                                                    ),
+                                            )
+                                            .child(switch_pill(
+                                                "settings-filmstrip-toggle",
+                                                self.show_filmstrip,
+                                                |this, w, cx| {
+                                                    this.show_filmstrip = !this.show_filmstrip;
+                                                    this.persist_settings();
+                                                    if this.show_filmstrip && this.files.len() >= 2
+                                                    {
+                                                        this.thumb_loader.schedule(
+                                                            &this.files,
+                                                            this.current_index,
+                                                        );
+                                                        this.start_thumb_watcher(w, cx);
+                                                    }
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
                             ),
                     )
                     .child(
                         div()
                             .flex()
-                            .items_center()
+                            .flex_col()
                             .gap_1p5()
-                            .child(quick_btn("assoc-common-btn", "常用", |this, cx| {
-                                this.assoc_selected = associations::common_extensions();
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.text_muted))
+                                    .child("全屏模式"),
+                            )
+                            .child(
+                                div()
+                                    .rounded_xl()
+                                    .bg(rgb(palette.surface_bg))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/chevron-right.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("左右切换按钮自动隐藏"),
+                                                    ),
+                                            )
+                                            .child(nav_chips),
+                                    )
+                                    .child(cell_divider())
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/maximize.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("全屏工具栏自动隐藏"),
+                                                    ),
+                                            )
+                                            .child(fs_chips),
+                                    ),
+                            ),
+                    );
+            }
+            SettingsTab::Browsing => {
+                // Slideshow interval chips
+                let mut slide_chips = div().flex().items_center().gap_1p5();
+                for (i, &secs) in SLIDESHOW_INTERVAL_OPTIONS.iter().enumerate() {
+                    let selected = self.settings.slideshow_interval_secs == secs;
+                    slide_chips = slide_chips.child(
+                        div()
+                            .id(("settings-slide-sec", i))
+                            .h(px(26.0))
+                            .px_2p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgb(if selected {
+                                palette.active_bg
+                            } else {
+                                palette.canvas_bg
+                            }))
+                            .border_1()
+                            .border_color(rgb(if selected {
+                                palette.accent
+                            } else {
+                                palette.border_color
+                            }))
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if selected {
+                                palette.accent
+                            } else {
+                                palette.text_primary
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.slideshow_interval_secs = secs;
+                                this.persist_settings();
                                 cx.notify();
                             }))
-                            .child(quick_btn("assoc-all-btn", "全选", |this, cx| {
-                                this.assoc_selected = associations::all_supported_extensions();
-                                cx.notify();
-                            }))
-                            .child(quick_btn("assoc-none-btn", "清空", |this, cx| {
-                                this.assoc_selected.clear();
-                                cx.notify();
-                            }))
-                            .child(quick_btn("assoc-refresh-btn", "刷新", |this, cx| {
-                                this.refresh_associations(cx);
-                            })),
-                    ),
-            )
-            .child(div().h(px(1.0)).bg(rgb(palette.border_color)))
-            .child(div().px_4().py_3().child(grid));
+                            .child(format!("{secs}秒")),
+                    );
+                }
 
-        if let Some(ref notice) = self.assoc_notice {
-            assoc_card = assoc_card.child(
-                div()
-                    .px_4()
-                    .pb_2()
-                    .text_xs()
-                    .text_color(rgb(palette.accent))
-                    .child(notice.clone()),
-            );
-        }
+                // Wheel zoom step chips
+                let mut zoom_chips = div().flex().items_center().gap_1p5();
+                for (i, &pct) in WHEEL_ZOOM_OPTIONS.iter().enumerate() {
+                    let selected = self.settings.wheel_zoom_percent == pct;
+                    zoom_chips = zoom_chips.child(
+                        div()
+                            .id(("settings-zoom-step", i))
+                            .h(px(26.0))
+                            .px_2p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgb(if selected {
+                                palette.active_bg
+                            } else {
+                                palette.canvas_bg
+                            }))
+                            .border_1()
+                            .border_color(rgb(if selected {
+                                palette.accent
+                            } else {
+                                palette.border_color
+                            }))
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if selected {
+                                palette.accent
+                            } else {
+                                palette.text_primary
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.wheel_zoom_percent = pct;
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .child(format!("{pct}%")),
+                    );
+                }
 
-        assoc_card = assoc_card
-            .child(div().h(px(1.0)).bg(rgb(palette.border_color)))
-            .child(
-                div()
-                    .h(px(48.0))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                // Transition mode chips
+                let mut trans_chips = div().flex().items_center().gap_1p5();
+                for (i, &mode) in TransitionMode::ALL.iter().enumerate() {
+                    let selected = self.settings.transition_mode == mode;
+                    trans_chips = trans_chips.child(
+                        div()
+                            .id(("settings-trans-mode", i))
+                            .h(px(26.0))
+                            .px_2p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgb(if selected {
+                                palette.active_bg
+                            } else {
+                                palette.canvas_bg
+                            }))
+                            .border_1()
+                            .border_color(rgb(if selected {
+                                palette.accent
+                            } else {
+                                palette.border_color
+                            }))
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if selected {
+                                palette.accent
+                            } else {
+                                palette.text_primary
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.transition_mode = mode;
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .child(mode.label()),
+                    );
+                }
+
+                content = content
                     .child(
                         div()
-                            .id("assoc-os-settings-btn")
-                            .h(px(30.0))
-                            .px_3()
-                            .rounded_lg()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.text_muted))
+                                    .child("幻灯片"),
+                            )
+                            .child(
+                                div()
+                                    .rounded_xl()
+                                    .bg(rgb(palette.surface_bg))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/play.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("切换间隔"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(palette.text_muted))
+                                                            .child("F5"),
+                                                    ),
+                                            )
+                                            .child(slide_chips),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.text_muted))
+                                    .child("翻图与缩放"),
+                            )
+                            .child(
+                                div()
+                                    .rounded_xl()
+                                    .bg(rgb(palette.surface_bg))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/convert.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("首尾循环翻图"),
+                                                    ),
+                                            )
+                                            .child(switch_pill(
+                                                "settings-loop-nav-toggle",
+                                                self.settings.loop_navigation,
+                                                |this, _, cx| {
+                                                    this.settings.loop_navigation =
+                                                        !this.settings.loop_navigation;
+                                                    this.persist_settings();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(cell_divider())
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/plus.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("滚轮缩放步进"),
+                                                    ),
+                                            )
+                                            .child(zoom_chips),
+                                    )
+                                    .child(cell_divider())
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/images.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("切图过渡动画"),
+                                                    ),
+                                            )
+                                            .child(trans_chips),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.text_muted))
+                                    .child("动图"),
+                            )
+                            .child(
+                                div()
+                                    .rounded_xl()
+                                    .bg(rgb(palette.surface_bg))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/play.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("打开动图自动播放"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(palette.text_muted))
+                                                            .child("GIF / WebP"),
+                                                    ),
+                                            )
+                                            .child(switch_pill(
+                                                "settings-anim-auto-toggle",
+                                                self.settings.anim_auto_play,
+                                                |this, _, cx| {
+                                                    this.settings.anim_auto_play =
+                                                        !this.settings.anim_auto_play;
+                                                    this.persist_settings();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.text_muted))
+                                    .child("编辑保存"),
+                            )
+                            .child(
+                                div()
+                                    .rounded_xl()
+                                    .bg(rgb(palette.surface_bg))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/crop.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("保存时覆盖原图"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(palette.text_muted))
+                                                            .child("关闭则原路径存副本"),
+                                                    ),
+                                            )
+                                            .child(switch_pill(
+                                                "settings-editor-overwrite-toggle",
+                                                self.settings.editor_overwrite_original,
+                                                |this, _, cx| {
+                                                    this.settings.editor_overwrite_original =
+                                                        !this.settings.editor_overwrite_original;
+                                                    this.persist_settings();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
+                            ),
+                    );
+            }
+            SettingsTab::Associations => {
+                let total = self.assoc_items.len();
+                let selected_count = self.assoc_selected.len();
+
+                let quick_btn =
+                    |id: &'static str,
+                     label: &'static str,
+                     on_click: fn(&mut ViewRsApp, &mut Context<ViewRsApp>)| {
+                        div()
+                            .id(id)
+                            .h(px(24.0))
+                            .px_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgb(palette.surface_bg))
                             .border_1()
                             .border_color(rgb(palette.border_color))
-                            .bg(rgb(palette.canvas_bg))
-                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
-                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_xs()
                             .text_color(rgb(palette.text_primary))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_system_default_apps(cx);
-                            }))
-                            .child("系统默认应用…"),
-                    )
-                    .child(
+                            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+                            .child(label)
+                    };
+
+                let mut assoc_rows = div()
+                    .id("assoc-grid-scroll")
+                    .max_h(px(330.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col();
+
+                if self.assoc_loading && self.assoc_items.is_empty() {
+                    assoc_rows = assoc_rows.child(
                         div()
-                            .id("assoc-apply-btn")
-                            .h(px(30.0))
-                            .px_4()
-                            .rounded_lg()
-                            .bg(rgb(palette.accent))
-                            .hover(move |style| style.opacity(0.9))
-                            .cursor_pointer()
+                            .w_full()
+                            .py_8()
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(primary_fg))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.apply_associations(cx);
-                            }))
-                            .child(if self.assoc_applying {
-                                "应用中…"
+                            .text_color(rgb(palette.text_muted))
+                            .child("正在读取系统文件关联…"),
+                    );
+                } else {
+                    for (idx, item) in self.assoc_items.iter().enumerate() {
+                        if idx > 0 {
+                            assoc_rows = assoc_rows.child(cell_divider());
+                        }
+                        let checked = self.assoc_selected.contains(item.ext);
+                        let ext_owned = item.ext.to_owned();
+                        let handler_color = if item.is_default {
+                            palette.accent
+                        } else {
+                            palette.text_muted
+                        };
+                        let (icon_path, badge_bg, icon_fg) =
+                            assoc_icon_style(item.ext, self.theme, palette);
+                        let toggle_knob = div()
+                            .w(px(36.0))
+                            .h(px(20.0))
+                            .px(px(2.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(rgb(if checked {
+                                palette.accent
                             } else {
-                                "应用"
-                            }),
-                    ),
-            );
+                                palette.track_bg
+                            }))
+                            .flex()
+                            .items_center()
+                            .child(div().w(px(16.0)).h(px(16.0)).rounded_full().bg(rgb(
+                                if checked {
+                                    primary_fg
+                                } else {
+                                    palette.text_muted
+                                },
+                            )));
+                        let toggle_knob = if checked {
+                            toggle_knob.justify_end()
+                        } else {
+                            toggle_knob.justify_start()
+                        };
 
-        let assoc_group = div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .child(
-                div()
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(palette.text_muted))
-                            .child("默认应用"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(palette.text_muted))
-                            .child(format!("已选 {selected_count} / {total}")),
-                    ),
-            )
-            .child(assoc_card);
+                        assoc_rows = assoc_rows.child(
+                            div()
+                                .id(("assoc-item", idx))
+                                .h(px(46.0))
+                                .px_4()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.assoc_selected.contains(&ext_owned) {
+                                        this.assoc_selected.remove(&ext_owned);
+                                    } else {
+                                        this.assoc_selected.insert(ext_owned.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .w(px(28.0))
+                                                .h(px(28.0))
+                                                .rounded_lg()
+                                                .flex_shrink_0()
+                                                .bg(rgb(badge_bg))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    svg()
+                                                        .path(icon_path)
+                                                        .size(px(14.0))
+                                                        .text_color(rgb(icon_fg)),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(palette.text_primary))
+                                                        .child(format!(".{}", item.ext)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(rgb(palette.text_muted))
+                                                        .child(item.format_label),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .flex_shrink_0()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(handler_color))
+                                                .truncate()
+                                                .max_w(px(108.0))
+                                                .child(item.current_handler.clone()),
+                                        )
+                                        .child(toggle_knob),
+                                ),
+                        );
+                    }
+                }
 
-        // Group 3: 关于与更新 (Cell Group)
-        let update_btn_label = if self.update_checking {
-            "检查中…".to_owned()
-        } else if let Some(ref u) = self.available_update {
-            format!("更新 v{}", u.version)
-        } else {
-            "检查更新".to_owned()
-        };
-        let has_update = self.available_update.is_some();
-
-        let about_group = div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .child(
-                div()
-                    .px_1()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(palette.text_muted))
-                    .child("关于与更新"),
-            )
-            .child(
-                div()
+                let mut assoc_card = div()
                     .rounded_xl()
                     .bg(rgb(palette.surface_bg))
                     .border_1()
@@ -2079,129 +3567,347 @@ impl ViewRsApp {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
+                    .child(assoc_rows);
+
+                if let Some(ref notice) = self.assoc_notice {
+                    assoc_card = assoc_card
+                        .child(div().h(px(1.0)).bg(rgb(palette.border_color)))
+                        .child(
+                            div()
+                                .px_4()
+                                .py_2()
+                                .text_xs()
+                                .text_color(rgb(palette.accent))
+                                .child(notice.clone()),
+                        );
+                }
+
+                assoc_card = assoc_card
+                    .child(div().h(px(1.0)).bg(rgb(palette.border_color)))
                     .child(
                         div()
-                            .h(px(44.0))
+                            .h(px(48.0))
                             .px_4()
                             .flex()
                             .items_center()
                             .justify_between()
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(
-                                        svg()
-                                            .path("icons/info.svg")
-                                            .size(px(15.0))
-                                            .text_color(rgb(palette.text_muted)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(palette.text_primary))
-                                            .child("当前版本"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(palette.text_muted))
-                                    .child(format!("ViewRS v{}", updater::CURRENT_VERSION)),
-                            ),
-                    )
-                    .child(cell_divider())
-                    .child(
-                        div()
-                            .h(px(44.0))
-                            .px_4()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(
-                                        svg()
-                                            .path("icons/settings.svg")
-                                            .size(px(15.0))
-                                            .text_color(rgb(palette.text_muted)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(palette.text_primary))
-                                            .child("软件更新"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("settings-check-update-btn")
-                                    .h(px(26.0))
+                                    .id("assoc-os-settings-btn")
+                                    .h(px(30.0))
                                     .px_3()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(rgb(if has_update {
-                                        palette.accent
-                                    } else {
-                                        palette.canvas_bg
-                                    }))
+                                    .rounded_lg()
                                     .border_1()
-                                    .border_color(rgb(if has_update {
-                                        palette.accent
-                                    } else {
-                                        palette.border_color
-                                    }))
-                                    .hover(move |s| s.opacity(0.9))
+                                    .border_color(rgb(palette.border_color))
+                                    .bg(rgb(palette.canvas_bg))
+                                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                                    .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .text_xs()
-                                    .font_weight(if has_update {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(rgb(if has_update {
-                                        primary_fg
-                                    } else {
-                                        palette.text_primary
-                                    }))
+                                    .text_color(rgb(palette.text_primary))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.available_update.is_some() {
-                                            this.show_assoc_dialog = false;
-                                            this.update_error = None;
-                                            this.show_update_dialog = true;
-                                            cx.notify();
-                                        } else {
-                                            this.check_updates_manual(cx);
-                                        }
+                                        this.open_system_default_apps(cx);
                                     }))
-                                    .child(update_btn_label),
+                                    .child("系统默认应用…"),
+                            )
+                            .child(
+                                div()
+                                    .id("assoc-apply-btn")
+                                    .h(px(30.0))
+                                    .px_4()
+                                    .rounded_lg()
+                                    .bg(rgb(palette.accent))
+                                    .hover(move |style| style.opacity(0.9))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(primary_fg))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.apply_associations(cx);
+                                    }))
+                                    .child(if self.assoc_applying {
+                                        "应用中…"
+                                    } else {
+                                        "应用"
+                                    }),
                             ),
-                    ),
-            );
+                    );
 
-        let panel = div()
-            .id("assoc-dialog-panel")
-            .w(px(620.0))
-            .rounded_xl()
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .px_1()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div().text_xs().text_color(rgb(palette.text_muted)).child(
+                                        format!("支持格式 · 已选 {selected_count} / {total}"),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(quick_btn(
+                                            "assoc-common-btn",
+                                            "常用",
+                                            |this, cx| {
+                                                this.assoc_selected =
+                                                    associations::common_extensions();
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(quick_btn("assoc-all-btn", "全选", |this, cx| {
+                                            this.assoc_selected =
+                                                associations::all_supported_extensions();
+                                            cx.notify();
+                                        }))
+                                        .child(quick_btn("assoc-none-btn", "清空", |this, cx| {
+                                            this.assoc_selected.clear();
+                                            cx.notify();
+                                        }))
+                                        .child(quick_btn(
+                                            "assoc-refresh-btn",
+                                            if self.assoc_loading {
+                                                "刷新中…"
+                                            } else {
+                                                "刷新"
+                                            },
+                                            |this, cx| {
+                                                this.refresh_associations(cx);
+                                            },
+                                        )),
+                                ),
+                        )
+                        .child(assoc_card),
+                );
+            }
+            SettingsTab::About => {
+                let update_btn_label = if self.update_checking {
+                    "检查中…".to_owned()
+                } else if let Some(ref u) = self.available_update {
+                    format!("更新 v{}", u.version)
+                } else {
+                    "检查更新".to_owned()
+                };
+
+                content = content
+                    .child(
+                        div()
+                            .rounded_xl()
+                            .bg(rgb(palette.surface_bg))
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .p_4()
+                            .flex()
+                            .items_center()
+                            .gap_3p5()
+                            .child(img("app-icon.png").w(px(40.0)).h(px(40.0)).flex_shrink_0())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .child("ViewRS"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(palette.text_muted))
+                                                    .child(format!(
+                                                        "v{}",
+                                                        updater::CURRENT_VERSION
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(palette.text_muted))
+                                            .child("极简、跨平台、GPU 加速桌面图片查看器"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.text_muted))
+                                    .child("更新与配置"),
+                            )
+                            .child(
+                                div()
+                                    .rounded_xl()
+                                    .bg(rgb(palette.surface_bg))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/settings.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("软件更新"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("settings-check-update-btn")
+                                                    .h(px(28.0))
+                                                    .px_3()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .bg(rgb(if has_update {
+                                                        palette.accent
+                                                    } else {
+                                                        palette.canvas_bg
+                                                    }))
+                                                    .border_1()
+                                                    .border_color(rgb(if has_update {
+                                                        palette.accent
+                                                    } else {
+                                                        palette.border_color
+                                                    }))
+                                                    .hover(move |s| s.opacity(0.9))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_xs()
+                                                    .font_weight(if has_update {
+                                                        FontWeight::MEDIUM
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_color(rgb(if has_update {
+                                                        primary_fg
+                                                    } else {
+                                                        palette.text_primary
+                                                    }))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if this.available_update.is_some() {
+                                                            this.show_assoc_dialog = false;
+                                                            this.update_error = None;
+                                                            this.show_update_dialog = true;
+                                                            cx.notify();
+                                                        } else {
+                                                            this.check_updates_manual(cx);
+                                                        }
+                                                    }))
+                                                    .child(update_btn_label),
+                                            ),
+                                    )
+                                    .child(cell_divider())
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/rotate-ccw.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("恢复默认设置"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("settings-reset-btn")
+                                                    .h(px(28.0))
+                                                    .px_3()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .bg(rgb(palette.canvas_bg))
+                                                    .border_1()
+                                                    .border_color(rgb(palette.border_color))
+                                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_xs()
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.reset_settings_to_default(cx);
+                                                    }))
+                                                    .child("重置"),
+                                            ),
+                                    ),
+                            ),
+                    );
+            }
+        }
+
+        let right_pane = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .bg(rgb(palette.canvas_bg))
-            .border_1()
-            .border_color(rgb(palette.border_color))
-            .overflow_hidden()
             .flex()
             .flex_col()
             .child(
                 div()
                     .h(px(52.0))
                     .px_6()
-                    .bg(rgb(palette.surface_bg))
                     .border_b_1()
                     .border_color(rgb(palette.border_color))
                     .flex()
@@ -2209,10 +3915,10 @@ impl ViewRsApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_base()
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text_primary))
-                            .child("设置"),
+                            .child(page_title),
                     )
                     .child(
                         div()
@@ -2236,20 +3942,21 @@ impl ViewRsApp {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .id("settings-scroll-body")
-                    .max_h(px(580.0))
-                    .overflow_y_scroll()
-                    .px_6()
-                    .py_4()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(appearance_group)
-                    .child(assoc_group)
-                    .child(about_group),
-            );
+            .child(content);
+
+        let panel = div()
+            .id("assoc-dialog-panel")
+            .w(px(740.0))
+            .h(px(540.0))
+            .rounded_xl()
+            .bg(rgb(palette.canvas_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .child(sidebar)
+            .child(right_pane);
 
         div()
             .id("assoc-dialog-backdrop")
@@ -2639,11 +4346,14 @@ impl ViewRsApp {
         }
     }
 
-    fn submit_export_job(&mut self, cx: &mut Context<Self>) {
+    fn submit_export_job(&mut self, force_source_dir: bool, cx: &mut Context<Self>) {
         if self.export_submitting {
             return;
         }
-        let settings = self.export_settings.clone();
+        let mut settings = self.export_settings.clone();
+        if force_source_dir {
+            settings.output_dir = None;
+        }
         let from_editor = self.export_from_editor;
         let targets: Vec<(PathBuf, Option<image::RgbaImage>)> = if from_editor {
             let Some(path) = self.files.get(self.current_index).cloned() else {
@@ -2691,7 +4401,13 @@ impl ViewRsApp {
                             .file_name()
                             .and_then(|s| s.to_str())
                             .unwrap_or("文件");
-                        let msg = if count == 1 {
+                        let msg = if force_source_dir {
+                            if count == 1 {
+                                format!("已保存到当前目录：{name}")
+                            } else {
+                                format!("已保存 {count} 张图片到当前目录")
+                            }
+                        } else if count == 1 {
                             format!("已转换：{name}")
                         } else {
                             format!("已批量转换 {count} 张图片")
@@ -2807,27 +4523,54 @@ impl ViewRsApp {
             return;
         };
         let edits = self.editor_edits;
+        let overwrite_pref = self.settings.editor_overwrite_original;
         self.editor_saving = true;
         cx.notify();
+        let src_path = path.clone();
         let task = cx.background_executor().spawn(async move {
             let edited = editor::apply_edits(&base, &edits, true);
-            let settings = ExportSettings::default();
-            let dest = editor::unique_export_path(&path, &settings, true);
-            editor::encode_image_to_path(&edited, &dest, &settings).map(|()| dest)
+            let native_fmt = ExportFormat::from_source_path(&src_path);
+            let settings = ExportSettings {
+                format: native_fmt.unwrap_or(ExportFormat::Png),
+                ..ExportSettings::default()
+            };
+            let did_overwrite = overwrite_pref && native_fmt.is_some();
+            let dest = if did_overwrite {
+                src_path.clone()
+            } else {
+                editor::unique_export_path(&src_path, &settings, true)
+            };
+            editor::encode_image_to_path(&edited, &dest, &settings).map(|()| (dest, did_overwrite))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.editor_saving = false;
                 match result {
-                    Ok(dest) => {
-                        let name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("副本");
+                    Ok((dest, did_overwrite)) => {
+                        let name = dest
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("图片")
+                            .to_owned();
                         app.show_editor_dialog = false;
+                        app.editor_crop_drag = None;
                         if let Some(old) = app.editor_preview.take() {
                             cx.drop_image(old, None);
                         }
                         app.editor_base_rgba = None;
-                        app.show_toast(format!("已另存为：{name}"), false, cx);
+                        if did_overwrite {
+                            app.cache.invalidate_path(&path);
+                            app.thumbs.invalidate_path(&path);
+                            app.rotation_turns = 0;
+                            app.load_current_image(true, cx);
+                            if app.show_filmstrip && app.files.len() >= 2 {
+                                app.thumb_loader.schedule(&app.files, app.current_index);
+                            }
+                            app.show_toast(format!("已覆盖保存：{name}"), false, cx);
+                        } else {
+                            app.show_toast(format!("已保存：{name}"), false, cx);
+                        }
                     }
                     Err(err) => {
                         app.show_toast(err, true, cx);
@@ -3386,6 +5129,28 @@ impl ViewRsApp {
                             )
                             .child(
                                 div()
+                                    .id("export-save-here-btn")
+                                    .h(px(34.0))
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.submit_export_job(true, cx)
+                                    }))
+                                    .child(if self.export_submitting {
+                                        "保存中…"
+                                    } else {
+                                        "保存"
+                                    }),
+                            )
+                            .child(
+                                div()
                                     .id("export-submit-btn")
                                     .h(px(34.0))
                                     .px_5()
@@ -3398,9 +5163,9 @@ impl ViewRsApp {
                                     .text_color(rgb(primary_fg))
                                     .cursor_pointer()
                                     .hover(move |style| style.opacity(0.9))
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.submit_export_job(cx)),
-                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.submit_export_job(false, cx)
+                                    }))
                                     .child(if selected_count > 1 && !self.export_submitting {
                                         format!("{submit_label} ({selected_count} 张)")
                                     } else {
@@ -3982,7 +5747,7 @@ impl ViewRsApp {
                                     .child(if self.editor_saving {
                                         "保存中…"
                                     } else {
-                                        "另存为"
+                                        "保存"
                                     }),
                             )
                             .child(
@@ -4347,7 +6112,6 @@ impl ViewRsApp {
 
         div()
             .id("top-bar")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .absolute()
             .top_0()
@@ -4382,8 +6146,23 @@ impl ViewRsApp {
                         .child(toolbar_divider(palette))
                         .child(
                             div()
+                                .id("titlebar-filename")
+                                .tooltip(build_tooltip("双击重命名", theme))
+                                .px_1p5()
+                                .py(px(3.0))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
                                 .font_weight(FontWeight::MEDIUM)
                                 .truncate()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, event: &MouseDownEvent, w, cx| {
+                                        if event.click_count >= 2 {
+                                            this.open_rename_dialog(w, cx);
+                                        }
+                                    }),
+                                )
                                 .child(file_name),
                         )
                         .child(
@@ -4396,19 +6175,21 @@ impl ViewRsApp {
                 left
             })
             // 仅将中间空白区设为系统拖拽/双击区，避免误触发两侧按钮点击。
-            .child(
-                div()
+            .child({
+                let drag = div()
                     .id("titlebar-drag-region")
                     .flex_1()
                     .h_full()
                     .min_w(px(24.0))
-                    .window_control_area(WindowControlArea::Drag)
-                    .on_mouse_down(MouseButton::Left, |event, window, _cx| {
-                        if event.click_count >= 2 {
-                            window.titlebar_double_click();
-                        }
-                    }),
-            )
+                    .window_control_area(WindowControlArea::Drag);
+                #[cfg(not(target_os = "windows"))]
+                let drag = drag.on_mouse_down(MouseButton::Left, |event, window, _cx| {
+                    if event.click_count >= 2 {
+                        window.titlebar_double_click();
+                    }
+                });
+                drag
+            })
             .child(actions)
     }
 
@@ -4420,15 +6201,12 @@ impl ViewRsApp {
         let total = self.files.len().max(1);
         let current = (self.current_index + 1).min(total);
         let ratio = (current as f32 / total as f32).clamp(0.0, 1.0);
-        let thumb_loaded = self.thumbs.loaded_count_for(&self.files);
         let bar_total_w = 112.0_f32;
         let fill_w = (bar_total_w * ratio).max(4.0);
         let zoom_pct = format!("{}%", self.viewport.zoom_percent());
 
         let status_label = if self.slideshow_active {
             format!("幻灯片播放 · {current} / {total}")
-        } else if self.show_filmstrip && self.files.len() >= 2 && thumb_loaded < total {
-            format!("缓冲 {thumb_loaded} / {total}")
         } else {
             format!("{current} / {total}")
         };
@@ -4461,6 +6239,7 @@ impl ViewRsApp {
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.mark_active();
                         this.show_filmstrip = !this.show_filmstrip;
+                        this.persist_settings();
                         if this.show_filmstrip && this.files.len() >= 2 {
                             this.thumb_loader.schedule(&this.files, this.current_index);
                             this.start_thumb_watcher(w, cx);
@@ -4688,24 +6467,55 @@ impl ViewRsApp {
     }
 
     fn render_filmstrip(&self, palette: ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+        const THUMB_W: f32 = 64.0;
+        const THUMB_GAP: f32 = 6.0;
+        const STRIP_PAD: f32 = 12.0;
+
+        let max_strip_w = (self.viewport_size.0 - 64.0).clamp(240.0, 760.0);
+        let max_visible = (((max_strip_w - STRIP_PAD + THUMB_GAP) / (THUMB_W + THUMB_GAP)).floor()
+            as usize)
+            .max(3);
+        let total = self.files.len();
+        let (start, end) = if total <= max_visible {
+            (0, total)
+        } else {
+            let half = max_visible / 2;
+            let mut s = self.current_index.saturating_sub(half);
+            if s + max_visible > total {
+                s = total.saturating_sub(max_visible);
+            }
+            (s, (s + max_visible).min(total))
+        };
+
         let mut strip = div()
             .id("filmstrip")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                let dy = match event.delta {
+                    ScrollDelta::Lines(p) => p.y,
+                    ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
+                };
+                if dy > f32::EPSILON {
+                    this.step_image(-1, cx);
+                } else if dy < -f32::EPSILON {
+                    this.step_image(1, cx);
+                }
+            }))
             .absolute()
             .bottom(px(48.0))
-            .max_w(px(760.0))
+            .max_w(px(max_strip_w))
             .p(px(6.0))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(THUMB_GAP))
             .rounded_xl()
             .bg(rgb(palette.surface_bg))
             .border_1()
             .border_color(rgb(palette.border_color))
             .overflow_hidden();
 
-        for (idx, path) in self.files.iter().enumerate() {
+        for (idx, path) in self.files.iter().enumerate().take(end).skip(start) {
             let is_active = idx == self.current_index;
             let border_color = if is_active {
                 palette.accent
@@ -4720,7 +6530,7 @@ impl ViewRsApp {
 
             let mut item = div()
                 .id(("thumb", idx))
-                .w(px(64.0))
+                .w(px(THUMB_W))
                 .h(px(44.0))
                 .flex_shrink_0()
                 .rounded(px(6.0))
@@ -4770,9 +6580,33 @@ impl ViewRsApp {
             .text_color(rgb(palette.text_primary))
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .mb_1()
-                    .child("图片信息"),
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("图片信息"))
+                    .child(
+                        div()
+                            .id("info-close-btn")
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_info = false;
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .size(px(12.0))
+                                    .text_color(rgb(palette.text_muted)),
+                            ),
+                    ),
             )
             .child(info_row("文件名", &meta.file_name, palette))
             .child(info_row(
@@ -5813,7 +7647,8 @@ impl Render for ViewRsApp {
 
         if !is_fullscreen {
             self.chrome_visible = true;
-        } else if self.current_image.is_some()
+        } else if let Some(timeout) = self.settings.fullscreen_hide_timeout()
+            && self.current_image.is_some()
             && !self.show_info
             && !self.show_print_dialog
             && !self.show_update_dialog
@@ -5822,7 +7657,7 @@ impl Render for ViewRsApp {
             && !self.show_assoc_dialog
             && !self.is_dragging
             && !self.slideshow_active
-            && self.last_activity.elapsed() > CHROME_IDLE_TIMEOUT
+            && self.last_activity.elapsed() > timeout
         {
             self.chrome_visible = false;
         }
@@ -5902,16 +7737,19 @@ impl Render for ViewRsApp {
             .on_action(cx.listener(|this, _: &ToggleCheckerboard, _, cx| {
                 this.mark_active();
                 this.show_checkerboard = !this.show_checkerboard;
+                this.persist_settings();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| {
                 this.mark_active();
                 this.theme = this.theme.toggle();
+                this.persist_settings();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleFilmstrip, w, cx| {
                 this.mark_active();
                 this.show_filmstrip = !this.show_filmstrip;
+                this.persist_settings();
                 if this.show_filmstrip && this.files.len() >= 2 {
                     this.thumb_loader.schedule(&this.files, this.current_index);
                     this.start_thumb_watcher(w, cx);
@@ -5957,6 +7795,26 @@ impl Render for ViewRsApp {
 
             let draw_w = image.width as f32 * self.viewport.zoom();
             let draw_h = image.height as f32 * self.viewport.zoom();
+            let (anim_dx, anim_scale, anim_opacity) =
+                match (self.settings.transition_mode, self.transition_start) {
+                    (TransitionMode::None, _) | (_, None) => (0.0_f32, 1.0_f32, 1.0_f32),
+                    (mode, Some(started)) => {
+                        let raw = (started.elapsed().as_secs_f32() * 1000.0
+                            / TRANSITION_DURATION_MS)
+                            .clamp(0.0, 1.0);
+                        let ease = 1.0 - (1.0 - raw).powi(3);
+                        match mode {
+                            TransitionMode::Fade => (0.0, 1.0, 0.25 + 0.75 * ease),
+                            TransitionMode::Slide => (
+                                f32::from(self.transition_dir) * 36.0 * (1.0 - ease),
+                                1.0,
+                                0.45 + 0.55 * ease,
+                            ),
+                            TransitionMode::Zoom => (0.0, 0.95 + 0.05 * ease, 0.35 + 0.65 * ease),
+                            TransitionMode::None => (0.0, 1.0, 1.0),
+                        }
+                    }
+                };
             // 使用唯一键 (当前索引, 旋转次数) 避免 GPUI 复用未旋转的旧布局或纹理节点。
             let frame_id = (
                 "image-frame",
@@ -5967,10 +7825,11 @@ impl Render for ViewRsApp {
                 .id(frame_id)
                 .relative()
                 .flex_shrink_0()
-                .left(px(self.viewport.pan_x()))
+                .left(px(self.viewport.pan_x() + anim_dx))
                 .top(px(self.viewport.pan_y()))
-                .w(px(draw_w))
-                .h(px(draw_h));
+                .w(px(draw_w * anim_scale))
+                .h(px(draw_h * anim_scale))
+                .opacity(anim_opacity);
 
             if self.show_checkerboard {
                 frame = frame
@@ -6006,6 +7865,68 @@ impl Render for ViewRsApp {
             } else {
                 stage.cursor_grab()
             };
+
+            let show_nav_buttons = self.files.len() > 1
+                && !self.has_modal_dialog()
+                && (self.settings.nav_buttons_hide_timeout().is_none() || self.nav_buttons_visible);
+            if show_nav_buttons {
+                let theme = self.theme;
+                stage = stage
+                    .child(
+                        div()
+                            .id("stage-prev-btn")
+                            .tooltip(build_tooltip("上一张（←）", theme))
+                            .absolute()
+                            .left_4()
+                            .w(px(38.0))
+                            .h(px(38.0))
+                            .rounded_full()
+                            .bg(rgb(palette.surface_bg))
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .opacity(0.72)
+                            .hover(move |s| s.opacity(1.0).bg(rgb(palette.hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| this.step_image(-1, cx)))
+                            .child(
+                                svg()
+                                    .path("icons/chevron-left.svg")
+                                    .size(px(18.0))
+                                    .text_color(rgb(palette.text_primary)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("stage-next-btn")
+                            .tooltip(build_tooltip("下一张（→）", theme))
+                            .absolute()
+                            .right_4()
+                            .w(px(38.0))
+                            .h(px(38.0))
+                            .rounded_full()
+                            .bg(rgb(palette.surface_bg))
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .opacity(0.72)
+                            .hover(move |s| s.opacity(1.0).bg(rgb(palette.hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| this.step_image(1, cx)))
+                            .child(
+                                svg()
+                                    .path("icons/chevron-right.svg")
+                                    .size(px(18.0))
+                                    .text_color(rgb(palette.text_primary)),
+                            ),
+                    );
+            }
 
             canvas = canvas.child(stage);
         } else {
@@ -6048,6 +7969,14 @@ impl Render for ViewRsApp {
 
         if self.show_assoc_dialog {
             canvas = canvas.child(self.render_assoc_dialog(palette, cx));
+        }
+
+        if self.show_trash_confirm {
+            canvas = canvas.child(self.render_trash_confirm_dialog(palette, cx));
+        }
+
+        if self.show_rename_dialog {
+            canvas = canvas.child(self.render_rename_dialog(palette, cx));
         }
 
         if let Some(ref message) = self.toast {
@@ -6388,7 +8317,11 @@ fn window_control_button(
     area: WindowControlArea,
     palette: ThemePalette,
     is_close: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    #[cfg_attr(target_os = "windows", allow(unused_variables))] on_click: impl Fn(
+        &gpui::ClickEvent,
+        &mut Window,
+        &mut App,
+    ) + 'static,
 ) -> impl IntoElement {
     let hover_bg = if is_close { 0xe81123 } else { palette.hover_bg };
     let hover_fg = if is_close {
@@ -6396,7 +8329,7 @@ fn window_control_button(
     } else {
         palette.text_primary
     };
-    div()
+    let btn = div()
         .id(id)
         .tooltip(build_tooltip(tooltip_text, theme))
         .w(px(44.0))
@@ -6408,12 +8341,238 @@ fn window_control_button(
         .cursor_pointer()
         .window_control_area(area)
         .hover(move |style| style.bg(rgb(hover_bg)).text_color(rgb(hover_fg)))
-        .on_click(on_click)
         .child(
             svg()
                 .path(icon_path)
                 .size(px(14.0))
                 .flex_shrink_0()
                 .text_color(rgb(palette.text_primary)),
-        )
+        );
+    // Windows 上交由 gpui_platform_windows 的原生 HTMINBUTTON / HTMAXBUTTON / HTCLOSE 处理，
+    // 这样最大化/还原双向切换与 Windows 11 贴靠布局均可原生生效。
+    #[cfg(not(target_os = "windows"))]
+    let btn = btn.on_click(on_click);
+    btn
+}
+
+/// 为不同图片扩展名返回一致的图标路径与低饱和色卡，用于设置面板默认应用 Cell 行。
+fn assoc_icon_style(
+    ext: &str,
+    theme: ThemeMode,
+    palette: ThemePalette,
+) -> (&'static str, u32, u32) {
+    let dark = theme == ThemeMode::Dark;
+    match ext {
+        "jpg" | "jpeg" => (
+            "icons/file-image.svg",
+            if dark { 0x213148 } else { 0xe8f0fe },
+            if dark { 0x8ab4f8 } else { 0x1a73e8 },
+        ),
+        "png" => (
+            "icons/grid-2x2.svg",
+            if dark { 0x1b3329 } else { 0xe6f4ea },
+            if dark { 0x81c995 } else { 0x188038 },
+        ),
+        "webp" | "gif" => (
+            "icons/play.svg",
+            if dark { 0x2c2440 } else { 0xf3e8fd },
+            if dark { 0xc58af9 } else { 0x8430ce },
+        ),
+        "svg" | "svgz" => (
+            "icons/crop.svg",
+            if dark { 0x382c1a } else { 0xfef7e0 },
+            if dark { 0xfdd663 } else { 0xb06000 },
+        ),
+        "jxl" | "avif" => (
+            "icons/images.svg",
+            if dark { 0x1a3338 } else { 0xe4f7fb },
+            if dark { 0x78d9ec } else { 0x007b83 },
+        ),
+        _ => (
+            "icons/file-image.svg",
+            palette.canvas_bg,
+            palette.text_muted,
+        ),
+    }
+}
+
+fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
+    let clamped = byte_idx.min(s.len());
+    s[..clamped]
+        .char_indices()
+        .next_back()
+        .map_or(0, |(idx, _)| idx)
+}
+
+fn next_char_boundary(s: &str, byte_idx: usize) -> usize {
+    let clamped = byte_idx.min(s.len());
+    s[clamped..]
+        .chars()
+        .next()
+        .map_or(s.len(), |ch| clamped + ch.len_utf8())
+}
+
+fn utf8_to_utf16_offset(s: &str, utf8_idx: usize) -> usize {
+    s[..utf8_idx.min(s.len())].encode_utf16().count()
+}
+
+fn utf16_to_utf8_offset(s: &str, utf16_idx: usize) -> usize {
+    let mut u16_pos = 0usize;
+    for (byte_idx, ch) in s.char_indices() {
+        if u16_pos >= utf16_idx {
+            return byte_idx;
+        }
+        u16_pos += ch.len_utf16();
+    }
+    s.len()
+}
+
+impl EntityInputHandler for ViewRsApp {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let start = utf16_to_utf8_offset(&self.rename_stem, range.start);
+        let end = utf16_to_utf8_offset(&self.rename_stem, range.end);
+        let clamped_start = start.min(end);
+        let clamped_end = end.max(start);
+        *adjusted_range = Some(
+            utf8_to_utf16_offset(&self.rename_stem, clamped_start)
+                ..utf8_to_utf16_offset(&self.rename_stem, clamped_end),
+        );
+        Some(self.rename_stem[clamped_start..clamped_end].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        if self.rename_select_all {
+            Some(UTF16Selection {
+                range: 0..self.rename_stem.encode_utf16().count(),
+                reversed: false,
+            })
+        } else {
+            let pos = utf8_to_utf16_offset(&self.rename_stem, self.rename_cursor);
+            Some(UTF16Selection {
+                range: pos..pos,
+                reversed: false,
+            })
+        }
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.rename_marked_range.as_ref().map(|r| {
+            utf8_to_utf16_offset(&self.rename_stem, r.start)
+                ..utf8_to_utf16_offset(&self.rename_stem, r.end)
+        })
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.rename_marked_range = None;
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.show_rename_dialog {
+            return;
+        }
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        let replace_range = if let Some(r) = range_utf16 {
+            let s = utf16_to_utf8_offset(&self.rename_stem, r.start);
+            let e = utf16_to_utf8_offset(&self.rename_stem, r.end);
+            s.min(e)..s.max(e)
+        } else if let Some(marked) = self.rename_marked_range.take() {
+            marked
+        } else if self.rename_select_all {
+            self.rename_select_all = false;
+            0..self.rename_stem.len()
+        } else {
+            let pos = self.rename_cursor.min(self.rename_stem.len());
+            pos..pos
+        };
+        let start = replace_range.start.min(self.rename_stem.len());
+        let end = replace_range.end.min(self.rename_stem.len()).max(start);
+        self.rename_stem.replace_range(start..end, &clean);
+        self.rename_cursor = start + clean.len();
+        self.rename_marked_range = None;
+        self.rename_select_all = false;
+        self.rename_error = None;
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.show_rename_dialog {
+            return;
+        }
+        let replace_range = if let Some(r) = range_utf16 {
+            let s = utf16_to_utf8_offset(&self.rename_stem, r.start);
+            let e = utf16_to_utf8_offset(&self.rename_stem, r.end);
+            s.min(e)..s.max(e)
+        } else if let Some(marked) = self.rename_marked_range.take() {
+            marked
+        } else if self.rename_select_all {
+            self.rename_select_all = false;
+            0..self.rename_stem.len()
+        } else {
+            let pos = self.rename_cursor.min(self.rename_stem.len());
+            pos..pos
+        };
+        let start = replace_range.start.min(self.rename_stem.len());
+        let end = replace_range.end.min(self.rename_stem.len()).max(start);
+        self.rename_stem.replace_range(start..end, new_text);
+        if new_text.is_empty() {
+            self.rename_marked_range = None;
+            self.rename_cursor = start;
+        } else {
+            self.rename_marked_range = Some(start..(start + new_text.len()));
+            self.rename_cursor = match new_selected_range_utf16 {
+                Some(sel) => start + utf16_to_utf8_offset(new_text, sel.end),
+                None => start + new_text.len(),
+            };
+        }
+        self.rename_select_all = false;
+        self.rename_error = None;
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.rename_stem.encode_utf16().count())
+    }
 }

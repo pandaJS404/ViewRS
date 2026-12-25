@@ -337,15 +337,13 @@ fn decode_raster(
     let oriented = apply_exif_orientation(decoded, orientation);
     let rgba = oriented.into_rgba8();
 
-    let format_label = guessed
-        .map(|f| format!("{f:?}").to_ascii_uppercase())
-        .unwrap_or_else(|| {
-            if ext.is_empty() {
-                "UNKNOWN".to_owned()
-            } else {
-                ext.to_ascii_uppercase()
-            }
-        });
+    let format_label = match (guessed, ext) {
+        (Some(image::ImageFormat::Jpeg), "jpg") => "JPG".to_owned(),
+        (Some(image::ImageFormat::Tiff), "tif") => "TIF".to_owned(),
+        (Some(f), _) => format!("{f:?}").to_ascii_uppercase(),
+        (None, "") => "UNKNOWN".to_owned(),
+        (None, e) => e.to_ascii_uppercase(),
+    };
 
     Ok(match proxy_max_edge {
         Some(limit) => DecodedImage::from_rgba_with_proxy(rgba, format_label, limit),
@@ -583,13 +581,8 @@ pub fn decode_thumbnail_file(path: &Path, max_edge: u32) -> Result<Arc<RenderIma
         let rgba = decoded.into_rgba8();
         return Ok(build_thumbnail_render_image(&rgba, max_edge));
     }
-    let decoded = decode_file(path)?;
-    Ok(thumbnail_from_render_image(
-        &decoded.render_image,
-        decoded.width,
-        decoded.height,
-        max_edge,
-    ))
+    let decoded = decode_file_with_limit(path, Some(max_edge.max(1)))?;
+    Ok(decoded.render_image)
 }
 
 /// 原地将 RGBA8 转换为 GPUI `RenderImage` 所需的预乘 BGRA8 格式（零额外克隆）。

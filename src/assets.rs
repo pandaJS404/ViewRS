@@ -12,6 +12,14 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/actual-size.svg"),
     ),
     (
+        "icons/chevron-left.svg",
+        include_bytes!("../assets/icons/chevron-left.svg"),
+    ),
+    (
+        "icons/chevron-right.svg",
+        include_bytes!("../assets/icons/chevron-right.svg"),
+    ),
+    (
         "icons/convert.svg",
         include_bytes!("../assets/icons/convert.svg"),
     ),

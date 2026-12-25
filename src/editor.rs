@@ -40,6 +40,23 @@ impl ExportFormat {
         Self::Tga,
     ];
 
+    /// 根据源文件扩展名推导可直接编码保存的格式（只读格式如 SVG/JXL/GIF 返回 `None`）。
+    #[must_use]
+    pub fn from_source_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "webp" => Some(Self::Webp),
+            "bmp" => Some(Self::Bmp),
+            "tif" | "tiff" => Some(Self::Tiff),
+            "ico" => Some(Self::Ico),
+            "qoi" => Some(Self::Qoi),
+            "tga" => Some(Self::Tga),
+            _ => None,
+        }
+    }
+
     /// 界面显示标签。
     #[must_use]
     pub const fn label(self) -> &'static str {

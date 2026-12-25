@@ -117,14 +117,14 @@
 - **Folder-Aware Opening**: Opening or dropping a single image or folder scans all supported images in natural order (e.g., `img2.png < img10.png`).
 - **Edge-to-Edge Fit & Strict Centering**: Fits images cleanly without wasted margins; zooming back out after panning strictly re-centers to `(0, 0)` per axis.
 - **Smooth Zoom & Rotation**: Cursor-anchored scroll zoom (`10%`–`1000%`), left-drag panning, double-click Fit ↔ 1:1 toggle, and CW/CCW `90°` rotation cached per `(path, rotation)`.
-- **Filmstrip (`G`)**: Starts collapsed (`show_filmstrip = false`). Press `G` or click the bottom-left icon to reveal thumbnails decoded outward from the current image.
+- **Filmstrip (`G`), Floating Prev/Next & Transitions**: Centered sliding-window filmstrip with wheel navigation, auto-hiding `<` / `>` stage buttons (appear on mouse move, configurable timeout), `Ctrl/Cmd + wheel` flipping, and configurable GPU image transitions (`Fade` / `Slide` / `Zoom` / `None`).
 - **Animated GIF / WebP Playback (`Space`)**: Decodes animated GIF and WebP frames with browser-standard delay normalization and safe frame/memory caps. Toggle playback with `Space` or the bottom-bar frame counter button (`1/N`); animations stay animated even after rotation.
 - **EXIF, GPS Map & AI Metadata Overlay (`I` / `Alt+Enter`)**: Lazy-loaded on demand; displays file info, camera, lens, aperture, shutter speed, ISO, capture time, and orientation via `kamadak-exif`. Shows **GPS coordinates & altitude** with a one-click **"Open in Map ↗"** button (OpenStreetMap). Parses **AI generation metadata** from PNG `tEXt` / `zTXt` / `iTXt` (including compressed chunks), EXIF `UserComment` / `ImageDescription` / `Software`, and XMP `<dc:description>` (Stable Diffusion / Forge / NovelAI / ComfyUI / SwarmUI / InvokeAI / DreamStudio / Midjourney) with a one-click prompt copy button.
 - **Built-in Modern Print Preview & Batch Printing (`Ctrl/Cmd+P`)**: Dual-pane matte print dialog matching the active theme. Lists real OS printers, supports **Current / All / Custom selection** batch printing with live page navigation (`‹ 1 / N ›`), **Auto** per-page orientation / Portrait / Landscape, `A4` / `A3` / `Letter`, **Contain** (default, never crops charts/text) / Cover, `Normal` / `Narrow` / `None` margins, and `1–99` copies. Sends all selected pages as a **single multi-page print job** via `.NET PrintDocument` (Windows) or CUPS `lp` (macOS/Linux).
-- **Slideshow, Clipboard & Trash**: 3-second slideshow (`F5`), clipboard image copy (`Ctrl/Cmd+C`), and Recycle Bin / Trash removal (`Delete`).
-- **Built-in Light Editor & Visual Drag Crop (`Ctrl/Cmd+E`)**: Real-time preview with interactive drag-to-crop / move box (`Free` / `1:1` / `4:3` / `16:9` / `3:4` / `9:16`), horizontal/vertical flips, 90° rotation, brightness/contrast/saturation, grayscale (alpha-preserving), and invert. Always saves as a non-destructive copy.
-- **Batch Format Converter & Resizer (`Ctrl/Cmd+S`)**: Convert `Current / All / Custom` selections to `PNG`, `JPEG` (quality `75–100`), lossless `WebP`, `BMP`, `TIFF`, `ICO`, `QOI`, or `TGA` with aspect-preserving resize presets and automatic anti-overwrite renaming.
-- **Per-Format Default App Settings (`Ctrl/Cmd+,`)**: Configure file associations individually for **only** the image formats supported by ViewRS, with live current-handler detection, `Common` / `All` / `Clear` / `Refresh` presets, per-user `HKCU` registration on Windows (no admin required), and a one-click jump to Windows Default Apps (`ms-settings:defaultapps?registeredAppUser=ViewRS`).
+- **Slideshow, Rename, Clipboard & Trash**: Configurable slideshow interval (`1–10s`, `F5`), double-click top-left filename to rename in-place (full IME support, locks extension), clipboard image copy (`Ctrl/Cmd+C`), and Recycle Bin / Trash removal (`Delete`) with confirmation dialog.
+- **Built-in Light Editor & Visual Drag Crop (`Ctrl/Cmd+E`)**: Real-time preview with interactive drag-to-crop / move box (`Free` / `1:1` / `4:3` / `16:9` / `3:4` / `9:16`), horizontal/vertical flips, 90° rotation, brightness/contrast/saturation, grayscale (alpha-preserving), and invert. Supports one-click Copy and native-format Save (non-destructive copy by default; optional overwrite toggle in Settings).
+- **Batch Format Converter & Resizer (`Ctrl/Cmd+S`)**: Convert `Current / All / Custom` selections to `PNG`, `JPEG` (quality `75–100`), lossless `WebP`, `BMP`, `TIFF`, `ICO`, `QOI`, or `TGA` with aspect-preserving resize presets, direct "Save" to the current folder, Copy, and automatic anti-overwrite renaming.
+- **2-Pane Cell Group Settings Center (`Ctrl/Cmd+,`)**: Persists preferences locally (`settings.ini`) across Appearance, Browsing & Playback (slideshow interval, loop nav, wheel zoom step, transitions, auto-play animations, edit overwrite), Default Apps (per-supported-format icon + switch cells with a **24-hour disk cache** and per-user Windows `HKCU` registration), and About & Updates.
 - **Manual Update Checker & Windows Silent Upgrade**: Zero network activity on startup. Check GitHub Releases manually from the empty-state screen or `I` info overlay; verifies **SHA-256** before running any binary and performs one-click silent in-place upgrades with automatic relaunch on Windows (opens the release page on macOS/Linux).
 - **Auto-Dismissing Toasts**: `2.8s` for info, `4.5s` for errors, click or press `Esc` to dismiss, sanitized single-line truncation.
 - **Complete Shortcut Tooltips**: Every top-bar, window-control, and status-bar icon button includes a descriptive tooltip with shortcut hints.
@@ -173,7 +173,7 @@ On macOS, `Ctrl` automatically maps to `Cmd`.
 
 | Category | Shortcut | Action |
 | --- | --- | --- |
-| **Navigation** | `Left` / `Right` (`PageUp` / `PageDown`, `A` / `D`) | Previous / Next image |
+| **Navigation** | `Left` / `Right` (`PageUp` / `PageDown`, `A` / `D`, `Ctrl+Scroll`) | Previous / Next image |
 | **Navigation** | `Home` / `End` | First / Last image |
 | **Zoom** | `Ctrl` + `+` / `=` (or `+` / `=`, scroll up) | Zoom in |
 | **Zoom** | `Ctrl` + `-` (or `-`, scroll down) | Zoom out |
@@ -192,8 +192,9 @@ On macOS, `Ctrl` automatically maps to `Cmd`.
 | **File & Info** | `Ctrl` + `E` | Light editor & visual crop |
 | **File & Info** | `Ctrl` + `S` | Export / batch format conversion & resize |
 | **File & Info** | `Ctrl` + `P` | Print preview & batch printing |
-| **File & Info** | `Ctrl` + `,` | Per-format default app / file associations |
-| **File & Info** | `Delete` | Move to Recycle Bin / Trash |
+| **File & Info** | `Ctrl` + `,` | Settings center (Appearance / Browsing / Default Apps / Updates) |
+| **File & Info** | Double-click filename | Rename image (preserves extension) |
+| **File & Info** | `Delete` | Move to Recycle Bin / Trash (with confirmation) |
 | **Appearance** | `G` / `T` / `L` | Toggle filmstrip / checkerboard / dark-light theme |
 
 ## Building from Source

@@ -2,6 +2,28 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.29] - 2026-12-25
+
+### Added
+- **Redesigned 2-pane Settings dialog with local persistence (`src/settings.rs`, `src/app.rs`)**:
+  - Sidebar navigation (`外观与显示`, `浏览与播放`, `默认应用`, `关于与更新`) with iOS/macOS-style Cell Groups and automatic persistence to `%APPDATA%\ViewRS\settings.ini` (macOS/Linux config dirs).
+  - Configurable **幻灯片切换间隔** (`1–10s`), **首尾循环翻图**, **滚轮缩放步进** (`10%–25%`), **切图过渡动画** (`淡入` / `滑动` / `缩放` / `无`), **动图自动播放**, **左右切换按钮自动隐藏时长** (`2s/3s/5s/常驻`), **全屏工具栏自动隐藏时长**, and **编辑保存覆盖原图** (default off).
+- **24-hour disk cache & Cell+Switch UI for Default Apps (`src/associations.rs`, `src/app.rs`)**:
+  - Each supported format is rendered as an individual Cell with color-coded icon badge, live current handler, and toggle switch; results are cached on disk (`associations_cache.tsv`) for 24 hours for instant reopening across restarts.
+- **Double-click filename to rename & Trash confirmation (`src/app.rs`)**:
+  - Double-clicking the top-left filename opens an in-app Rename dialog with full `EntityInputHandler` Chinese IME support while locking the original file extension.
+  - `Delete` / Trash button now prompts a confirmation dialog before moving files to the system Recycle Bin.
+- **Navigation & Editing ergonomics (`src/app.rs`, `src/editor.rs`, `assets/icons/chevron-*.svg`)**:
+  - Added auto-hiding floating `<` / `>` stage navigation buttons (reappear on mouse move).
+  - Added `Ctrl/Cmd + scroll wheel` for previous/next image switching (plain wheel remains cursor-anchored zoom).
+  - Added direct **「保存」** in both Crop/Edit (preserves original format; respects overwrite setting) and Format Converter (always saves into the current folder).
+
+### Fixed
+- **Windows Maximize / Restore toggle (`src/app.rs`)**: Removed `top-bar` mouse-down propagation blocking and delegated Windows `Min`/`Max`/`Close`/drag regions natively to `gpui_platform_windows`, restoring proper maximize ↔ restore and Windows 11 Snap Layouts.
+- **Modal background lock (`src/app.rs`)**: Blocked background canvas wheel zoom and double-click bleed-through while any modal dialog is open.
+- **Filmstrip active-item tracking & faster thumbnails (`src/app.rs`, `src/decoder.rs`)**: Switched filmstrip to an adaptive centered sliding window with wheel flipping, removed `缓冲` status text, and decoded `160px` thumbnails in a single pass via `decode_file_with_limit`.
+- **Format display & Info panel close (`src/decoder.rs`, `src/app.rs`)**: Displayed `.jpg` files as `JPG` (and `.tif` as `TIF`) when matching actual content; added `×` close button and click-outside dismissal to the `I` image info overlay.
+
 ## [v0.2.28] - 2026-12-25
 
 ### Changed

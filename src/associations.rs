@@ -8,9 +8,16 @@
 //! - **macOS**：展示支持格式列表并引导在访达中设置默认打开方式。
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::scanner;
+use crate::settings;
+
+/// 默认应用探测结果的磁盘缓存有效期（24 小时）。
+pub const ASSOC_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// 单个受支持扩展名的当前系统关联状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +124,76 @@ pub fn filter_supported(selected: &BTreeSet<String>) -> BTreeSet<String> {
         .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
         .filter(|ext| supported.contains(ext))
         .collect()
+}
+
+/// 返回默认应用探测缓存文件路径（与 `settings.ini` 同目录）。
+#[must_use]
+pub fn cache_file_path() -> Option<PathBuf> {
+    settings::settings_file_path()
+        .and_then(|p| p.parent().map(|d| d.join("associations_cache.tsv")))
+}
+
+/// 读取本地 24 小时磁盘缓存；若不存在、已过期或格式不匹配则返回 `None`。
+#[must_use]
+pub fn load_cached_associations(max_age: Duration) -> Option<Vec<ExtensionStatus>> {
+    let path = cache_file_path()?;
+    let content = fs::read_to_string(path).ok()?;
+    let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    parse_cache_content(
+        &content,
+        now_secs,
+        max_age,
+        &scanner::supported_extensions(),
+    )
+}
+
+/// 将默认应用探测结果写入本地磁盘缓存（附带当前 Unix 时间戳）。
+pub fn save_cached_associations(items: &[ExtensionStatus]) {
+    let Some(path) = cache_file_path() else {
+        return;
+    };
+    let Ok(now_secs) = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+    else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, format_cache_content(now_secs, items));
+}
+
+fn format_cache_content(timestamp_secs: u64, items: &[ExtensionStatus]) -> String {
+    let mut out = format!("TS\t{timestamp_secs}\n");
+    for item in items {
+        let reg = if item.registered { "1" } else { "0" };
+        let def = if item.is_default { "1" } else { "0" };
+        let clean_handler = item.current_handler.replace(['\t', '\r', '\n'], " ");
+        out.push_str(&format!("{}\t{reg}\t{def}\t{clean_handler}\n", item.ext));
+    }
+    out
+}
+
+fn parse_cache_content(
+    content: &str,
+    now_secs: u64,
+    max_age: Duration,
+    supported: &[&'static str],
+) -> Option<Vec<ExtensionStatus>> {
+    let mut lines = content.lines();
+    let header = lines.next()?.trim();
+    let ts_str = header.strip_prefix("TS\t")?;
+    let ts_secs = ts_str.trim().parse::<u64>().ok()?;
+    let age_secs = now_secs.saturating_sub(ts_secs);
+    if age_secs >= max_age.as_secs() {
+        return None;
+    }
+    let body: String = lines.collect::<Vec<_>>().join("\n");
+    if body.trim().is_empty() {
+        return None;
+    }
+    Some(parse_windows_inspect_output(&body, supported))
 }
 
 /// 读取当前系统对全部受支持图片扩展名的默认打开方式与 ViewRS 注册状态。
@@ -640,5 +717,35 @@ mod tests {
                 needs_os_confirm_count: 5,
             }
         );
+    }
+
+    #[test]
+    fn disk_cache_roundtrip_and_24h_expiry() {
+        let items = vec![
+            ExtensionStatus {
+                ext: "jpg",
+                format_label: "JPEG",
+                registered: true,
+                is_default: false,
+                current_handler: "照片".to_owned(),
+            },
+            ExtensionStatus {
+                ext: "png",
+                format_label: "PNG",
+                registered: true,
+                is_default: true,
+                current_handler: "ViewRS".to_owned(),
+            },
+        ];
+        let raw = format_cache_content(1_000_000, &items);
+        let fresh = parse_cache_content(&raw, 1_000_000 + 3600, ASSOC_CACHE_TTL, &["jpg", "png"]);
+        assert_eq!(fresh, Some(items));
+        let expired = parse_cache_content(
+            &raw,
+            1_000_000 + ASSOC_CACHE_TTL.as_secs() + 1,
+            ASSOC_CACHE_TTL,
+            &["jpg", "png"],
+        );
+        assert!(expired.is_none());
     }
 }
