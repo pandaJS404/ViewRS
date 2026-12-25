@@ -203,7 +203,9 @@ pub struct ViewRsApp {
     show_update_dialog: bool,
     update_checking: bool,
     update_downloading: bool,
+    update_progress: Option<Arc<updater::DownloadProgress>>,
     update_error: Option<String>,
+    show_whats_new: bool,
     show_export_dialog: bool,
     export_settings: ExportSettings,
     export_selected: BTreeSet<usize>,
@@ -236,7 +238,8 @@ pub struct ViewRsApp {
     rename_error: Option<String>,
     settings: AppSettings,
     settings_tab: SettingsTab,
-    preload_generation: u64,
+    load_generation: u64,
+    last_nav_dir: i8,
 }
 
 impl Focusable for ViewRsApp {
@@ -312,7 +315,9 @@ impl ViewRsApp {
             show_update_dialog: false,
             update_checking: false,
             update_downloading: false,
+            update_progress: None,
             update_error: None,
+            show_whats_new: false,
             show_export_dialog: false,
             export_settings: ExportSettings::default(),
             export_selected: BTreeSet::new(),
@@ -345,9 +350,13 @@ impl ViewRsApp {
             rename_error: None,
             settings,
             settings_tab: SettingsTab::Appearance,
-            preload_generation: 0,
+            load_generation: 0,
+            last_nav_dir: 1,
         };
 
+        if updater::consume_just_upgraded_version().is_some() {
+            app.show_whats_new = true;
+        }
         if let Some(path) = initial_path {
             app.open_path(&path, window, cx);
         }
@@ -369,7 +378,7 @@ impl ViewRsApp {
                 self.rotation_turns = 0;
                 self.clear_toast(cx);
                 self.mark_active();
-                self.load_current_image(true, cx);
+                self.load_current_image(true, None, cx);
                 if self.show_filmstrip {
                     self.thumb_loader.schedule(&self.files, self.current_index);
                 }
@@ -561,7 +570,79 @@ impl ViewRsApp {
         }
     }
 
-    fn load_current_image(&mut self, reset_viewport: bool, cx: &mut Context<Self>) {
+    fn apply_loaded_image(
+        &mut self,
+        path: PathBuf,
+        decoded: Arc<DecodedImage>,
+        reset_viewport: bool,
+        transition_dir: Option<i8>,
+        cx: &mut Context<Self>,
+    ) {
+        if transition_dir.is_some() {
+            self.capture_transition_prev(cx);
+        }
+        let mut meta = ImageMetadata::basic_from_path(
+            &path,
+            decoded.orig_width,
+            decoded.orig_height,
+            &decoded.format_label,
+        );
+        if self.show_info {
+            meta.load_details(&path);
+        }
+        if reset_viewport {
+            self.viewport.reset_fit(
+                decoded.width as f32,
+                decoded.height as f32,
+                self.viewport_size.0,
+                self.viewport_size.1,
+            );
+        }
+        if self.show_filmstrip && !self.thumbs.contains(&path) {
+            let thumb = decoder::thumbnail_from_render_image(
+                &decoded.render_image,
+                decoded.width,
+                decoded.height,
+                THUMBNAIL_MAX_EDGE,
+            );
+            self.thumbs.insert(path, thumb);
+        }
+        let old = self.current_image.replace(decoded);
+        self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
+        self.flush_evicted_textures(cx);
+        self.metadata = Some(meta);
+        self.anim_frame_idx = 0;
+        self.anim_playing = self.settings.anim_auto_play;
+        if self.anim_playing {
+            self.start_animation_loop(cx);
+        } else {
+            self.anim_generation = self.anim_generation.wrapping_add(1);
+        }
+        if let Some(dir) = transition_dir {
+            self.start_image_transition(dir, cx);
+        }
+        self.trigger_directional_preload();
+    }
+
+    fn apply_load_error(&mut self, err: &decoder::DecodeError, cx: &mut Context<Self>) {
+        let old = self.current_image.take();
+        self.drop_current_texture_if_replaced(old, None, cx);
+        self.flush_evicted_textures(cx);
+        self.metadata = None;
+        self.anim_generation = self.anim_generation.wrapping_add(1);
+        self.anim_frame_idx = 0;
+        self.show_toast(err.to_string(), true, cx);
+    }
+
+    fn load_current_image(
+        &mut self,
+        reset_viewport: bool,
+        transition_dir: Option<i8>,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let generation = self.load_generation;
+
         let Some(path) = self.files.get(self.current_index).cloned() else {
             let old = self.current_image.take();
             self.drop_current_texture_if_replaced(old, None, cx);
@@ -570,57 +651,49 @@ impl ViewRsApp {
             return;
         };
 
-        match self.cache.get_or_decode(&path) {
-            Ok(decoded) => {
-                let mut meta = ImageMetadata::basic_from_path(
-                    &path,
-                    decoded.orig_width,
-                    decoded.orig_height,
-                    &decoded.format_label,
-                );
-                if self.show_info {
-                    meta.load_details(&path);
-                }
-                if reset_viewport {
-                    self.viewport.reset_fit(
-                        decoded.width as f32,
-                        decoded.height as f32,
-                        self.viewport_size.0,
-                        self.viewport_size.1,
-                    );
-                }
-                if self.show_filmstrip && !self.thumbs.contains(&path) {
-                    let thumb = decoder::thumbnail_from_render_image(
-                        &decoded.render_image,
-                        decoded.width,
-                        decoded.height,
-                        THUMBNAIL_MAX_EDGE,
-                    );
-                    self.thumbs.insert(path, thumb);
-                }
-                let old = self.current_image.replace(decoded);
-                self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
-                self.flush_evicted_textures(cx);
-                self.metadata = Some(meta);
-                self.anim_frame_idx = 0;
-                self.anim_playing = self.settings.anim_auto_play;
-                if self.anim_playing {
-                    self.start_animation_loop(cx);
-                } else {
-                    self.anim_generation = self.anim_generation.wrapping_add(1);
-                }
-                self.schedule_delayed_preload(cx);
-            }
-            Err(err) => {
-                let old = self.current_image.take();
-                self.drop_current_texture_if_replaced(old, None, cx);
-                self.flush_evicted_textures(cx);
-                self.metadata = None;
-                self.anim_generation = self.anim_generation.wrapping_add(1);
-                self.anim_frame_idx = 0;
-                self.show_toast(err.to_string(), true, cx);
-            }
+        // 1) 命中内存缓存：主线程零延迟即时切换（< 0.1ms）。
+        if let Some(cached) = self.cache.get_rotated(&path, 0) {
+            self.apply_loaded_image(path, cached, reset_viewport, transition_dir, cx);
+            return;
         }
+
+        // 2) 首次开图（画布尚无图）：同步快速解码，避免首帧空白闪烁。
+        if self.current_image.is_none() {
+            match self.cache.get_or_decode(&path) {
+                Ok(decoded) => {
+                    self.apply_loaded_image(path, decoded, reset_viewport, transition_dir, cx);
+                }
+                Err(err) => self.apply_load_error(&err, cx),
+            }
+            return;
+        }
+
+        // 3) 浏览翻图未命中缓存：交由后台线程异步解码，绝不阻塞主线程与连续翻图；
+        //    同时立即调度邻近图预加载，连续快翻时过期请求自动丢弃。
+        self.trigger_directional_preload();
+        let cache = self.cache.clone();
+        let path_for_worker = path.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { cache.get_or_decode(&path_for_worker) });
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.load_generation != generation {
+                    app.flush_evicted_textures(cx);
+                    return;
+                }
+                match result {
+                    Ok(decoded) => {
+                        app.apply_loaded_image(path, decoded, reset_viewport, transition_dir, cx);
+                    }
+                    Err(err) => app.apply_load_error(&err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_animation(&mut self, cx: &mut Context<Self>) {
@@ -743,13 +816,12 @@ impl ViewRsApp {
             candidate as usize
         };
         if next != self.current_index {
-            self.capture_transition_prev(cx);
+            let dir = if delta >= 0 { 1 } else { -1 };
+            self.last_nav_dir = dir;
             self.current_index = next;
             self.rotation_turns = 0;
             self.clear_toast(cx);
-            self.load_current_image(true, cx);
-            let dir = if delta >= 0 { 1 } else { -1 };
-            self.start_image_transition(dir, cx);
+            self.load_current_image(true, Some(dir), cx);
             cx.notify();
         }
     }
@@ -762,12 +834,11 @@ impl ViewRsApp {
         let clamped = target.min(self.files.len() - 1);
         if clamped != self.current_index {
             let dir = if clamped > self.current_index { 1 } else { -1 };
-            self.capture_transition_prev(cx);
+            self.last_nav_dir = dir;
             self.current_index = clamped;
             self.rotation_turns = 0;
             self.clear_toast(cx);
-            self.load_current_image(true, cx);
-            self.start_image_transition(dir, cx);
+            self.load_current_image(true, Some(dir), cx);
             cx.notify();
         }
     }
@@ -1180,7 +1251,7 @@ impl ViewRsApp {
                     if self.current_index >= self.files.len() {
                         self.current_index = self.files.len() - 1;
                     }
-                    self.load_current_image(true, cx);
+                    self.load_current_image(true, None, cx);
                 }
                 self.show_toast(
                     format!("已将「{name}」移入系统回收站，可在回收站中还原"),
@@ -1860,6 +1931,11 @@ impl ViewRsApp {
             self.close_editor_dialog(cx);
             return;
         }
+        if self.show_whats_new {
+            self.show_whats_new = false;
+            cx.notify();
+            return;
+        }
         if self.show_update_dialog {
             self.close_update_dialog(cx);
             return;
@@ -1895,6 +1971,7 @@ impl ViewRsApp {
     fn has_modal_dialog(&self) -> bool {
         self.show_print_dialog
             || self.show_update_dialog
+            || self.show_whats_new
             || self.show_export_dialog
             || self.show_editor_dialog
             || self.show_assoc_dialog
@@ -2020,23 +2097,12 @@ impl ViewRsApp {
         self.last_mouse_pos = None;
     }
 
-    fn schedule_delayed_preload(&mut self, cx: &mut Context<Self>) {
-        self.preload_generation = self.preload_generation.wrapping_add(1);
-        let generation = self.preload_generation;
+    fn trigger_directional_preload(&self) {
         if self.files.len() <= 1 {
             return;
         }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(500))
-                .await;
-            let _ = this.update(cx, |app, _cx| {
-                if app.preload_generation == generation {
-                    app.preloader.schedule_around(&app.files, app.current_index);
-                }
-            });
-        })
-        .detach();
+        self.preloader
+            .schedule_around_dir(&self.files, self.current_index, self.last_nav_dir);
     }
 
     fn ensure_metadata_details_loaded(&mut self) {
@@ -2126,11 +2192,35 @@ impl ViewRsApp {
 
         self.update_downloading = true;
         self.update_error = None;
+        let progress = Arc::new(updater::DownloadProgress::default());
+        self.update_progress = Some(Arc::clone(&progress));
         cx.notify();
 
+        let progress_for_worker = Arc::clone(&progress);
         let task = cx
             .background_executor()
-            .spawn(async move { updater::download_and_verify_update(&info) });
+            .spawn(async move { updater::download_and_verify_update(&info, &progress_for_worker) });
+
+        // 定时刷新下载进度条，下载结束后自动退出循环。
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                let keep_polling = this.update(cx, |app, cx| {
+                    if !app.update_downloading {
+                        return false;
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep_polling, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| match result {
@@ -2141,6 +2231,7 @@ impl ViewRsApp {
                         }
                         Err(err) => {
                             app.update_downloading = false;
+                            app.update_progress = None;
                             app.update_error = Some(err);
                             cx.notify();
                         }
@@ -2148,6 +2239,7 @@ impl ViewRsApp {
                 }
                 Err(err) => {
                     app.update_downloading = false;
+                    app.update_progress = None;
                     app.update_error = Some(err);
                     cx.notify();
                 }
@@ -2842,12 +2934,6 @@ impl ViewRsApp {
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(palette.text_primary))
                                                             .child("透明底纹"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(rgb(palette.text_muted))
-                                                            .child("T"),
                                                     ),
                                             )
                                             .child(switch_pill(
@@ -2886,12 +2972,6 @@ impl ViewRsApp {
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(palette.text_primary))
                                                             .child("底部缩略图栏"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(rgb(palette.text_muted))
-                                                            .child("G"),
                                                     ),
                                             )
                                             .child(switch_pill(
@@ -2959,7 +3039,7 @@ impl ViewRsApp {
                                                             .text_xs()
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(palette.text_primary))
-                                                            .child("左右切换按钮自动隐藏"),
+                                                            .child("左右切换按钮"),
                                                     ),
                                             )
                                             .child(nav_chips),
@@ -2988,7 +3068,7 @@ impl ViewRsApp {
                                                             .text_xs()
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(palette.text_primary))
-                                                            .child("全屏工具栏自动隐藏"),
+                                                            .child("全屏工具栏"),
                                                     ),
                                             )
                                             .child(fs_chips),
@@ -3354,13 +3434,7 @@ impl ViewRsApp {
                                                             .text_xs()
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(palette.text_primary))
-                                                            .child("打开动图自动播放"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(rgb(palette.text_muted))
-                                                            .child("GIF / WebP"),
+                                                            .child("动图自动播放"),
                                                     ),
                                             )
                                             .child(switch_pill(
@@ -3420,12 +3494,6 @@ impl ViewRsApp {
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(palette.text_primary))
                                                             .child("保存时覆盖原图"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(rgb(palette.text_muted))
-                                                            .child("关闭则原路径存副本"),
                                                     ),
                                             )
                                             .child(switch_pill(
@@ -3603,23 +3671,10 @@ impl ViewRsApp {
                                         )
                                         .child(
                                             div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .min_w_0()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(palette.text_primary))
-                                                        .child(format!(".{}", item.ext)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(palette.text_muted))
-                                                        .child(item.format_label),
-                                                ),
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(palette.text_primary))
+                                                .child(format!(".{}", item.ext)),
                                         ),
                                 )
                                 .child(
@@ -3819,35 +3874,20 @@ impl ViewRsApp {
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
-                                    .gap_0p5()
+                                    .items_center()
+                                    .gap_2()
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(palette.text_primary))
-                                                    .child("ViewRS"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(palette.text_muted))
-                                                    .child(format!(
-                                                        "v{}",
-                                                        updater::CURRENT_VERSION
-                                                    )),
-                                            ),
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(palette.text_primary))
+                                            .child("ViewRS"),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(rgb(palette.text_muted))
-                                            .child("极简、跨平台、GPU 加速桌面图片查看器"),
+                                            .child(format!("v{}", updater::CURRENT_VERSION)),
                                     ),
                             ),
                     )
@@ -4090,11 +4130,11 @@ impl ViewRsApp {
         };
         let can_auto = info.can_auto_upgrade();
         let primary_label = if self.update_downloading {
-            "正在下载并校验…"
+            "更新中…"
         } else if can_auto {
-            "立即更新并重启"
+            "立即更新"
         } else {
-            "前往下载页"
+            "前往下载"
         };
 
         let mut body = div()
@@ -4142,17 +4182,14 @@ impl ViewRsApp {
                     .text_xs()
                     .text_color(rgb(palette.text_muted))
                     .child(format!(
-                        "当前版本 v{}  →  最新版本 v{}{}",
+                        "v{}  →  v{}",
                         updater::CURRENT_VERSION,
-                        info.version,
-                        if can_auto {
-                            " · 下载后将自动校验 SHA-256 并静默覆盖重启"
-                        } else {
-                            ""
-                        }
+                        info.version
                     )),
-            )
-            .child(
+            );
+
+        if !info.notes.trim().is_empty() {
+            body = body.child(
                 div()
                     .id("update-notes-scroll")
                     .max_h(px(240.0))
@@ -4166,13 +4203,61 @@ impl ViewRsApp {
                     .text_color(rgb(palette.text_primary))
                     .child(info.notes.clone()),
             );
+        }
 
         if self.update_downloading {
+            let (stage, downloaded, total) = self
+                .update_progress
+                .as_ref()
+                .map_or((0, 0, 0), |p| p.snapshot());
+            let (status_left, status_right, bar_ratio) = match stage {
+                0 => ("准备下载…".to_owned(), String::new(), 0.06_f32),
+                1 => {
+                    let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
+                    if total > 0 {
+                        let tot_mb = total as f64 / (1024.0 * 1024.0);
+                        let ratio = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
+                        (
+                            format!("正在下载 · {dl_mb:.1} / {tot_mb:.1} MB"),
+                            format!("{:.0}%", ratio * 100.0),
+                            ratio,
+                        )
+                    } else {
+                        (format!("正在下载 · {dl_mb:.1} MB"), String::new(), 0.35_f32)
+                    }
+                }
+                2 => ("校验安装包…".to_owned(), "100%".to_owned(), 1.0_f32),
+                _ => ("正在启动更新…".to_owned(), "100%".to_owned(), 1.0_f32),
+            };
             body = body.child(
                 div()
-                    .text_xs()
-                    .text_color(rgb(palette.accent))
-                    .child("正在从 GitHub Releases 下载安装包并校验 SHA-256，请稍候…"),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_xs()
+                            .child(div().text_color(rgb(palette.text_muted)).child(status_left))
+                            .child(div().text_color(rgb(palette.accent)).child(status_right)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(rgb(palette.track_bg))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(bar_ratio))
+                                    .rounded_full()
+                                    .bg(rgb(palette.accent)),
+                            ),
+                    ),
             );
         } else if let Some(ref err) = self.update_error {
             body = body.child(div().text_xs().text_color(rgb(0xe57373)).child(err.clone()));
@@ -4198,7 +4283,7 @@ impl ViewRsApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_update_release_page(cx);
                     }))
-                    .child("打开网页"),
+                    .child("更新日志"),
             );
         }
         footer = footer
@@ -4267,6 +4352,127 @@ impl ViewRsApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.close_update_dialog(cx);
+                }),
+            )
+            .child(card)
+    }
+
+    fn render_whats_new_dialog(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let primary_fg = match self.theme {
+            ThemeMode::Dark => 0x131314,
+            ThemeMode::Light => 0xffffff,
+        };
+        let overlay_bg = match self.theme {
+            ThemeMode::Dark => gpui::rgba(0x000000b0),
+            ThemeMode::Light => gpui::rgba(0x00000055),
+        };
+        let notes = updater::current_version_changelog();
+
+        let card = div()
+            .id("whats-new-card")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .w(px(520.0))
+            .max_w(px(560.0))
+            .rounded_xl()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .px_6()
+            .py_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.text_primary))
+                            .child(format!("已更新至 v{}", updater::CURRENT_VERSION)),
+                    )
+                    .child(
+                        div()
+                            .id("whats-new-close-btn")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_whats_new = false;
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .size(px(14.0))
+                                    .text_color(rgb(palette.text_muted)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("whats-new-notes-scroll")
+                    .max_h(px(260.0))
+                    .overflow_y_scroll()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(rgb(palette.canvas_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .text_xs()
+                    .text_color(rgb(palette.text_primary))
+                    .child(notes),
+            )
+            .child(
+                div().flex().items_center().justify_end().pt_1().child(
+                    div()
+                        .id("whats-new-ok-btn")
+                        .h(px(34.0))
+                        .px_5()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_lg()
+                        .bg(rgb(palette.accent))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(primary_fg))
+                        .cursor_pointer()
+                        .hover(move |style| style.opacity(0.9))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_whats_new = false;
+                            cx.notify();
+                        }))
+                        .child("知道了"),
+                ),
+            );
+
+        div()
+            .id("whats-new-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(overlay_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_whats_new = false;
+                    cx.notify();
                 }),
             )
             .child(card)
@@ -4665,7 +4871,7 @@ impl ViewRsApp {
                             app.cache.invalidate_path(&path);
                             app.thumbs.invalidate_path(&path);
                             app.rotation_turns = 0;
-                            app.load_current_image(true, cx);
+                            app.load_current_image(true, None, cx);
                             if app.show_filmstrip && app.files.len() >= 2 {
                                 app.thumb_loader.schedule(&app.files, app.current_index);
                             }
@@ -7656,12 +7862,7 @@ impl ViewRsApp {
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(palette.text_primary))
-                    .child("拖放图片或文件夹到窗口，或点击下方按钮打开"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .child("打开单图自动加载同文件夹全部图片 · 兼容 Windows 照片全部标准快捷键"),
+                    .child("拖放图片或文件夹到此处"),
             )
             .child({
                 let primary_fg = match self.theme {
@@ -8137,6 +8338,10 @@ impl Render for ViewRsApp {
 
         if self.show_update_dialog && self.available_update.is_some() {
             canvas = canvas.child(self.render_update_dialog(palette, cx));
+        }
+
+        if self.show_whats_new {
+            canvas = canvas.child(self.render_whats_new_dialog(palette, cx));
         }
 
         if self.show_assoc_dialog {

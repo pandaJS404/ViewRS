@@ -110,17 +110,17 @@
 | --- | --- |
 | **Rendering** | Native Rust + GPUI GPU acceleration (Direct3D 11 / Metal / Vulkan), no webview bloat |
 | **Chrome** | Integrated `52px` titlebar + `40px` status bar; persistent in windowed mode; auto-hides after `2.6s` in pure `#000000` fullscreen |
-| **Responsiveness & Memory** | `2048px` display proxy (full original loaded on Copy/Print/Edit/Convert) + `500ms`-delayed `Preloader` (±1 neighbor) + lazy `ThumbnailLoader` + `3 entries / 48 MiB` rotation-aware LRU cache |
+| **Responsiveness & Memory** | SIMD (`fast_image_resize` AVX2/SSE4.1/NEON) `2048px` display proxy + async non-blocking decode + zero-delay dual-thread directional `Preloader` (±2 neighbors) + `5 entries / 64 MiB` rotation-aware LRU cache |
 | **Shortcuts** | Full compatibility with Windows Photo Viewer / Windows Photos (`Ctrl` maps to `Cmd` on macOS) |
 | **Safety** | Zero `unsafe`, zero `catch_unwind`, zero shell string interpolation in print commands |
-| **Portability** | All 23 Lucide SVG icons and the transparent app icon are embedded in the single binary |
+| **Portability** | All 25 Lucide SVG icons and the transparent app icon are embedded in the single binary |
 
 ## Features
 
 - **Folder-Aware Opening**: Opening or dropping a single image or folder scans all supported images in natural order (e.g., `img2.png < img10.png`).
 - **Edge-to-Edge Fit & Strict Centering**: Fits images cleanly without wasted margins; zooming back out after panning strictly re-centers to `(0, 0)` per axis.
 - **Smooth Zoom & Rotation**: Cursor-anchored scroll zoom (`10%`–`1000%`), left-drag panning, double-click Fit ↔ 1:1 toggle, and CW/CCW `90°` rotation cached per `(path, rotation)`.
-- **Filmstrip (`G`), Floating Prev/Next & Transitions**: Centered sliding-window filmstrip with wheel navigation, auto-hiding `<` / `>` stage buttons (appear on mouse move, configurable timeout), `Ctrl/Cmd + wheel` flipping, and configurable GPU image transitions (`Fade` / `Slide` / `Zoom` / `None`).
+- **Filmstrip (`G`), Floating Prev/Next & VSync Transitions**: Centered sliding-window filmstrip with wheel navigation, auto-hiding `<` / `>` stage buttons (appear on mouse move, configurable timeout), `Ctrl/Cmd + wheel` flipping, and VSync-locked dual-layer image transitions (`Fade` / `Slide` / `Zoom` / `None`).
 - **Animated GIF / WebP Playback (`Space`)**: Decodes animated GIF and WebP frames with browser-standard delay normalization and safe frame/memory caps. Toggle playback with `Space` or the bottom-bar frame counter button (`1/N`); animations stay animated even after rotation.
 - **EXIF, GPS Map & AI Metadata Overlay (`I` / `Alt+Enter`)**: Lazy-loaded on demand; displays file info, camera, lens, aperture, shutter speed, ISO, capture time, and orientation via `kamadak-exif`. Shows **GPS coordinates & altitude** with a one-click **"Open in Map ↗"** button (OpenStreetMap). Parses **AI generation metadata** from PNG `tEXt` / `zTXt` / `iTXt` (including compressed chunks), EXIF `UserComment` / `ImageDescription` / `Software`, and XMP `<dc:description>` (Stable Diffusion / Forge / NovelAI / ComfyUI / SwarmUI / InvokeAI / DreamStudio / Midjourney) with a one-click prompt copy button.
 - **Built-in Modern Print Preview & Batch Printing (`Ctrl/Cmd+P`)**: Dual-pane matte print dialog matching the active theme. Lists real OS printers, supports **Current / All / Custom selection** batch printing with live page navigation (`‹ 1 / N ›`), **Auto** per-page orientation / Portrait / Landscape, `A4` / `A3` / `Letter`, **Contain** (default, never crops charts/text) / Cover, `Normal` / `Narrow` / `None` margins, and `1–99` copies. Sends all selected pages as a **single multi-page print job** via `.NET PrintDocument` (Windows) or CUPS `lp` (macOS/Linux).
@@ -128,7 +128,7 @@
 - **Built-in Light Editor & Visual Drag Crop (`Ctrl/Cmd+E`)**: Real-time preview with interactive drag-to-crop / move box (`Free` / `1:1` / `4:3` / `16:9` / `3:4` / `9:16`), horizontal/vertical flips, 90° rotation, brightness/contrast/saturation, grayscale (alpha-preserving), and invert. Supports one-click Copy and native-format Save (non-destructive copy by default; optional overwrite toggle in Settings).
 - **Batch Format Converter & Resizer (`Ctrl/Cmd+S`)**: Convert `Current / All / Custom` selections to `PNG`, `JPEG` (quality `75–100`), lossless `WebP`, `BMP`, `TIFF`, `ICO`, `QOI`, or `TGA` with aspect-preserving resize presets, direct "Save" to the current folder, Copy, and automatic anti-overwrite renaming.
 - **2-Pane Cell Group Settings Center (`Ctrl/Cmd+,`)**: Persists preferences locally (`settings.ini`) across Appearance, Browsing & Playback (slideshow interval, loop nav, wheel zoom step, transitions, auto-play animations, edit overwrite), Default Apps (per-supported-format icon + switch cells with a **24-hour disk cache** and per-user Windows `HKCU` registration), and About & Updates.
-- **Manual Update Checker & Windows Silent Upgrade**: Zero network activity on startup. Check GitHub Releases manually from the empty-state screen or `I` info overlay; verifies **SHA-256** before running any binary and performs one-click silent in-place upgrades with automatic relaunch on Windows (opens the release page on macOS/Linux).
+- **Manual Update Checker & Windows Silent Upgrade**: Zero network activity on startup. Check GitHub Releases manually from Settings → About & Updates (automatically pulls matching `CHANGELOG.md` notes even if GitHub API is rate-limited), displays a live inline download progress bar, verifies **SHA-256** before running any binary, performs one-click silent in-place upgrades with automatic relaunch on Windows, and shows a clean post-update changelog on first launch.
 - **Auto-Dismissing Toasts**: `2.8s` for info, `4.5s` for errors, click or press `Esc` to dismiss, sanitized single-line truncation.
 - **Complete Shortcut Tooltips**: Every top-bar, window-control, and status-bar icon button includes a descriptive tooltip with shortcut hints.
 
@@ -232,10 +232,10 @@ cargo test
 flowchart LR
     Input["CLI / Drop / Dialog"] --> Scanner["scanner.rs<br/>Natural-Order Scan"]
     Scanner --> App["app.rs<br/>GPUI View & Controller"]
-    App --> Cache["cache.rs<br/>3-entry / 48 MiB LRU"]
-    App --> Preloader["Preloader Thread<br/>500ms-Delayed ±1 Neighbor"]
-    App --> Thumbs["ThumbnailLoader Thread<br/>Lazy 160px Thumbnails"]
-    Preloader --> Decoder["decoder.rs<br/>Decode / Proxy / Rotate"]
+    App --> Cache["cache.rs<br/>5-entry / 64 MiB LRU"]
+    App --> Preloader["Preloader (2 Threads)<br/>Zero-Delay ±2 Directional"]
+    App --> Thumbs["ThumbnailLoader Thread<br/>Lazy 160px SIMD Thumbnails"]
+    Preloader --> Decoder["decoder.rs<br/>SIMD Resize / Proxy / Rotate"]
     Thumbs --> Decoder
     Cache --> Decoder
     App --> Viewer["viewer.rs<br/>Zoom / Center / Free Pan"]

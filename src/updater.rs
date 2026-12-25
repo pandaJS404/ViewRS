@@ -8,7 +8,12 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use crate::settings;
 
 /// GitHub 仓库标识。
 pub const GITHUB_REPO: &str = "pandaJS404/ViewRS";
@@ -19,6 +24,32 @@ pub const LATEST_RELEASE_API: &str =
 pub const RELEASES_PAGE: &str = "https://github.com/pandaJS404/ViewRS/releases/latest";
 /// 当前编译版本号（来自 `Cargo.toml`）。
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// 内嵌的更新日志全文（用于升级重启后离线展示当前版本更新说明）。
+const EMBEDDED_CHANGELOG: &str = include_str!("../CHANGELOG.md");
+
+/// 实时下载与校验进度状态（供后台下载线程写入、UI 轮询渲染进度条）。
+#[derive(Debug, Default)]
+pub struct DownloadProgress {
+    /// 已写入磁盘的字节数。
+    pub downloaded_bytes: AtomicU64,
+    /// 远端安装包总字节数（未知时为 `0`）。
+    pub total_bytes: AtomicU64,
+    /// 当前阶段：`0` 准备中、`1` 下载中、`2` 校验中、`3` 启动安装。
+    pub stage: AtomicU8,
+}
+
+impl DownloadProgress {
+    /// 读取当前进度快照 `(stage, downloaded_bytes, total_bytes)`。
+    #[must_use]
+    pub fn snapshot(&self) -> (u8, u64, u64) {
+        (
+            self.stage.load(Ordering::Relaxed),
+            self.downloaded_bytes.load(Ordering::Relaxed),
+            self.total_bytes.load(Ordering::Relaxed),
+        )
+    }
+}
 
 /// 语义化版本号（`major.minor.patch`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -115,7 +146,76 @@ pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
     {
         return Ok(Some(api_info));
     }
+    let mut fallback = fallback;
+    let raw_changelog_url = format!(
+        "https://raw.githubusercontent.com/{GITHUB_REPO}/{}/CHANGELOG.md",
+        fallback.tag_name
+    );
+    if let Ok(md) = curl_get_text(&raw_changelog_url)
+        && let Some(section) = extract_changelog_section(&md, &fallback.tag_name)
+    {
+        fallback.notes = section;
+    }
     Ok(Some(fallback))
+}
+
+/// 从 `CHANGELOG.md` 文本中提取指定版本（如 `v0.2.30` 或 `0.2.30`）对应的更新条目。
+#[must_use]
+pub fn extract_changelog_section(changelog: &str, version_or_tag: &str) -> Option<String> {
+    let ver = version_or_tag
+        .trim()
+        .strip_prefix('v')
+        .or_else(|| version_or_tag.trim().strip_prefix('V'))
+        .unwrap_or(version_or_tag.trim());
+    if ver.is_empty() {
+        return None;
+    }
+    let target_v = format!("## [v{ver}]");
+    let target_plain = format!("## [{ver}]");
+    let mut collecting = false;
+    let mut lines = Vec::new();
+    for line in changelog.lines() {
+        let trimmed = line.trim();
+        if !collecting {
+            if trimmed.starts_with(&target_v) || trimmed.starts_with(&target_plain) {
+                collecting = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with("## [") {
+            break;
+        }
+        lines.push(line);
+    }
+    let text = lines.join("\n").trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// 返回当前运行版本对应的离线更新说明（提取自内嵌 `CHANGELOG.md`）。
+#[must_use]
+pub fn current_version_changelog() -> String {
+    extract_changelog_section(EMBEDDED_CHANGELOG, CURRENT_VERSION)
+        .unwrap_or_else(|| format!("ViewRS 已升级至 v{CURRENT_VERSION}。"))
+}
+
+/// 检查是否刚从旧版本升级到当前版本，并持久化当前版本号。
+///
+/// 仅当本地已有记录且旧版本严格低于 `CURRENT_VERSION` 时返回 `Some(old_version)`；
+/// 首次全新安装不会触发升级说明弹窗。
+#[must_use]
+pub fn consume_just_upgraded_version() -> Option<String> {
+    let path = settings::settings_file_path()
+        .and_then(|p| p.parent().map(|d| d.join("last_version.txt")))?;
+    let previous = fs::read_to_string(&path).ok().map(|s| s.trim().to_owned());
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&path, CURRENT_VERSION);
+
+    let prev = previous.filter(|s| !s.is_empty())?;
+    let prev_ver = SemVer::parse(&prev)?;
+    let cur_ver = SemVer::parse(CURRENT_VERSION)?;
+    (prev_ver < cur_ver).then_some(prev)
 }
 
 fn check_latest_via_web_redirect() -> Result<UpdateInfo, String> {
@@ -168,7 +268,7 @@ pub fn build_fallback_update_info(tag_name: &str, release_url: &str) -> UpdateIn
     UpdateInfo {
         version,
         tag_name: tag_name.to_owned(),
-        notes: "检测到新版本（当前为精简通道，GitHub API 暂时限流）。点击下方按钮可校验 SHA-256 并静默升级，或打开网页查看完整更新日志。".to_owned(),
+        notes: String::new(),
         release_url: safe_url,
         installer_asset: Some(UpdateAsset {
             download_url: format!("{base}/{installer_name}"),
@@ -261,8 +361,11 @@ fn pick_platform_assets(assets: &[UpdateAsset]) -> (Option<UpdateAsset>, Option<
     (installer, sha256)
 }
 
-/// 下载新版安装包与 `.sha256` 校验文件，完成 SHA-256 完整性验证。
-pub fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, String> {
+/// 下载新版安装包与 `.sha256` 校验文件，完成 SHA-256 完整性验证，并实时更新 `progress`。
+pub fn download_and_verify_update(
+    info: &UpdateInfo,
+    progress: &DownloadProgress,
+) -> Result<PathBuf, String> {
     let installer = info
         .installer_asset
         .as_ref()
@@ -278,17 +381,28 @@ pub fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, String> 
         return Err("仅允许从 HTTPS 地址下载更新".to_owned());
     }
 
+    progress.stage.store(0, Ordering::Relaxed);
+    progress.downloaded_bytes.store(0, Ordering::Relaxed);
+    progress.total_bytes.store(0, Ordering::Relaxed);
+
     let safe_name = sanitize_filename(&installer.name);
     let dest_dir = std::env::temp_dir().join("viewrs-updates");
     fs::create_dir_all(&dest_dir).map_err(|err| format!("无法创建临时下载目录：{err}"))?;
     let dest_path = dest_dir.join(safe_name);
+    let _ = fs::remove_file(&dest_path);
 
     let sha_text = curl_get_text(&sha_asset.download_url)?;
     let expected_hash =
         parse_sha256_text(&sha_text).ok_or_else(|| "SHA-256 校验文件格式无效".to_owned())?;
 
-    curl_download_file(&installer.download_url, &dest_path)?;
+    if let Some(total) = curl_content_length(&installer.download_url) {
+        progress.total_bytes.store(total, Ordering::Relaxed);
+    }
 
+    progress.stage.store(1, Ordering::Relaxed);
+    curl_download_file(&installer.download_url, &dest_path, progress)?;
+
+    progress.stage.store(2, Ordering::Relaxed);
     let bytes = fs::read(&dest_path).map_err(|err| {
         let _ = fs::remove_file(&dest_path);
         format!("读取安装包失败：{err}")
@@ -303,6 +417,7 @@ pub fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, String> 
         ));
     }
 
+    progress.stage.store(3, Ordering::Relaxed);
     Ok(dest_path)
 }
 
@@ -450,12 +565,42 @@ fn curl_get_text(url: &str) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|_| "更新响应不是有效 UTF-8".to_owned())
 }
 
-fn curl_download_file(url: &str, dest: &Path) -> Result<(), String> {
+fn curl_content_length(url: &str) -> Option<u64> {
+    if !url.starts_with("https://") {
+        return None;
+    }
+    let ua = format!("ViewRS/{CURRENT_VERSION}");
+    let output = curl_command()
+        .args([
+            "-fsSIL",
+            "--max-time",
+            "8",
+            "-H",
+            &format!("User-Agent: {ua}"),
+            url,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let headers = String::from_utf8_lossy(&output.stdout);
+    headers.lines().rev().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse::<u64>().ok().filter(|&n| n > 0)
+        } else {
+            None
+        }
+    })
+}
+
+fn curl_download_file(url: &str, dest: &Path, progress: &DownloadProgress) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("仅允许 HTTPS 下载".to_owned());
     }
     let ua = format!("ViewRS/{CURRENT_VERSION}");
-    let output = curl_command()
+    let mut child = curl_command()
         .args([
             "-fsSL",
             "--max-time",
@@ -466,19 +611,49 @@ fn curl_download_file(url: &str, dest: &Path) -> Result<(), String> {
         ])
         .arg(dest)
         .arg(url)
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|err| format!("无法调用 curl 下载安装包：{err}"))?;
-    if !output.status.success() {
-        let _ = fs::remove_file(dest);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let msg = stderr
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("下载失败");
-        return Err(format!("下载更新失败：{msg}"));
+
+    loop {
+        if let Ok(meta) = fs::metadata(dest) {
+            progress
+                .downloaded_bytes
+                .store(meta.len(), Ordering::Relaxed);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if let Ok(meta) = fs::metadata(dest) {
+                    let len = meta.len();
+                    progress.downloaded_bytes.store(len, Ordering::Relaxed);
+                    if progress.total_bytes.load(Ordering::Relaxed) == 0 && len > 0 {
+                        progress.total_bytes.store(len, Ordering::Relaxed);
+                    }
+                }
+                if !status.success() {
+                    let _ = fs::remove_file(dest);
+                    let mut err_text = String::new();
+                    if let Some(mut stderr) = child.stderr.take() {
+                        let _ = std::io::Read::read_to_string(&mut stderr, &mut err_text);
+                    }
+                    let msg = err_text
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("下载失败");
+                    return Err(format!("下载更新失败：{msg}"));
+                }
+                return Ok(());
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(80)),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = fs::remove_file(dest);
+                return Err(format!("等待下载进程失败：{err}"));
+            }
+        }
     }
-    Ok(())
 }
 
 // -----------------------------------------------------------------------------
@@ -876,5 +1051,16 @@ mod tests {
                 .starts_with("https://github.com/pandaJS404/ViewRS/releases/download/v0.2.19/")
         );
         assert_eq!(sha.name, format!("{}.sha256", inst.name));
+    }
+
+    #[test]
+    fn extracts_changelog_section_by_version() {
+        let md = "# Changelog\n\n## [v0.2.30] - 2026-12-25\n\n- Added progress bar\n- Fixed slide\n\n## [v0.2.29] - 2026-12-24\n\n- Old note\n";
+        let sec = extract_changelog_section(md, "v0.2.30").expect("extract v0.2.30");
+        assert!(sec.contains("Added progress bar"));
+        assert!(!sec.contains("Old note"));
+        assert!(extract_changelog_section(md, "0.2.29").is_some());
+        assert!(extract_changelog_section(md, "9.9.9").is_none());
+        assert!(!current_version_changelog().trim().is_empty());
     }
 }

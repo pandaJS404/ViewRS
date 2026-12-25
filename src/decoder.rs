@@ -3,17 +3,19 @@
 //! 默认使用 `image` crate 解码主流光栅格式并自动应用 EXIF 方向校正；
 //! `svg`（`resvg`）与 `jxl`（`jxl-oxide`）通过 Cargo optional feature 独立启用。
 
-use std::fs::{self, File};
-use std::io::{BufReader, Cursor};
+use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use exif::{In, Reader, Tag};
+use fast_image_resize::images::{Image as FirImage, ImageRef as FirImageRef};
+use fast_image_resize::{FilterType as FirFilter, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use gpui::{RenderImage, swap_rgba_pa_to_bgra};
 use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{AnimationDecoder, DynamicImage, Frame, ImageFormat, RgbaImage};
+use image::{AnimationDecoder, DynamicImage, Frame, ImageFormat, RgbImage, RgbaImage};
 use smallvec::smallvec;
 use thiserror::Error;
 
@@ -174,7 +176,7 @@ impl DecodedImage {
         }
     }
 
-    /// 构造带显示代理降采样的 `DecodedImage`（原图宽高仍完整保留）。
+    /// 构造带显示代理降采样的 `DecodedImage`（原图宽高仍完整保留，使用 SIMD 高速缩放）。
     #[must_use]
     pub fn from_rgba_with_proxy(rgba: RgbaImage, format_label: String, max_edge: u32) -> Self {
         let orig_width = rgba.width();
@@ -184,11 +186,8 @@ impl DecodedImage {
         if longest <= limit {
             return Self::from_rgba(rgba, format_label);
         }
-        let scale = limit as f32 / longest as f32;
-        let new_w = ((orig_width as f32 * scale).round() as u32).max(1);
-        let new_h = ((orig_height as f32 * scale).round() as u32).max(1);
-        let resized =
-            image::imageops::resize(&rgba, new_w, new_h, image::imageops::FilterType::Triangle);
+        let (new_w, new_h) = fit_dimensions(orig_width, orig_height, limit);
+        let resized = simd_resize_rgba(&rgba, new_w, new_h);
         drop(rgba);
         let render_image = build_render_image_owned(resized);
         Self {
@@ -330,12 +329,21 @@ fn decode_raster(
         return Ok(animated);
     }
 
-    let orientation = read_exif_orientation(path).unwrap_or(1);
+    // 直接从已读入内存的字节流解析 EXIF 方向，避免第二次打开与读取磁盘文件。
+    let orientation = if matches!(
+        guessed,
+        Some(ImageFormat::Jpeg | ImageFormat::Tiff | ImageFormat::WebP | ImageFormat::Png) | None
+    ) {
+        read_exif_orientation_bytes(&raw_bytes).unwrap_or(1)
+    } else {
+        1
+    };
 
-    let decoded = image::load_from_memory(&raw_bytes)?;
+    let decoded = match guessed {
+        Some(fmt) => image::load_from_memory_with_format(&raw_bytes, fmt)?,
+        None => image::load_from_memory(&raw_bytes)?,
+    };
     drop(raw_bytes);
-    let oriented = apply_exif_orientation(decoded, orientation);
-    let rgba = oriented.into_rgba8();
 
     let format_label = match (guessed, ext) {
         (Some(image::ImageFormat::Jpeg), "jpg") => "JPG".to_owned(),
@@ -345,9 +353,64 @@ fn decode_raster(
         (None, e) => e.to_ascii_uppercase(),
     };
 
-    Ok(match proxy_max_edge {
-        Some(limit) => DecodedImage::from_rgba_with_proxy(rgba, format_label, limit),
-        None => DecodedImage::from_rgba(rgba, format_label),
+    let swaps_dims = matches!(orientation, 5..=8);
+    let (raw_w, raw_h) = (decoded.width(), decoded.height());
+    let (orig_width, orig_height) = if swaps_dims {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
+
+    // 90%+ 的日常照片为不透明 RGB8（JPEG / 无透明 PNG）：
+    // 先 SIMD 缩放 U8x3 → 在小尺寸上旋转 EXIF → 单次直转 BGRA8，省掉整帧 RGBA 中间拷贝与预乘除法。
+    if let DynamicImage::ImageRgb8(rgb) = decoded {
+        let (work_rgb, is_proxy) = match proxy_max_edge {
+            Some(limit) if raw_w.max(raw_h) > limit.max(1) => {
+                let (new_w, new_h) = fit_dimensions(raw_w, raw_h, limit.max(1));
+                let resized = simd_resize_rgb(&rgb, new_w, new_h);
+                drop(rgb);
+                (resized, true)
+            }
+            _ => (rgb, false),
+        };
+        let oriented = apply_exif_orientation_rgb(work_rgb, orientation);
+        let (width, height) = (oriented.width(), oriented.height());
+        let render_image = build_render_image_from_rgb(&oriented);
+        return Ok(DecodedImage {
+            render_image,
+            width,
+            height,
+            orig_width,
+            orig_height,
+            is_proxy,
+            format_label,
+            animation: None,
+        });
+    }
+
+    // 含透明通道或其余色彩类型：同样先 SIMD 缩放 U8x4，再在小尺寸上应用 EXIF 方向。
+    let rgba = decoded.into_rgba8();
+    let (work_rgba, is_proxy) = match proxy_max_edge {
+        Some(limit) if raw_w.max(raw_h) > limit.max(1) => {
+            let (new_w, new_h) = fit_dimensions(raw_w, raw_h, limit.max(1));
+            let resized = simd_resize_rgba(&rgba, new_w, new_h);
+            drop(rgba);
+            (resized, true)
+        }
+        _ => (rgba, false),
+    };
+    let oriented = apply_exif_orientation_rgba(work_rgba, orientation);
+    let (width, height) = (oriented.width(), oriented.height());
+    let render_image = build_render_image_owned(oriented);
+    Ok(DecodedImage {
+        render_image,
+        width,
+        height,
+        orig_width,
+        orig_height,
+        is_proxy,
+        format_label,
+        animation: None,
     })
 }
 
@@ -524,24 +587,73 @@ fn decode_jxl(_path: &Path, _proxy_max_edge: Option<u32>) -> Result<DecodedImage
     })
 }
 
+/// 计算等比缩放至最长边不超过 `max_edge` 后的目标像素尺寸。
+#[inline]
+fn fit_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    let limit = max_edge.max(1);
+    let longest = width.max(height).max(1);
+    if longest <= limit {
+        return (width.max(1), height.max(1));
+    }
+    let scale = limit as f32 / longest as f32;
+    let new_w = ((width as f32 * scale).round() as u32).max(1);
+    let new_h = ((height as f32 * scale).round() as u32).max(1);
+    (new_w, new_h)
+}
+
+/// 使用 `fast_image_resize` SIMD（AVX2 / SSE4.1 / NEON）高速缩放 RGB8 图像。
+fn simd_resize_rgb(src: &RgbImage, new_w: u32, new_h: u32) -> RgbImage {
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FirFilter::Bilinear));
+    if let Ok(src_view) = FirImageRef::new(src.width(), src.height(), src.as_raw(), PixelType::U8x3)
+    {
+        let mut dst = FirImage::new(new_w, new_h, PixelType::U8x3);
+        let mut resizer = Resizer::new();
+        if resizer.resize(&src_view, &mut dst, Some(&opts)).is_ok()
+            && let Some(img) = RgbImage::from_raw(new_w, new_h, dst.into_vec())
+        {
+            return img;
+        }
+    }
+    image::imageops::resize(src, new_w, new_h, image::imageops::FilterType::Triangle)
+}
+
+/// 使用 `fast_image_resize` SIMD（AVX2 / SSE4.1 / NEON）高速缩放 RGBA8 / BGRA8 图像。
+fn simd_resize_rgba(src: &RgbaImage, new_w: u32, new_h: u32) -> RgbaImage {
+    simd_resize_u8x4_slice(src.width(), src.height(), src.as_raw(), new_w, new_h).unwrap_or_else(
+        || image::imageops::resize(src, new_w, new_h, image::imageops::FilterType::Triangle),
+    )
+}
+
+/// 直接对原始 4 通道字节切片执行 SIMD 缩放，避免缩放前先整帧拷贝源缓冲区。
+fn simd_resize_u8x4_slice(
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+    new_w: u32,
+    new_h: u32,
+) -> Option<RgbaImage> {
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FirFilter::Bilinear));
+    let src_view = FirImageRef::new(width, height, bytes, PixelType::U8x4).ok()?;
+    let mut dst = FirImage::new(new_w, new_h, PixelType::U8x4);
+    let mut resizer = Resizer::new();
+    resizer.resize(&src_view, &mut dst, Some(&opts)).ok()?;
+    RgbaImage::from_raw(new_w, new_h, dst.into_vec())
+}
+
 /// 将 RGBA8 图像等比缩略至最长边不超过 `max_edge` 像素，并构建 GPUI `RenderImage`。
 #[must_use]
 pub fn build_thumbnail_render_image(rgba: &RgbaImage, max_edge: u32) -> Arc<RenderImage> {
     let target_edge = max_edge.max(1);
     let (w, h) = (rgba.width(), rgba.height());
-    let longest = w.max(h);
-    if longest <= target_edge {
+    if w.max(h) <= target_edge {
         return build_render_image_owned(rgba.clone());
     }
-    let scale = target_edge as f32 / longest as f32;
-    let new_w = ((w as f32 * scale).round() as u32).max(1);
-    let new_h = ((h as f32 * scale).round() as u32).max(1);
-    let resized =
-        image::imageops::resize(rgba, new_w, new_h, image::imageops::FilterType::Triangle);
+    let (new_w, new_h) = fit_dimensions(w, h, target_edge);
+    let resized = simd_resize_rgba(rgba, new_w, new_h);
     build_render_image_owned(resized)
 }
 
-/// 直接从预乘 BGRA8 `RenderImage` 等比缩略，零额外 RGBA 往返转换。
+/// 直接从预乘 BGRA8 `RenderImage` 等比缩略，零额外 RGBA 往返转换、零源缓冲拷贝。
 #[must_use]
 pub fn thumbnail_from_render_image(
     src: &RenderImage,
@@ -552,19 +664,17 @@ pub fn thumbnail_from_render_image(
     let Some(bytes) = src.as_bytes(0) else {
         return build_render_image_owned(RgbaImage::new(1, 1));
     };
-    let Some(bgra) = RgbaImage::from_raw(width, height, bytes.to_vec()) else {
-        return build_render_image_owned(RgbaImage::new(1, 1));
-    };
     let target_edge = max_edge.max(1);
-    let longest = width.max(height);
-    if longest <= target_edge {
+    if width.max(height) <= target_edge {
+        let Some(bgra) = RgbaImage::from_raw(width, height, bytes.to_vec()) else {
+            return build_render_image_owned(RgbaImage::new(1, 1));
+        };
         return Arc::new(RenderImage::new(smallvec![Frame::new(bgra)]));
     }
-    let scale = target_edge as f32 / longest as f32;
-    let new_w = ((width as f32 * scale).round() as u32).max(1);
-    let new_h = ((height as f32 * scale).round() as u32).max(1);
-    let resized =
-        image::imageops::resize(&bgra, new_w, new_h, image::imageops::FilterType::Triangle);
+    let (new_w, new_h) = fit_dimensions(width, height, target_edge);
+    let Some(resized) = simd_resize_u8x4_slice(width, height, bytes, new_w, new_h) else {
+        return build_render_image_owned(RgbaImage::new(1, 1));
+    };
     Arc::new(RenderImage::new(smallvec![Frame::new(resized)]))
 }
 
@@ -585,10 +695,39 @@ pub fn decode_thumbnail_file(path: &Path, max_edge: u32) -> Result<Arc<RenderIma
     Ok(decoded.render_image)
 }
 
-/// 原地将 RGBA8 转换为 GPUI `RenderImage` 所需的预乘 BGRA8 格式（零额外克隆）。
+/// 不透明 RGB8 图像单次直转预乘 BGRA8（alpha 恒为 255，跳过预乘除法与中间 RGBA8 分配）。
+fn build_render_image_from_rgb(rgb: &RgbImage) -> Arc<RenderImage> {
+    let (width, height) = (rgb.width(), rgb.height());
+    let src = rgb.as_raw();
+    let mut bgra = vec![
+        255u8;
+        (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4)
+    ];
+    for (dst_px, src_px) in bgra
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<3>().0.iter())
+    {
+        dst_px[0] = src_px[2];
+        dst_px[1] = src_px[1];
+        dst_px[2] = src_px[0];
+    }
+    let img = RgbaImage::from_raw(width, height, bgra)
+        .unwrap_or_else(|| RgbaImage::new(width.max(1), height.max(1)));
+    Arc::new(RenderImage::new(smallvec![Frame::new(img)]))
+}
+
+/// 原地将 RGBA8 转换为 GPUI `RenderImage` 所需的预乘 BGRA8 格式（不透明像素走无除法快路径）。
 fn build_render_image_owned(mut rgba: RgbaImage) -> Arc<RenderImage> {
     for pixel in rgba.as_chunks_mut::<4>().0 {
-        swap_rgba_pa_to_bgra(pixel);
+        if pixel[3] == 255 {
+            pixel.swap(0, 2);
+        } else {
+            swap_rgba_pa_to_bgra(pixel);
+        }
     }
     let frame = Frame::new(rgba);
     Arc::new(RenderImage::new(smallvec![frame]))
@@ -646,23 +785,35 @@ fn bgra_pa_to_rgba(src: &RenderImage, width: u32, height: u32) -> RgbaImage {
     RgbaImage::from_raw(width, height, out).unwrap_or_else(|| RgbaImage::new(width, height))
 }
 
-fn read_exif_orientation(path: &Path) -> Option<u16> {
-    let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
+fn read_exif_orientation_bytes(raw_bytes: &[u8]) -> Option<u16> {
+    let mut reader = Cursor::new(raw_bytes);
     let exif = Reader::new().read_from_container(&mut reader).ok()?;
     let field = exif.get_field(Tag::Orientation, In::PRIMARY)?;
     field.value.get_uint(0).map(|v| v as u16)
 }
 
-fn apply_exif_orientation(img: DynamicImage, orientation: u16) -> DynamicImage {
+fn apply_exif_orientation_rgb(img: RgbImage, orientation: u16) -> RgbImage {
     match orientation {
-        2 => img.fliph(),
-        3 => img.rotate180(),
-        4 => img.flipv(),
-        5 => img.rotate90().fliph(),
-        6 => img.rotate90(),
-        7 => img.rotate270().fliph(),
-        8 => img.rotate270(),
+        2 => image::imageops::flip_horizontal(&img),
+        3 => image::imageops::rotate180(&img),
+        4 => image::imageops::flip_vertical(&img),
+        5 => image::imageops::flip_horizontal(&image::imageops::rotate90(&img)),
+        6 => image::imageops::rotate90(&img),
+        7 => image::imageops::flip_horizontal(&image::imageops::rotate270(&img)),
+        8 => image::imageops::rotate270(&img),
+        _ => img,
+    }
+}
+
+fn apply_exif_orientation_rgba(img: RgbaImage, orientation: u16) -> RgbaImage {
+    match orientation {
+        2 => image::imageops::flip_horizontal(&img),
+        3 => image::imageops::rotate180(&img),
+        4 => image::imageops::flip_vertical(&img),
+        5 => image::imageops::flip_horizontal(&image::imageops::rotate90(&img)),
+        6 => image::imageops::rotate90(&img),
+        7 => image::imageops::flip_horizontal(&image::imageops::rotate270(&img)),
+        8 => image::imageops::rotate270(&img),
         _ => img,
     }
 }
@@ -758,5 +909,20 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!((img.width, img.height), (8, 6));
         assert_eq!(img.format_label, "SVG");
+    }
+
+    #[test]
+    fn simd_rgb_resize_and_direct_bgra_preserve_color_and_dimensions() {
+        let rgb = RgbImage::from_pixel(64, 32, image::Rgb([220, 100, 30]));
+        let resized = simd_resize_rgb(&rgb, 16, 8);
+        assert_eq!((resized.width(), resized.height()), (16, 8));
+        let render = build_render_image_from_rgb(&resized);
+        let bytes = render.as_bytes(0).expect("bgra frame bytes");
+        assert_eq!(bytes.len(), 16 * 8 * 4);
+        // BGRA order: [B, G, R, A=255]
+        assert_eq!(&bytes[0..4], &[30, 100, 220, 255]);
+
+        let rotated = apply_exif_orientation_rgb(resized, 6);
+        assert_eq!((rotated.width(), rotated.height()), (8, 16));
     }
 }

@@ -2,6 +2,24 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.31] - 2026-12-26
+
+### Performance
+- **SIMD-accelerated decoding & proxy resizing (`src/decoder.rs`, `Cargo.toml`)**:
+  - Replaced single-threaded scalar `image::imageops::resize` with `fast_image_resize` (AVX2 / SSE4.1 / NEON SIMD) for both `2048px` display proxies and `160px` filmstrip thumbnails.
+  - Applied EXIF orientation **after** downscaling instead of on full-resolution originals, cutting rotation work by ~9× on high-MP photos.
+  - Parsed EXIF orientation directly from in-memory bytes (eliminating the second disk open/read) and added a direct `RGB8 → BGRA8` zero-premultiply fast path for opaque photos.
+- **Async non-blocking browsing & zero-delay dual-thread preloading (`src/cache.rs`, `src/app.rs`)**:
+  - Cache-hit image switches stay instant (`< 0.1ms`), while cache-miss switches decode asynchronously on background threads with generation-based stale cancellation so rapid key/wheel flipping never freezes the UI.
+  - Removed the `500ms` preload delay and upgraded `Preloader` to 2 parallel worker threads with directional priority (`+1, +2, -1, -2` forward / `-1, -2, +1, +2` backward), in-flight deduplication, and `5 entries / 64 MiB` LRU cache.
+
+### Improved
+- **In-app update progress bar & What's New dialog (`src/updater.rs`, `src/app.rs`)**:
+  - Added live inline download progress bar (`MB / total MB` + `%` + verification stage) inside the Update dialog.
+  - Automatically fetches matching `CHANGELOG.md` notes when GitHub API is rate-limited, and shows a one-time「已更新至 vX.Y.Z」changelog dialog after upgrading and relaunching.
+- **Cleaner minimalist UI copy (`src/app.rs`)**:
+  - Removed redundant secondary labels and explanatory subtitles across the empty state, Settings tabs, Default Apps list, and Update/What's New dialogs.
+
 ## [v0.2.30] - 2026-12-25
 
 ### Improved

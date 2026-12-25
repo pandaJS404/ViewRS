@@ -4,22 +4,24 @@
 //! - 缩略图缓存：最长边 `THUMBNAIL_MAX_EDGE`（160px），从当前索引向两侧辐射至文件夹内**全部**图片，
 //!   避免第 4 张及后续缩略图因原图预加载半径限制而长期停留在灰色占位框。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 
 use gpui::RenderImage;
 
 use crate::decoder::{self, DecodeError, DecodedImage, Rotation};
 
-/// 默认最大缓存图片张数（收紧以降低大图目录内存占用）。
-pub const DEFAULT_MAX_ENTRIES: usize = 3;
-/// 默认最大缓存内存预算（48 MiB，配合 2048px 显示代理可流畅缓存当前 + 前后 1 张）。
-pub const DEFAULT_MAX_BYTES: usize = 48 * 1024 * 1024;
-/// 切图时向前后预加载全尺寸原图的张数半径（±1 兼顾秒切与低内存）。
-pub const PRELOAD_RADIUS: usize = 1;
+/// 默认最大缓存图片张数（配合 2048px 显示代理可流畅常驻当前 + 前后 2 张）。
+pub const DEFAULT_MAX_ENTRIES: usize = 5;
+/// 默认最大缓存内存预算（64 MiB，单张 2048px 代理图约 9–12 MiB）。
+pub const DEFAULT_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// 切图时向前后预加载的张数半径（±2，方向优先）。
+pub const PRELOAD_RADIUS: usize = 2;
+/// 后台预加载并行工作线程数。
+const PRELOAD_WORKERS: usize = 2;
 /// 后台预加载跳过超过该文件大小的超大原图（20 MiB），切图时按需解码。
 const MAX_PRELOAD_FILE_BYTES: u64 = 20 * 1024 * 1024;
 /// 缩略图最长边（像素），保证缩略图清晰度与极低内存占用。
@@ -319,66 +321,166 @@ pub fn build_thumbnail_order(files: &[PathBuf], current_index: usize) -> Vec<Pat
     order
 }
 
-/// 后台全尺寸预加载器：顺序消化最新一次切图提交的邻近原图预加载批次。
-pub struct Preloader {
-    tx: mpsc::Sender<Vec<PathBuf>>,
-    _worker: Option<thread::JoinHandle<()>>,
-}
-
-impl Preloader {
-    /// 启动后台全尺寸预加载线程。
-    #[must_use]
-    pub fn new(cache: ImageCache) -> Self {
-        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
-        let handle = thread::Builder::new()
-            .name("viewrs-preloader".to_owned())
-            .spawn(move || {
-                while let Ok(mut batch) = rx.recv() {
-                    while let Ok(newer) = rx.try_recv() {
-                        batch = newer;
-                    }
-                    for path in batch {
-                        if cache.contains_base(&path) {
-                            continue;
-                        }
-                        if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_PRELOAD_FILE_BYTES)
-                        {
-                            log::debug!("跳过超大原图预加载 {}", path.display());
-                            continue;
-                        }
-                        match decoder::decode_file(&path) {
-                            Ok(img) => cache.insert_rotated(path, 0, Arc::new(img)),
-                            Err(err) => log::debug!("后台预加载跳过 {}: {err}", path.display()),
-                        }
-                    }
-                }
-            })
-            .ok();
-
-        Self {
-            tx,
-            _worker: handle,
-        }
+/// 按浏览方向生成邻近预加载顺序：`dir >= 0` 时优先 `+1, +2, -1, -2`，反向时优先 `-1, -2, +1, +2`。
+#[must_use]
+pub fn build_preload_order(files: &[PathBuf], current_index: usize, dir: i8) -> Vec<PathBuf> {
+    if files.len() <= 1 {
+        return Vec::new();
     }
-
-    /// 提交当前索引前后各 `PRELOAD_RADIUS` 张图片进行后台全尺寸预加载。
-    pub fn schedule_around(&self, files: &[PathBuf], current_index: usize) {
-        if files.is_empty() {
-            return;
-        }
-        let mut targets = Vec::with_capacity(PRELOAD_RADIUS * 2);
+    let anchor = current_index.min(files.len() - 1);
+    let mut targets = Vec::with_capacity(PRELOAD_RADIUS * 2);
+    if dir >= 0 {
         for offset in 1..=PRELOAD_RADIUS {
-            if let Some(next) = files.get(current_index + offset) {
+            if let Some(next) = files.get(anchor + offset) {
                 targets.push(next.clone());
             }
-            if let Some(prev_idx) = current_index.checked_sub(offset)
+        }
+        for offset in 1..=PRELOAD_RADIUS {
+            if let Some(prev_idx) = anchor.checked_sub(offset)
                 && let Some(prev) = files.get(prev_idx)
             {
                 targets.push(prev.clone());
             }
         }
-        if !targets.is_empty() {
-            let _ = self.tx.send(targets);
+    } else {
+        for offset in 1..=PRELOAD_RADIUS {
+            if let Some(prev_idx) = anchor.checked_sub(offset)
+                && let Some(prev) = files.get(prev_idx)
+            {
+                targets.push(prev.clone());
+            }
+        }
+        for offset in 1..=PRELOAD_RADIUS {
+            if let Some(next) = files.get(anchor + offset) {
+                targets.push(next.clone());
+            }
+        }
+    }
+    targets
+}
+
+struct PreloadQueue {
+    queue: VecDeque<PathBuf>,
+    in_flight: HashSet<PathBuf>,
+    generation: u64,
+    closed: bool,
+}
+
+/// 后台多核并行预加载器：支持方向优先队列、去重与切图即取消旧批次。
+pub struct Preloader {
+    state: Arc<(Mutex<PreloadQueue>, Condvar)>,
+    _workers: Vec<thread::JoinHandle<()>>,
+}
+
+impl Drop for Preloader {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        if let Ok(mut guard) = lock.lock() {
+            guard.closed = true;
+            guard.queue.clear();
+            cvar.notify_all();
+        }
+    }
+}
+
+impl Preloader {
+    /// 启动多核后台预加载工作线程池。
+    #[must_use]
+    pub fn new(cache: ImageCache) -> Self {
+        let state = Arc::new((
+            Mutex::new(PreloadQueue {
+                queue: VecDeque::new(),
+                in_flight: HashSet::new(),
+                generation: 0,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+
+        let mut workers = Vec::with_capacity(PRELOAD_WORKERS);
+        for idx in 0..PRELOAD_WORKERS {
+            let shared = Arc::clone(&state);
+            let cache_clone = cache.clone();
+            if let Ok(handle) = thread::Builder::new()
+                .name(format!("viewrs-preloader-{idx}"))
+                .spawn(move || {
+                    loop {
+                        let (path, job_gen) = {
+                            let (lock, cvar) = &*shared;
+                            let Ok(mut guard) = lock.lock() else {
+                                break;
+                            };
+                            loop {
+                                if guard.closed {
+                                    return;
+                                }
+                                if let Some(next) = guard.queue.pop_front() {
+                                    if cache_clone.contains_base(&next)
+                                        || guard.in_flight.contains(&next)
+                                    {
+                                        continue;
+                                    }
+                                    guard.in_flight.insert(next.clone());
+                                    break (next, guard.generation);
+                                }
+                                guard = match cvar.wait(guard) {
+                                    Ok(g) => g,
+                                    Err(_) => return,
+                                };
+                            }
+                        };
+
+                        let skip_large = std::fs::metadata(&path)
+                            .is_ok_and(|m| m.len() > MAX_PRELOAD_FILE_BYTES);
+                        if !skip_large {
+                            match decoder::decode_file(&path) {
+                                Ok(img) => {
+                                    let (lock, _) = &*shared;
+                                    let still_relevant = lock
+                                        .lock()
+                                        .map(|g| g.generation == job_gen)
+                                        .unwrap_or(false);
+                                    if still_relevant {
+                                        cache_clone.insert_rotated(path.clone(), 0, Arc::new(img));
+                                    }
+                                }
+                                Err(err) => {
+                                    log::debug!("后台预加载跳过 {}: {err}", path.display());
+                                }
+                            }
+                        }
+
+                        let (lock, _) = &*shared;
+                        if let Ok(mut guard) = lock.lock() {
+                            guard.in_flight.remove(&path);
+                        }
+                    }
+                })
+            {
+                workers.push(handle);
+            }
+        }
+
+        Self {
+            state,
+            _workers: workers,
+        }
+    }
+
+    /// 按浏览方向立即调度邻近图片后台并行预加载（自动取消未开始的旧批次）。
+    pub fn schedule_around_dir(&self, files: &[PathBuf], current_index: usize, dir: i8) {
+        let targets = build_preload_order(files, current_index, dir);
+        let (lock, cvar) = &*self.state;
+        let Ok(mut guard) = lock.lock() else {
+            return;
+        };
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.queue.clear();
+        for path in targets {
+            guard.queue.push_back(path);
+        }
+        if !guard.queue.is_empty() {
+            cvar.notify_all();
         }
     }
 }
@@ -538,5 +640,28 @@ mod tests {
         thumbs.invalidate_path(&p);
         assert_eq!(thumbs.revision(), 2);
         assert!(!thumbs.contains(&p));
+    }
+
+    #[test]
+    fn preload_order_prioritizes_navigation_direction() {
+        let files: Vec<PathBuf> = (0..6).map(|i| PathBuf::from(format!("{i}.jpg"))).collect();
+        assert_eq!(
+            build_preload_order(&files, 2, 1),
+            vec![
+                PathBuf::from("3.jpg"),
+                PathBuf::from("4.jpg"),
+                PathBuf::from("1.jpg"),
+                PathBuf::from("0.jpg"),
+            ]
+        );
+        assert_eq!(
+            build_preload_order(&files, 2, -1),
+            vec![
+                PathBuf::from("1.jpg"),
+                PathBuf::from("0.jpg"),
+                PathBuf::from("3.jpg"),
+                PathBuf::from("4.jpg"),
+            ]
+        );
     }
 }

@@ -10,6 +10,7 @@ ViewRS 自身源码使用 `MITNC-1.0`（`LicenseRef-MITNC-1.0`，见根目录 `L
 | `gpui` / `gpui_platform` | GPU 加速跨平台 UI 框架与系统后端 | Apache-2.0 | <https://github.com/zed-industries/gpui> |
 | `rfd` | 跨平台原生文件选择对话框 | MIT | <https://github.com/PolyMeilex/rfd> |
 | `image` | 主流光栅图片格式解码 | MIT / Apache-2.0 | <https://github.com/image-rs/image> |
+| `fast_image_resize` | SIMD（AVX2 / SSE4.1 / NEON）高速图像与缩略图缩放 | MIT / Apache-2.0 | <https://github.com/Cykooz/fast_image_resize> |
 | `kamadak-exif` | EXIF / GPS 元数据解析 | BSD-2-Clause | <https://github.com/kamadak/exif-rs> |
 | `flate2` | 解压 PNG `zTXt` 与压缩 `iTXt` AI 元数据块 | MIT / Apache-2.0 | <https://github.com/rust-lang/flate2-rs> |
 | `arboard` | 跨平台剪贴板图片写入 | MIT / Apache-2.0 | <https://github.com/1Password/arboard> |
@@ -34,4 +35,4 @@ ViewRS 采用 clean-room 方式参考以下项目的公开设计与架构思路�
 
 ## Embedded SVG Icons (`assets/icons/`)
 
-- **Lucide-spec 24×24 wireframe SVG icons** (MIT License style, consistent with [morphicons.com](https://www.morphicons.com/)): 23 monochrome icons embedded directly via `include_bytes!` in `src/assets.rs` (`gpui::AssetSource`).
+- **Lucide-spec 24×24 wireframe SVG icons** (MIT License style, consistent with [morphicons.com](https://www.morphicons.com/)): 25 monochrome icons embedded directly via `include_bytes!` in `src/assets.rs` (`gpui::AssetSource`).

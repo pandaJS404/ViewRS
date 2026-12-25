@@ -1,6 +1,6 @@
 [package]
 name = "viewrs"
-version = "0.2.30"
+version = "0.2.31"
 edition = "2024"
 # 自定义源码可用协议（SPDX 标识: LicenseRef-MITNC-1.0）。
 # 按 MITNC-1.0 规范要求，使用 license-file 且不填写 license 字段，避免 SPDX 校验器报错。
@@ -49,6 +49,9 @@ image = { version = "0.25", default-features = false, features = [
     "tiff",
     "webp",
 ] }
+
+# SIMD（AVX2 / SSE4.1 / NEON）高速图像缩放，替代 image crate 单线程标量缩放
+fast_image_resize = "6.2"
 
 # 读取 JPEG/TIFF/PNG 等格式的 EXIF 元数据
 kamadak-exif = "0.6"

@@ -51,13 +51,13 @@ Select-String -Path "src\*.rs" -Pattern "unwrap\("
 | 文件 | 重点审查位置与约束 |
 | --- | --- |
 | `src/app.rs` | - **顶栏左上角图标**：`id("app-logo")` 使用 `img("app-icon.png").w(px(20.0)).h(px(20.0)).flex_shrink_0()`，悬停 Tooltip 显示 `ViewRS`，无纯文字 `ViewRS`。<br>- **窗口栏显隐策略**：窗口模式下顶栏（含窗口三键）与底栏常驻显示且 `stage_size` 边距固定；仅在全屏模式下启用 `CHROME_IDLE_TIMEOUT` 自动隐藏。<br>- **事件防冒泡**：`top-bar`、`bottom-status-bar`、`filmstrip`、`info-overlay`、`toast-pill` 以及三个缩放按钮（`zoom-out-btn` / `zoom-toggle-btn` / `zoom-in-btn`）均应绑定 `.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())`。<br>- **GPU 纹理回收**：切换图片、旋转、替换 `editor_preview`、关闭预览对话框及缓存驱逐时均调用 `cx.drop_image(...)`，避免 D3D11 `SpriteAtlas` 泄漏。<br>- **默认状态**：`show_filmstrip` 初始值为 `false`；启动时**不**自动发起网络检查更新（仅手动触发）。 |
-| `src/decoder.rs` | - 默认启用 `svg` / `jxl` 纯 Rust 解码；大图（`> 2048px`）解码为 `DISPLAY_PROXY_MAX_EDGE = 2048` 显示代理（单份预乘 BGRA8 `RenderImage`），复制/打印/编辑/转换通过 `decode_file_full` 读取原图。<br>- GIF / WebP 动图受帧数（`300`）与内存（`128 MiB`）上限保护。 |
-| `src/cache.rs` | - `ImageCache` 默认上限 **`3 张 / 48 MiB`**，通过 `drain_evicted()` 输出待释放纹理。<br>- `Preloader` 延迟 `500ms` 并仅预读前后 `±1` 张；`ThumbnailLoader` 仅在展开缩略图栏时启动。 |
+| `src/decoder.rs` | - 默认启用 `svg` / `jxl` 纯 Rust 解码；大图（`> 2048px`）通过 `fast_image_resize` SIMD 缩放到 `DISPLAY_PROXY_MAX_EDGE = 2048` 显示代理（先缩后转、内存 EXIF、不透明 RGB8 直转 BGRA8），复制/打印/编辑/转换通过 `decode_file_full` 读取原图。<br>- GIF / WebP 动图受帧数（`300`）与内存（`128 MiB`）上限保护。 |
+| `src/cache.rs` | - `ImageCache` 默认上限 **`5 张 / 64 MiB`**，通过 `drain_evicted()` 输出待释放纹理。<br>- `Preloader` 双线程零延迟按浏览方向预读前后 `±2` 张（带去重与过期取消）；`ThumbnailLoader` 仅在展开缩略图栏时启动。 |
 | `src/metadata.rs` | - `ImageMetadata::basic_from_path` 仅执行轻量 `stat`；EXIF / GPS / AI 参数在打开 `I` 浮层时由 `load_details` 按需解析。<br>- 压缩 PNG `zTXt` / `iTXt` 解压带 `8 MiB` 上限；GPS 地图链接严格限定 `https://`。 |
 | `src/editor.rs` | - 支持可视化拖拽裁剪、翻转、旋转、基础调色、灰度、反色（均另存副本）及 8 种格式批量转换与缩放；输出路径自动防覆盖（`_2`、`_3`）。 |
 | `src/print.rs` | - 内置双栏打印预览与单作业多页批量打印（Windows `.NET PrintDocument` / macOS & Linux CUPS `lp`）；所有外部命令通过 `.env(...)` 或 `.arg(...)` 传参，零 shell 字符串拼接，严禁 `-LiteralPath`。 |
 | `src/updater.rs` | - 仅手动检查更新；优先探测 `github.com/.../releases/latest` 重定向避免 API `403` 限流。<br>- 强制校验 SHA-256 与 `https://`；Windows 静默升级传 `/CURRENTUSER` 与 `/AUTOUPDATE`。<br>- `curl_command` 的 `let mut cmd` 需带 `#[cfg_attr(not(target_os = "windows"), allow(unused_mut))]` 确保非 Windows CI 零警告。 |
-| `src/assets.rs` | - `ICON_ENTRIES` 通过 `include_bytes!` 内嵌全部 **23** 个 Lucide 24×24 SVG 与 `("app-icon.png", include_bytes!("../assets/icon.png"))`。 |
+| `src/assets.rs` | - `ICON_ENTRIES` 通过 `include_bytes!` 内嵌全部 **25** 个 Lucide 24×24 SVG 与 `("app-icon.png", include_bytes!("../assets/icon.png"))`。 |
 | `packaging/windows/ViewRS.iss` | - 固定 `PrivilegesRequired=lowest`（**禁止**加回 `PrivilegesRequiredOverridesAllowed=dialog`），与 `ViewRS.wxs`（`InstallScope="perUser"`）保持一致，防止出现管理员/当前用户双份安装。 |
 | `build.rs` | - 仅在 `cfg(windows)` 构建时调用 `winresource` 将 `assets/icon.ico`（七帧 32-bit 透明底）嵌入 `viewrs.exe`。 |
 | `Cargo.toml` | - `gpui = "=0.3.0"` 与 `gpui_platform = "=0.3.0"` 精确锁定版本；`default = ["svg", "jxl"]`。<br>- 按 **MITNC-1.0** 规范仅填写 `license-file = "LICENSE"`，**不填写** `license` 字段。 |
