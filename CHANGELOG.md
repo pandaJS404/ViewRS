@@ -2,6 +2,15 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.28] - 2026-12-25
+
+### Changed
+- **Unified Settings dialog with Cell Group layout (`src/app.rs`)**:
+  - Consolidated appearance/display toggles (**主题**, **透明底纹**, **底部缩略图栏**), **默认应用** (per-format file associations), and **关于与更新** into one clean Cell Group Settings dialog (`Ctrl/Cmd+,` or top-bar gear icon).
+  - Decluttered the top bar (removed redundant `主题` and `透明底纹` buttons while preserving `L` and `T` shortcuts), removed the out-of-place update footer from the `I` image info overlay, and simplified the empty-state footer to a single `设置` entry.
+- **Format Converter icon (`assets/icons/convert.svg`, `src/assets.rs`, `src/app.rs`)**:
+  - Replaced the misleading `download.svg` icon on the **转换格式** button with a bidirectional convert (`⇄`) icon (`convert.svg`).
+
 ## [v0.2.27] - 2026-12-25
 
 ### Added
