@@ -45,8 +45,25 @@ use crate::settings::{
 use crate::updater::{self, UpdateInfo};
 use crate::viewer::{Viewport, ZOOM_STEP};
 
-/// 切图过渡动画时长（毫秒）。
-const TRANSITION_DURATION_MS: f32 = 170.0;
+/// 返回指定切图过渡模式的动画时长（毫秒）。
+fn transition_duration_ms(mode: TransitionMode) -> f32 {
+    match mode {
+        TransitionMode::None => 0.0,
+        TransitionMode::Fade => 220.0,
+        TransitionMode::Slide => 260.0,
+        TransitionMode::Zoom => 240.0,
+    }
+}
+
+/// 切图过渡期间暂存的上一张图像快照（用于旧图滑出 / 交叉淡出）。
+struct TransitionPrev {
+    image: Arc<DecodedImage>,
+    draw_w: f32,
+    draw_h: f32,
+    pan_x: f32,
+    pan_y: f32,
+    frame_id_seed: usize,
+}
 /// 普通提示自动消失时长。
 const TOAST_INFO_DURATION: Duration = Duration::from_millis(2800);
 /// 错误提示自动消失时长。
@@ -160,9 +177,10 @@ pub struct ViewRsApp {
     chrome_visible: bool,
     nav_buttons_visible: bool,
     nav_hide_timer_active: bool,
+    transition_pending: bool,
     transition_start: Option<Instant>,
     transition_dir: i8,
-    transition_generation: u64,
+    transition_prev: Option<TransitionPrev>,
     last_activity: Instant,
     is_dragging: bool,
     last_mouse_pos: Option<Point<Pixels>>,
@@ -268,9 +286,10 @@ impl ViewRsApp {
             chrome_visible: true,
             nav_buttons_visible: settings.nav_buttons_hide_secs == 0,
             nav_hide_timer_active: false,
+            transition_pending: false,
             transition_start: None,
             transition_dir: 0,
-            transition_generation: 0,
+            transition_prev: None,
             last_activity: Instant::now(),
             is_dragging: false,
             last_mouse_pos: None,
@@ -464,7 +483,17 @@ impl ViewRsApp {
 
     fn flush_evicted_textures(&self, cx: &mut Context<Self>) {
         for evicted in self.cache.drain_evicted() {
-            Self::drop_decoded_textures(&evicted, cx);
+            let kept_by_current = self
+                .current_image
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(&evicted, cur));
+            let kept_by_prev = self
+                .transition_prev
+                .as_ref()
+                .is_some_and(|prev| Arc::ptr_eq(&evicted, &prev.image));
+            if !kept_by_current && !kept_by_prev {
+                Self::drop_decoded_textures(&evicted, cx);
+            }
         }
     }
 
@@ -476,9 +505,43 @@ impl ViewRsApp {
     ) {
         if let Some(prev) = old {
             let still_shown = keep.is_some_and(|cur| Arc::ptr_eq(&prev, cur));
-            if !still_shown {
+            let kept_by_transition = self
+                .transition_prev
+                .as_ref()
+                .is_some_and(|t| Arc::ptr_eq(&prev, &t.image));
+            if !still_shown && !kept_by_transition {
                 Self::drop_decoded_textures(&prev, cx);
             }
+        }
+    }
+
+    fn clear_transition_prev(&mut self, cx: &mut Context<Self>) {
+        if let Some(prev) = self.transition_prev.take() {
+            self.drop_current_texture_if_replaced(
+                Some(prev.image),
+                self.current_image.as_ref(),
+                cx,
+            );
+        }
+    }
+
+    fn capture_transition_prev(&mut self, cx: &mut Context<Self>) {
+        self.clear_transition_prev(cx);
+        if self.settings.transition_mode == TransitionMode::None {
+            return;
+        }
+        if let Some(image) = self.current_image.as_ref() {
+            let draw_w = image.width as f32 * self.viewport.zoom();
+            let draw_h = image.height as f32 * self.viewport.zoom();
+            self.transition_prev = Some(TransitionPrev {
+                image: Arc::clone(image),
+                draw_w,
+                draw_h,
+                pan_x: self.viewport.pan_x(),
+                pan_y: self.viewport.pan_y(),
+                frame_id_seed: self.current_index.wrapping_mul(8)
+                    + usize::from(self.rotation_turns % 4),
+            });
         }
     }
 
@@ -649,39 +712,14 @@ impl ViewRsApp {
 
     fn start_image_transition(&mut self, dir: i8, cx: &mut Context<Self>) {
         if self.settings.transition_mode == TransitionMode::None {
+            self.transition_pending = false;
             self.transition_start = None;
+            self.clear_transition_prev(cx);
             return;
         }
-        self.transition_start = Some(Instant::now());
+        self.transition_pending = true;
+        self.transition_start = None;
         self.transition_dir = dir;
-        self.transition_generation = self.transition_generation.wrapping_add(1);
-        let generation = self.transition_generation;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let keep_going = this.update(cx, |app, cx| {
-                    if app.transition_generation != generation {
-                        return false;
-                    }
-                    let Some(started) = app.transition_start else {
-                        return false;
-                    };
-                    if started.elapsed().as_secs_f32() * 1000.0 >= TRANSITION_DURATION_MS {
-                        app.transition_start = None;
-                        cx.notify();
-                        return false;
-                    }
-                    cx.notify();
-                    true
-                });
-                if !matches!(keep_going, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
     fn step_image(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -705,6 +743,7 @@ impl ViewRsApp {
             candidate as usize
         };
         if next != self.current_index {
+            self.capture_transition_prev(cx);
             self.current_index = next;
             self.rotation_turns = 0;
             self.clear_toast(cx);
@@ -723,6 +762,7 @@ impl ViewRsApp {
         let clamped = target.min(self.files.len() - 1);
         if clamped != self.current_index {
             let dir = if clamped > self.current_index { 1 } else { -1 };
+            self.capture_transition_prev(cx);
             self.current_index = clamped;
             self.rotation_turns = 0;
             self.clear_toast(cx);
@@ -2287,12 +2327,24 @@ impl ViewRsApp {
                         let msg = if report.registered_count == 0 {
                             format!("已取消 {} 项格式关联", report.unregistered_count)
                         } else if report.needs_os_confirm_count > 0 {
-                            format!(
-                                "已应用 {} 项（{} 项已设为默认，{} 项可在「系统默认应用」中确认）",
-                                report.registered_count,
-                                report.immediate_default_count,
-                                report.needs_os_confirm_count
-                            )
+                            #[cfg(target_os = "windows")]
+                            let auto_opened = associations::open_system_default_apps().is_ok();
+                            #[cfg(not(target_os = "windows"))]
+                            let auto_opened = false;
+                            if auto_opened {
+                                format!(
+                                    "已注册 {} 项并打开系统默认应用（{} 项待确认，切换后点「刷新」）",
+                                    report.registered_count,
+                                    report.needs_os_confirm_count
+                                )
+                            } else {
+                                format!(
+                                    "已应用 {} 项（{} 项已设为默认，{} 项请在「系统默认应用」中确认）",
+                                    report.registered_count,
+                                    report.immediate_default_count,
+                                    report.needs_os_confirm_count
+                                )
+                            }
                         } else {
                             format!(
                                 "已将 {} 项格式设为 ViewRS 默认打开",
@@ -3442,20 +3494,40 @@ impl ViewRsApp {
                             assoc_rows = assoc_rows.child(cell_divider());
                         }
                         let checked = self.assoc_selected.contains(item.ext);
-                        let ext_owned = item.ext.to_owned();
-                        let handler_color = if item.is_default {
+                        let ext_left = item.ext.to_owned();
+                        let ext_switch = item.ext.to_owned();
+                        let needs_apply_first = checked && !item.registered && !item.is_default;
+                        let needs_os_switch = checked && !item.is_default;
+                        let handler_label = if needs_os_switch {
+                            format!("{} · 去切换 ›", item.current_handler)
+                        } else {
+                            item.current_handler.clone()
+                        };
+                        let handler_color = if item.is_default || needs_os_switch {
                             palette.accent
                         } else {
                             palette.text_muted
                         };
+                        let handler_bg = if needs_os_switch {
+                            palette.canvas_bg
+                        } else {
+                            palette.surface_bg
+                        };
+                        let handler_border = if needs_os_switch {
+                            palette.accent
+                        } else {
+                            palette.border_color
+                        };
                         let (icon_path, badge_bg, icon_fg) =
                             assoc_icon_style(item.ext, self.theme, palette);
                         let toggle_knob = div()
+                            .id(("assoc-switch", idx))
                             .w(px(36.0))
                             .h(px(20.0))
                             .px(px(2.0))
                             .rounded_full()
                             .flex_shrink_0()
+                            .cursor_pointer()
                             .bg(rgb(if checked {
                                 palette.accent
                             } else {
@@ -3463,6 +3535,14 @@ impl ViewRsApp {
                             }))
                             .flex()
                             .items_center()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.assoc_selected.contains(&ext_switch) {
+                                    this.assoc_selected.remove(&ext_switch);
+                                } else {
+                                    this.assoc_selected.insert(ext_switch.clone());
+                                }
+                                cx.notify();
+                            }))
                             .child(div().w(px(16.0)).h(px(16.0)).rounded_full().bg(rgb(
                                 if checked {
                                     primary_fg
@@ -3481,26 +3561,29 @@ impl ViewRsApp {
                                 .id(("assoc-item", idx))
                                 .h(px(46.0))
                                 .px_4()
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(palette.hover_bg)))
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .gap_3()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.assoc_selected.contains(&ext_owned) {
-                                        this.assoc_selected.remove(&ext_owned);
-                                    } else {
-                                        this.assoc_selected.insert(ext_owned.clone());
-                                    }
-                                    cx.notify();
-                                }))
                                 .child(
                                     div()
+                                        .id(("assoc-left", idx))
+                                        .flex_1()
+                                        .h_full()
+                                        .cursor_pointer()
                                         .flex()
                                         .items_center()
                                         .gap_3()
                                         .min_w_0()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.assoc_selected.contains(&ext_left) {
+                                                this.assoc_selected.remove(&ext_left);
+                                            } else {
+                                                this.assoc_selected.insert(ext_left.clone());
+                                            }
+                                            cx.notify();
+                                        }))
                                         .child(
                                             div()
                                                 .w(px(28.0))
@@ -3547,11 +3630,30 @@ impl ViewRsApp {
                                         .flex_shrink_0()
                                         .child(
                                             div()
+                                                .id(("assoc-handler", idx))
+                                                .h(px(24.0))
+                                                .px_2()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(rgb(handler_bg))
+                                                .border_1()
+                                                .border_color(rgb(handler_border))
+                                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
                                                 .text_xs()
                                                 .text_color(rgb(handler_color))
                                                 .truncate()
-                                                .max_w(px(108.0))
-                                                .child(item.current_handler.clone()),
+                                                .max_w(px(140.0))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if needs_apply_first {
+                                                        this.apply_associations(cx);
+                                                    } else {
+                                                        this.open_system_default_apps(cx);
+                                                    }
+                                                }))
+                                                .child(handler_label),
                                         )
                                         .child(toggle_knob),
                                 ),
@@ -7783,6 +7885,32 @@ impl Render for ViewRsApp {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up));
 
+        let transition_mode = self.settings.transition_mode;
+        let duration_ms = transition_duration_ms(transition_mode);
+        let transition_raw: Option<f32> = if duration_ms <= 0.0 || self.current_image.is_none() {
+            self.transition_pending = false;
+            self.transition_start = None;
+            self.clear_transition_prev(cx);
+            None
+        } else if self.transition_pending {
+            self.transition_pending = false;
+            self.transition_start = Some(Instant::now());
+            window.request_animation_frame();
+            Some(0.0)
+        } else if let Some(started) = self.transition_start {
+            let raw = (started.elapsed().as_secs_f32() * 1000.0 / duration_ms).clamp(0.0, 1.0);
+            if raw >= 1.0 {
+                self.transition_start = None;
+                self.clear_transition_prev(cx);
+                None
+            } else {
+                window.request_animation_frame();
+                Some(raw)
+            }
+        } else {
+            None
+        };
+
         if let Some(image) = self.current_image.as_ref() {
             let top_inset = if is_fullscreen { 0.0 } else { 52.0 };
             let bottom_inset = if is_fullscreen || self.files.is_empty() {
@@ -7793,28 +7921,40 @@ impl Render for ViewRsApp {
                 40.0
             };
 
-            let draw_w = image.width as f32 * self.viewport.zoom();
-            let draw_h = image.height as f32 * self.viewport.zoom();
-            let (anim_dx, anim_scale, anim_opacity) =
-                match (self.settings.transition_mode, self.transition_start) {
-                    (TransitionMode::None, _) | (_, None) => (0.0_f32, 1.0_f32, 1.0_f32),
-                    (mode, Some(started)) => {
-                        let raw = (started.elapsed().as_secs_f32() * 1000.0
-                            / TRANSITION_DURATION_MS)
-                            .clamp(0.0, 1.0);
+            let slide_dist = (self.viewport_size.0 * 0.36).clamp(180.0, 420.0);
+            let (anim_dx, anim_scale, anim_opacity, prev_dx, prev_scale, prev_opacity) =
+                match (transition_mode, transition_raw) {
+                    (TransitionMode::None, _) | (_, None) => {
+                        (0.0_f32, 1.0_f32, 1.0_f32, 0.0_f32, 1.0_f32, 0.0_f32)
+                    }
+                    (TransitionMode::Fade, Some(raw)) => {
                         let ease = 1.0 - (1.0 - raw).powi(3);
-                        match mode {
-                            TransitionMode::Fade => (0.0, 1.0, 0.25 + 0.75 * ease),
-                            TransitionMode::Slide => (
-                                f32::from(self.transition_dir) * 36.0 * (1.0 - ease),
-                                1.0,
-                                0.45 + 0.55 * ease,
-                            ),
-                            TransitionMode::Zoom => (0.0, 0.95 + 0.05 * ease, 0.35 + 0.65 * ease),
-                            TransitionMode::None => (0.0, 1.0, 1.0),
-                        }
+                        (0.0, 1.0, ease, 0.0, 1.0, 1.0 - ease)
+                    }
+                    (TransitionMode::Slide, Some(raw)) => {
+                        let ease = 1.0 - (1.0 - raw).powi(4);
+                        let dir = f32::from(self.transition_dir);
+                        let in_dx = dir * slide_dist * (1.0 - ease);
+                        let out_dx = -dir * slide_dist * ease;
+                        let in_alpha = ease.powf(0.65);
+                        let out_alpha = (1.0 - ease).powf(1.15);
+                        (in_dx, 1.0, in_alpha, out_dx, 1.0, out_alpha)
+                    }
+                    (TransitionMode::Zoom, Some(raw)) => {
+                        let ease = 1.0 - (1.0 - raw).powi(4);
+                        (
+                            0.0,
+                            0.90 + 0.10 * ease,
+                            ease.powf(0.75),
+                            0.0,
+                            1.0 + 0.04 * ease,
+                            (1.0 - ease).powf(1.2),
+                        )
                     }
                 };
+
+            let draw_w = image.width as f32 * self.viewport.zoom();
+            let draw_h = image.height as f32 * self.viewport.zoom();
             // 使用唯一键 (当前索引, 旋转次数) 避免 GPUI 复用未旋转的旧布局或纹理节点。
             let frame_id = (
                 "image-frame",
@@ -7858,8 +7998,40 @@ impl Render for ViewRsApp {
                 .overflow_hidden()
                 .flex()
                 .items_center()
-                .justify_center()
-                .child(frame);
+                .justify_center();
+
+            if prev_opacity > 0.005
+                && let Some(prev) = self.transition_prev.as_ref()
+            {
+                let mut prev_frame = div()
+                    .id(("image-prev-frame", prev.frame_id_seed))
+                    .relative()
+                    .flex_shrink_0()
+                    .left(px(prev.pan_x + prev_dx))
+                    .top(px(prev.pan_y))
+                    .w(px(prev.draw_w * prev_scale))
+                    .h(px(prev.draw_h * prev_scale))
+                    .opacity(prev_opacity);
+                if self.show_checkerboard {
+                    prev_frame = prev_frame
+                        .bg(rgb(palette.checker_bg))
+                        .border_1()
+                        .border_color(rgb(palette.border_color));
+                }
+                prev_frame =
+                    prev_frame.child(img(Arc::clone(&prev.image.render_image)).size_full());
+                stage = stage.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(prev_frame),
+                );
+            }
+
+            stage = stage.child(frame);
             stage = if self.is_dragging {
                 stage.cursor_grabbing()
             } else {

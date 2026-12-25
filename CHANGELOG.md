@@ -2,6 +2,16 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.30] - 2026-12-25
+
+### Improved
+- **VSync-locked dual-layer image transitions (`src/app.rs`)**:
+  - Replaced the fixed `16ms` timer loop with `window.request_animation_frame()` so transitions run at native monitor refresh rate (60/120/144Hz) starting from the exact first painted frame.
+  - Added outgoing-image snapshot rendering (`TransitionPrev`) with automatic GPU texture cleanup on completion, delivering smooth slide-out + slide-in (`260ms`, quartic ease-out, adaptive `180–420px` distance), cross-fade (`220ms`), and zoom (`240ms`) transitions.
+- **Default Apps UX (`src/app.rs`)**:
+  - Clicking **「应用」** now automatically opens Windows Settings → Default Apps → ViewRS when any selected format requires OS confirmation (Windows 11 `UserChoiceLatest` protection).
+  - Turned each format row's current handler label into a clickable button (`照片 · 去切换 ›`) that jumps directly to system Default Apps without toggling the row switch.
+
 ## [v0.2.29] - 2026-12-25
 
 ### Added
