@@ -1,18 +1,23 @@
-# 统一跨平台文本行尾（避免 Windows/Linux 切换时出现无意义 diff）
+# Normalize text line endings for cross-platform consistency
 * text=auto eol=lf
 
-# Windows 脚本保留 CRLF
+# Windows scripts and installer definitions
 *.ps1 text eol=crlf
 *.bat text eol=crlf
 *.cmd text eol=crlf
+*.iss text eol=crlf
+*.isl text eol=crlf
+*.wxs text eol=crlf
 
-# 二进制资源
+# Binary files
 *.ico binary
 *.png binary
 *.jpg binary
 *.jpeg binary
 *.webp binary
-*.gif binary
 *.zip binary
 *.exe binary
-*.pdb binary
+*.msi binary
+*.dmg binary
+*.deb binary
+*.dll binary

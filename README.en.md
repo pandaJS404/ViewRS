@@ -6,23 +6,26 @@
 
   <p>
     <a href="README.md">简体中文</a> ·
+    <a href="README.zh-TW.md">繁體中文</a> ·
     <strong>English</strong> ·
     <a href="README.ja.md">日本語</a>
   </p>
 
   <p>
     <a href="https://github.com/pandaJS404/ViewRS/actions/workflows/ci.yml"><img src="https://github.com/pandaJS404/ViewRS/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/v/release/pandaJS404/ViewRS?include_prereleases&label=release&color=blue" alt="Release" /></a>
-    <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/downloads/pandaJS404/ViewRS/total?label=downloads&color=brightgreen" alt="Downloads" /></a>
-    <img src="https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust" alt="Rust 2024" />
+    <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/v/release/pandaJS404/ViewRS?display_name=tag&color=1A73E8" alt="Release" /></a>
+    <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/downloads/pandaJS404/ViewRS/total?color=1A73E8" alt="Downloads" /></a>
+    <img src="https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust&logoColor=white" alt="Rust 2024" />
     <img src="https://img.shields.io/badge/GPUI-0.3.0-1A73E8" alt="GPUI 0.3.0" />
+    <img src="https://img.shields.io/badge/unsafe-0-2E7D32" alt="Zero Unsafe" />
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platforms" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-green" alt="License MITNC-1.0" /></a>
   </p>
 
   <p>
-    <a href="#download--quick-start">Download</a> •
+    <a href="https://github.com/pandaJS404/ViewRS/releases/latest"><strong>Download</strong></a> •
     <a href="#screenshots">Screenshots</a> •
+    <a href="#why-viewrs">Benchmarks</a> •
     <a href="#features">Features</a> •
     <a href="#supported-formats">Formats</a> •
     <a href="#keyboard-shortcuts">Shortcuts</a> •
