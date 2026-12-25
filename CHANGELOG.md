@@ -2,6 +2,14 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.27] - 2026-12-25
+
+### Added
+- **Per-format default app / file association settings (`src/associations.rs`, `src/app.rs`, `assets/icons/settings.svg`)**:
+  - Accessible via the top-bar settings icon, `Ctrl/Cmd+,`, or the empty-state footer (`默认应用`).
+  - Lists **only** the image formats supported by the current build (`scanner::supported_extensions()`), displaying each extension's current system default app (supports Windows 11 `UserChoiceLatest` & `UserChoice`, Linux `xdg-mime`, and macOS guidance).
+  - Supports per-extension toggles, `常用` / `全选` / `清空` / `刷新` quick actions, per-user `HKCU` `RegisteredApplications` / `Capabilities\FileAssociations` registration (zero admin required, immediate default for unlocked types like `.jxl`/`.qoi`/`.tga`/`.pnm`), and a one-click **`系统默认应用…`** button jumping straight to Windows Settings → Default Apps → ViewRS.
+
 ## [v0.2.26] - 2026-12-21
 
 ### Fixed

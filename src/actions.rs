@@ -59,6 +59,8 @@ actions!(
         OpenExport,
         /// 打开轻量编辑 / 裁剪弹窗（Ctrl/Cmd+E）。
         OpenEditor,
+        /// 打开默认应用 / 文件关联配置弹窗（Ctrl/Cmd+,）。
+        OpenAssociations,
     ]
 );
 
@@ -125,5 +127,6 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("space", ToggleAnimation, context),
         KeyBinding::new(sec!("s"), OpenExport, context),
         KeyBinding::new(sec!("e"), OpenEditor, context),
+        KeyBinding::new(sec!(","), OpenAssociations, context),
     ]);
 }

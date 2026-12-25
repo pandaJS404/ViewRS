@@ -22,11 +22,12 @@ use gpui::{
 };
 
 use crate::actions::{
-    ActualSize, CopyImage, Escape, FirstImage, FitWindow, LastImage, NextImage, OpenEditor,
-    OpenExport, OpenFile, OpenFolder, PrevImage, PrintImage, RotateCcw, RotateCw, ToggleAnimation,
-    ToggleCheckerboard, ToggleFilmstrip, ToggleFitOrActual, ToggleFullscreen, ToggleInfo,
-    ToggleSlideshow, ToggleTheme, TrashImage, ZoomIn, ZoomOut,
+    ActualSize, CopyImage, Escape, FirstImage, FitWindow, LastImage, NextImage, OpenAssociations,
+    OpenEditor, OpenExport, OpenFile, OpenFolder, PrevImage, PrintImage, RotateCcw, RotateCw,
+    ToggleAnimation, ToggleCheckerboard, ToggleFilmstrip, ToggleFitOrActual, ToggleFullscreen,
+    ToggleInfo, ToggleSlideshow, ToggleTheme, TrashImage, ZoomIn, ZoomOut,
 };
+use crate::associations::{self, ExtensionStatus};
 use crate::cache::{ImageCache, Preloader, THUMBNAIL_MAX_EDGE, ThumbnailCache, ThumbnailLoader};
 use crate::decoder::{self, DecodedImage, Rotation};
 use crate::editor::{
@@ -181,6 +182,12 @@ pub struct ViewRsApp {
     editor_preview: Option<Arc<RenderImage>>,
     editor_crop_drag: Option<CropDragMode>,
     editor_saving: bool,
+    show_assoc_dialog: bool,
+    assoc_loading: bool,
+    assoc_applying: bool,
+    assoc_items: Vec<ExtensionStatus>,
+    assoc_selected: BTreeSet<String>,
+    assoc_notice: Option<String>,
     preload_generation: u64,
 }
 
@@ -259,6 +266,12 @@ impl ViewRsApp {
             editor_preview: None,
             editor_crop_drag: None,
             editor_saving: false,
+            show_assoc_dialog: false,
+            assoc_loading: false,
+            assoc_applying: false,
+            assoc_items: Vec::new(),
+            assoc_selected: BTreeSet::new(),
+            assoc_notice: None,
             preload_generation: 0,
         };
 
@@ -1096,6 +1109,10 @@ impl ViewRsApp {
             self.close_update_dialog(cx);
             return;
         }
+        if self.show_assoc_dialog {
+            self.close_assoc_dialog(cx);
+            return;
+        }
         if window.is_fullscreen() {
             self.mark_active();
             window.toggle_fullscreen();
@@ -1160,6 +1177,7 @@ impl ViewRsApp {
             || self.show_update_dialog
             || self.show_export_dialog
             || self.show_editor_dialog
+            || self.show_assoc_dialog
         {
             return;
         }
@@ -1345,6 +1363,465 @@ impl ViewRsApp {
             });
         })
         .detach();
+    }
+
+    fn open_assoc_dialog(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        self.show_print_dialog = false;
+        self.show_export_dialog = false;
+        self.show_editor_dialog = false;
+        self.show_update_dialog = false;
+        self.show_assoc_dialog = true;
+        self.assoc_notice = None;
+        self.refresh_associations(cx);
+    }
+
+    fn close_assoc_dialog(&mut self, cx: &mut Context<Self>) {
+        self.show_assoc_dialog = false;
+        cx.notify();
+    }
+
+    fn refresh_associations(&mut self, cx: &mut Context<Self>) {
+        if self.assoc_loading {
+            return;
+        }
+        self.assoc_loading = true;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { associations::inspect_associations() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.assoc_loading = false;
+                match result {
+                    Ok(items) => {
+                        app.assoc_selected = items
+                            .iter()
+                            .filter(|item| item.registered || item.is_default)
+                            .map(|item| item.ext.to_owned())
+                            .collect();
+                        app.assoc_items = items;
+                    }
+                    Err(err) => {
+                        app.show_toast(err, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_associations(&mut self, cx: &mut Context<Self>) {
+        if self.assoc_applying || self.assoc_loading {
+            return;
+        }
+        self.assoc_applying = true;
+        self.assoc_notice = None;
+        let selected = self.assoc_selected.clone();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let report = associations::apply_associations(&selected)?;
+                    let refreshed = associations::inspect_associations().ok();
+                    Ok::<_, String>((report, refreshed))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.assoc_applying = false;
+                match outcome {
+                    Ok((report, refreshed)) => {
+                        if let Some(items) = refreshed {
+                            app.assoc_selected = items
+                                .iter()
+                                .filter(|item| item.registered || item.is_default)
+                                .map(|item| item.ext.to_owned())
+                                .collect();
+                            app.assoc_items = items;
+                        }
+                        let msg = if report.registered_count == 0 {
+                            format!("已取消 {} 项格式关联", report.unregistered_count)
+                        } else if report.needs_os_confirm_count > 0 {
+                            format!(
+                                "已应用 {} 项（{} 项已设为默认，{} 项可在「系统默认应用」中确认）",
+                                report.registered_count,
+                                report.immediate_default_count,
+                                report.needs_os_confirm_count
+                            )
+                        } else {
+                            format!(
+                                "已将 {} 项格式设为 ViewRS 默认打开",
+                                report.immediate_default_count
+                            )
+                        };
+                        app.assoc_notice = Some(msg.clone());
+                        app.show_toast(msg, false, cx);
+                    }
+                    Err(err) => {
+                        app.assoc_notice = Some(err.clone());
+                        app.show_toast(err, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_system_default_apps(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = associations::open_system_default_apps() {
+            self.show_toast(err, true, cx);
+        }
+    }
+
+    fn render_assoc_dialog(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let primary_fg = match self.theme {
+            ThemeMode::Dark => 0x131314,
+            ThemeMode::Light => 0xffffff,
+        };
+        let overlay_bg = match self.theme {
+            ThemeMode::Dark => gpui::rgba(0x000000b0),
+            ThemeMode::Light => gpui::rgba(0x00000055),
+        };
+        let total = self.assoc_items.len();
+        let selected_count = self.assoc_selected.len();
+
+        let mut grid = div()
+            .id("assoc-grid-scroll")
+            .max_h(px(340.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .pr_1();
+
+        if self.assoc_loading && self.assoc_items.is_empty() {
+            grid = grid.child(
+                div()
+                    .w_full()
+                    .py_6()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child("正在读取系统文件关联…"),
+            );
+        } else {
+            for (idx, item) in self.assoc_items.iter().enumerate() {
+                let checked = self.assoc_selected.contains(item.ext);
+                let ext_owned = item.ext.to_owned();
+                let handler_color = if item.is_default {
+                    palette.accent
+                } else {
+                    palette.text_muted
+                };
+
+                grid = grid.child(
+                    div()
+                        .id(("assoc-item", idx))
+                        .w(px(274.0))
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .bg(rgb(if checked {
+                            palette.active_bg
+                        } else {
+                            palette.canvas_bg
+                        }))
+                        .border_1()
+                        .border_color(rgb(if checked {
+                            palette.accent
+                        } else {
+                            palette.border_color
+                        }))
+                        .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.assoc_selected.contains(&ext_owned) {
+                                this.assoc_selected.remove(&ext_owned);
+                            } else {
+                                this.assoc_selected.insert(ext_owned.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .w(px(16.0))
+                                        .h(px(16.0))
+                                        .rounded(px(4.0))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(rgb(if checked {
+                                            palette.accent
+                                        } else {
+                                            palette.surface_bg
+                                        }))
+                                        .border_1()
+                                        .border_color(rgb(if checked {
+                                            palette.accent
+                                        } else {
+                                            palette.border_color
+                                        }))
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(primary_fg))
+                                        .child(if checked { "✓" } else { "" }),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(palette.text_primary))
+                                        .child(format!(".{}", item.ext)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(palette.text_muted))
+                                        .child(item.format_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(handler_color))
+                                .truncate()
+                                .max_w(px(100.0))
+                                .child(item.current_handler.clone()),
+                        ),
+                );
+            }
+        }
+
+        let quick_btn =
+            |id: &'static str,
+             label: &'static str,
+             on_click: fn(&mut ViewRsApp, &mut Context<ViewRsApp>)| {
+                div()
+                    .id(id)
+                    .h(px(26.0))
+                    .px_2p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgb(palette.canvas_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(rgb(palette.text_primary))
+                    .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+                    .child(label)
+            };
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .px_6()
+            .py_5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.text_primary))
+                            .child("默认应用"),
+                    )
+                    .child(
+                        div()
+                            .id("assoc-close-btn")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_assoc_dialog(cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .size(px(14.0))
+                                    .text_color(rgb(palette.text_muted)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(palette.text_muted))
+                            .child(format!("已选 {selected_count} / {total}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(quick_btn("assoc-common-btn", "常用", |this, cx| {
+                                this.assoc_selected = associations::common_extensions();
+                                cx.notify();
+                            }))
+                            .child(quick_btn("assoc-all-btn", "全选", |this, cx| {
+                                this.assoc_selected = associations::all_supported_extensions();
+                                cx.notify();
+                            }))
+                            .child(quick_btn("assoc-none-btn", "清空", |this, cx| {
+                                this.assoc_selected.clear();
+                                cx.notify();
+                            }))
+                            .child(quick_btn("assoc-refresh-btn", "刷新", |this, cx| {
+                                this.refresh_associations(cx);
+                            })),
+                    ),
+            )
+            .child(grid);
+
+        if let Some(ref notice) = self.assoc_notice {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.accent))
+                    .child(notice.clone()),
+            );
+        }
+
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pt_2()
+                .child(
+                    div()
+                        .id("assoc-os-settings-btn")
+                        .h(px(34.0))
+                        .px_3p5()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(palette.border_color))
+                        .bg(rgb(palette.canvas_bg))
+                        .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(rgb(palette.text_primary))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_system_default_apps(cx);
+                        }))
+                        .child("系统默认应用…"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("assoc-cancel-btn")
+                                .h(px(34.0))
+                                .px_4()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(rgb(palette.border_color))
+                                .bg(rgb(palette.canvas_bg))
+                                .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .text_color(rgb(palette.text_primary))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_assoc_dialog(cx);
+                                }))
+                                .child("关闭"),
+                        )
+                        .child(
+                            div()
+                                .id("assoc-apply-btn")
+                                .h(px(34.0))
+                                .px_5()
+                                .rounded_lg()
+                                .bg(rgb(palette.accent))
+                                .hover(move |style| style.opacity(0.9))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(primary_fg))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.apply_associations(cx);
+                                }))
+                                .child(if self.assoc_applying {
+                                    "应用中…"
+                                } else {
+                                    "应用"
+                                }),
+                        ),
+                ),
+        );
+
+        div()
+            .id("assoc-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(overlay_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("assoc-dialog-panel")
+                    .w(px(612.0))
+                    .rounded_xl()
+                    .bg(rgb(palette.surface_bg))
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .child(body),
+            )
     }
 
     fn render_update_dialog(
@@ -3185,6 +3662,10 @@ impl ViewRsApp {
         let export_tip = "转换格式（⌘S）";
         #[cfg(not(target_os = "macos"))]
         let export_tip = "转换格式（Ctrl+S）";
+        #[cfg(target_os = "macos")]
+        let assoc_tip = "默认应用（⌘,）";
+        #[cfg(not(target_os = "macos"))]
+        let assoc_tip = "默认应用（Ctrl+,）";
 
         let theme = self.theme;
 
@@ -3390,6 +3871,17 @@ impl ViewRsApp {
                 false,
                 cx.listener(|this, _, _, cx| {
                     this.trash_current(cx);
+                }),
+            ))
+            .child(toolbar_icon_button(
+                "assoc",
+                "icons/settings.svg",
+                assoc_tip,
+                theme,
+                palette,
+                self.show_assoc_dialog,
+                cx.listener(|this, _, _, cx| {
+                    this.open_assoc_dialog(cx);
                 }),
             ))
             .child(toolbar_icon_button(
@@ -4939,6 +5431,18 @@ impl ViewRsApp {
                     .child("·")
                     .child(
                         div()
+                            .id("empty-assoc-btn")
+                            .cursor_pointer()
+                            .text_color(rgb(palette.accent))
+                            .hover(move |style| style.opacity(0.8))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_assoc_dialog(cx);
+                            }))
+                            .child("默认应用"),
+                    )
+                    .child("·")
+                    .child(
+                        div()
                             .id("empty-check-update-btn")
                             .cursor_pointer()
                             .text_color(rgb(palette.accent))
@@ -4976,6 +5480,7 @@ impl Render for ViewRsApp {
             && !self.show_update_dialog
             && !self.show_export_dialog
             && !self.show_editor_dialog
+            && !self.show_assoc_dialog
             && !self.is_dragging
             && !self.slideshow_active
             && self.last_activity.elapsed() > CHROME_IDLE_TIMEOUT
@@ -5082,6 +5587,9 @@ impl Render for ViewRsApp {
             }))
             .on_action(cx.listener(|this, _: &OpenEditor, _, cx| {
                 this.open_editor_dialog(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenAssociations, _, cx| {
+                this.open_assoc_dialog(cx);
             }))
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, w, cx| {
                 if let Some(first) = paths.paths().first() {
@@ -5197,6 +5705,10 @@ impl Render for ViewRsApp {
 
         if self.show_update_dialog && self.available_update.is_some() {
             canvas = canvas.child(self.render_update_dialog(palette, cx));
+        }
+
+        if self.show_assoc_dialog {
+            canvas = canvas.child(self.render_assoc_dialog(palette, cx));
         }
 
         if let Some(ref message) = self.toast {

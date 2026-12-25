@@ -124,6 +124,7 @@
 - **Slideshow, Clipboard & Trash**: 3-second slideshow (`F5`), clipboard image copy (`Ctrl/Cmd+C`), and Recycle Bin / Trash removal (`Delete`).
 - **Built-in Light Editor & Visual Drag Crop (`Ctrl/Cmd+E`)**: Real-time preview with interactive drag-to-crop / move box (`Free` / `1:1` / `4:3` / `16:9` / `3:4` / `9:16`), horizontal/vertical flips, 90° rotation, brightness/contrast/saturation, grayscale (alpha-preserving), and invert. Always saves as a non-destructive copy.
 - **Batch Format Converter & Resizer (`Ctrl/Cmd+S`)**: Convert `Current / All / Custom` selections to `PNG`, `JPEG` (quality `75–100`), lossless `WebP`, `BMP`, `TIFF`, `ICO`, `QOI`, or `TGA` with aspect-preserving resize presets and automatic anti-overwrite renaming.
+- **Per-Format Default App Settings (`Ctrl/Cmd+,`)**: Configure file associations individually for **only** the image formats supported by ViewRS, with live current-handler detection, `Common` / `All` / `Clear` / `Refresh` presets, per-user `HKCU` registration on Windows (no admin required), and a one-click jump to Windows Default Apps (`ms-settings:defaultapps?registeredAppUser=ViewRS`).
 - **Manual Update Checker & Windows Silent Upgrade**: Zero network activity on startup. Check GitHub Releases manually from the empty-state screen or `I` info overlay; verifies **SHA-256** before running any binary and performs one-click silent in-place upgrades with automatic relaunch on Windows (opens the release page on macOS/Linux).
 - **Auto-Dismissing Toasts**: `2.8s` for info, `4.5s` for errors, click or press `Esc` to dismiss, sanitized single-line truncation.
 - **Complete Shortcut Tooltips**: Every top-bar, window-control, and status-bar icon button includes a descriptive tooltip with shortcut hints.
@@ -191,6 +192,7 @@ On macOS, `Ctrl` automatically maps to `Cmd`.
 | **File & Info** | `Ctrl` + `E` | Light editor & visual crop |
 | **File & Info** | `Ctrl` + `S` | Export / batch format conversion & resize |
 | **File & Info** | `Ctrl` + `P` | Print preview & batch printing |
+| **File & Info** | `Ctrl` + `,` | Per-format default app / file associations |
 | **File & Info** | `Delete` | Move to Recycle Bin / Trash |
 | **Appearance** | `G` / `T` / `L` | Toggle filmstrip / checkerboard / dark-light theme |
 

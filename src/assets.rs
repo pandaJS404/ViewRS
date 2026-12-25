@@ -66,6 +66,10 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/rotate-cw.svg"),
     ),
     (
+        "icons/settings.svg",
+        include_bytes!("../assets/icons/settings.svg"),
+    ),
+    (
         "icons/square.svg",
         include_bytes!("../assets/icons/square.svg"),
     ),

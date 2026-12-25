@@ -1,6 +1,6 @@
 [package]
 name = "viewrs"
-version = "0.2.26"
+version = "0.2.27"
 edition = "2024"
 # 自定义源码可用协议（SPDX 标识: LicenseRef-MITNC-1.0）。
 # 按 MITNC-1.0 规范要求，使用 license-file 且不填写 license 字段，避免 SPDX 校验器报错。

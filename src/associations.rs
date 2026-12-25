@@ -1,0 +1,644 @@
+//! 系统文件关联与默认打开方式管理（仅限 ViewRS 当前构建支持的格式）。
+//!
+//! - **Windows**：严格遵循操作系统规范，仅在 `HKCU` 下注册 `RegisteredApplications`、
+//!   `Capabilities\FileAssociations`、`ViewRS.Image.<ext>` 与 `OpenWithProgids`（零管理员权限、
+//!   不伪造或绕过 Windows `UserChoice` 哈希）。对尚未被系统锁定的扩展名立即生效；对已绑定其他
+//!   程序的扩展名可一键直达 Windows「设置 → 默认应用 → ViewRS」逐项确认。
+//! - **Linux**：通过 `xdg-mime` 按扩展名对应的 MIME 类型读写当前用户默认打开方式。
+//! - **macOS**：展示支持格式列表并引导在访达中设置默认打开方式。
+
+use std::collections::BTreeSet;
+use std::process::Command;
+
+use crate::scanner;
+
+/// 单个受支持扩展名的当前系统关联状态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionStatus {
+    /// 小写扩展名（不含前导点，例如 `"jpg"`）。
+    pub ext: &'static str,
+    /// 面向用户的格式简称（例如 `"JPEG"`、`"JPEG XL"`）。
+    pub format_label: &'static str,
+    /// ViewRS 是否已在当前用户的格式关联清单中注册该类型。
+    pub registered: bool,
+    /// 当前系统默认打开方式是否已经是 ViewRS。
+    pub is_default: bool,
+    /// 当前系统默认打开程序名称（例如 `"ViewRS"`、`"照片"`、`"未设置"`）。
+    pub current_handler: String,
+}
+
+/// 应用关联配置后的结果汇总。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ApplyReport {
+    /// 本次注册为 ViewRS 支持关联的扩展名数量。
+    pub registered_count: usize,
+    /// 本次取消关联的扩展名数量。
+    pub unregistered_count: usize,
+    /// 无需系统弹窗即已直接成为默认打开方式的扩展名数量。
+    pub immediate_default_count: usize,
+    /// 当前被其他程序锁定、需在系统「默认应用」中确认的扩展名数量。
+    pub needs_os_confirm_count: usize,
+}
+
+/// 返回「常用格式」预设（仅包含当前构建确实支持的扩展名）。
+#[must_use]
+pub fn common_extensions() -> BTreeSet<String> {
+    const COMMON: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "jxl"];
+    let supported = scanner::supported_extensions();
+    COMMON
+        .iter()
+        .filter(|ext| supported.contains(ext))
+        .map(|ext| (*ext).to_owned())
+        .collect()
+}
+
+/// 返回全部受支持扩展名的集合。
+#[must_use]
+pub fn all_supported_extensions() -> BTreeSet<String> {
+    scanner::supported_extensions()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// 扩展名到面向用户的格式名称映射。
+#[must_use]
+pub fn format_label_for(ext: &str) -> &'static str {
+    match ext {
+        "jpg" | "jpeg" => "JPEG",
+        "png" => "PNG",
+        "webp" => "WebP",
+        "gif" => "GIF",
+        "bmp" => "BMP",
+        "tif" | "tiff" => "TIFF",
+        "ico" => "ICO",
+        "qoi" => "QOI",
+        "pnm" | "ppm" | "pgm" | "pbm" => "PNM",
+        "tga" => "TGA",
+        "svg" | "svgz" => "SVG",
+        "jxl" => "JPEG XL",
+        "avif" => "AVIF",
+        _ => "图像",
+    }
+}
+
+/// 扩展名到标准 MIME 类型映射（主要用于 Linux `xdg-mime`）。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[must_use]
+pub fn mime_for_ext(ext: &str) -> &'static str {
+    match ext {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "ico" => "image/vnd.microsoft.icon",
+        "qoi" => "image/qoi",
+        "pnm" => "image/x-portable-anymap",
+        "ppm" => "image/x-portable-pixmap",
+        "pgm" => "image/x-portable-graymap",
+        "pbm" => "image/x-portable-bitmap",
+        "tga" => "image/x-tga",
+        "svg" => "image/svg+xml",
+        "svgz" => "image/svg+xml-compressed",
+        "jxl" => "image/jxl",
+        "avif" => "image/avif",
+        _ => "application/octet-stream",
+    }
+}
+
+/// 过滤输入集合，只保留当前构建受支持的扩展名，防止写入任意未支持类型。
+#[must_use]
+pub fn filter_supported(selected: &BTreeSet<String>) -> BTreeSet<String> {
+    let supported = all_supported_extensions();
+    selected
+        .iter()
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|ext| supported.contains(ext))
+        .collect()
+}
+
+/// 读取当前系统对全部受支持图片扩展名的默认打开方式与 ViewRS 注册状态。
+pub fn inspect_associations() -> Result<Vec<ExtensionStatus>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        inspect_windows()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Ok(inspect_linux())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(inspect_macos())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        Ok(scanner::supported_extensions()
+            .into_iter()
+            .map(|ext| ExtensionStatus {
+                ext,
+                format_label: format_label_for(ext),
+                registered: false,
+                is_default: false,
+                current_handler: "未检测".to_owned(),
+            })
+            .collect())
+    }
+}
+
+/// 按用户勾选的扩展名集合应用系统关联配置（仅允许受支持类型）。
+pub fn apply_associations(selected: &BTreeSet<String>) -> Result<ApplyReport, String> {
+    let valid_selected = filter_supported(selected);
+    #[cfg(target_os = "windows")]
+    {
+        apply_windows(&valid_selected)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        apply_linux(&valid_selected)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = valid_selected;
+        Err(
+            "macOS 请在访达中右键目标类型图片 → 显示简介 → 打开方式 → 选择 ViewRS → 全部更改"
+                .to_owned(),
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        let _ = valid_selected;
+        Err("当前系统暂不支持自动写入默认应用配置".to_owned())
+    }
+}
+
+/// 打开系统「默认应用」设置页面（Windows 11 直达 ViewRS 专属按格式设置页）。
+pub fn open_system_default_apps() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("rundll32.exe")
+            .args([
+                "url.dll,FileProtocolHandler",
+                "ms-settings:defaultapps?registeredAppUser=ViewRS",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("无法打开系统默认应用设置：{err}"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg("/System/Applications/System Settings.app")
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("无法打开系统设置：{err}"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg("settings://default-apps")
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("无法打开系统默认应用设置：{err}"))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        Err("当前系统暂不支持直接打开默认应用设置".to_owned())
+    }
+}
+
+/// 解析 Windows PowerShell 探测脚本输出（每行 `ext\tregistered\tis_default\thandler`）。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn parse_windows_inspect_output(raw: &str, supported: &[&'static str]) -> Vec<ExtensionStatus> {
+    let mut map = std::collections::HashMap::<String, (bool, bool, String)>::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(4, '\t');
+        let Some(ext) = parts.next() else { continue };
+        let Some(reg) = parts.next() else { continue };
+        let Some(is_def) = parts.next() else { continue };
+        let handler = parts.next().unwrap_or("未设置").trim().to_owned();
+        map.insert(
+            ext.trim().to_ascii_lowercase(),
+            (
+                reg.trim() == "1",
+                is_def.trim() == "1",
+                if handler.is_empty() {
+                    "未设置".to_owned()
+                } else {
+                    handler
+                },
+            ),
+        );
+    }
+
+    supported
+        .iter()
+        .map(|&ext| {
+            let (registered, is_default, current_handler) = map
+                .get(ext)
+                .cloned()
+                .unwrap_or_else(|| (false, false, "未设置".to_owned()));
+            ExtensionStatus {
+                ext,
+                format_label: format_label_for(ext),
+                registered,
+                is_default,
+                current_handler,
+            }
+        })
+        .collect()
+}
+
+/// 解析 Windows PowerShell 应用脚本输出（`registered\tunregistered\timmediate\tneeds_confirm`）。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn parse_windows_apply_output(raw: &str) -> Result<ApplyReport, String> {
+    for line in raw.lines().rev() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("RESULT\t") {
+            let nums: Vec<usize> = rest
+                .split('\t')
+                .filter_map(|s| s.trim().parse::<usize>().ok())
+                .collect();
+            if nums.len() == 4 {
+                return Ok(ApplyReport {
+                    registered_count: nums[0],
+                    unregistered_count: nums[1],
+                    immediate_default_count: nums[2],
+                    needs_os_confirm_count: nums[3],
+                });
+            }
+        }
+    }
+    Err("写入注册表完成但未返回状态摘要".to_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn run_powershell_hidden(script: &str, envs: &[(&str, String)]) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ])
+    .creation_flags(CREATE_NO_WINDOW);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let output = cmd
+        .output()
+        .map_err(|err| format!("调用 PowerShell 失败：{err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let first = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("未知错误");
+        return Err(format!("系统关联操作失败：{first}"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn inspect_windows() -> Result<Vec<ExtensionStatus>, String> {
+    let supported = scanner::supported_extensions();
+    let exts_csv = supported.join(",");
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$exts = ($env:VIEWRS_ASSOC_EXTS -split ',') | Where-Object { $_ -ne '' }
+$capPath = 'HKCU:\Software\ViewRS\Capabilities\FileAssociations'
+$capProps = if (Test-Path $capPath) { Get-ItemProperty $capPath -ErrorAction SilentlyContinue } else { $null }
+
+function Resolve-HandlerName([string]$progId) {
+  if ([string]::IsNullOrWhiteSpace($progId)) { return '未设置' }
+  if ($progId -like 'ViewRS.*' -or $progId -eq 'Applications\viewrs.exe') { return 'ViewRS' }
+  if ($progId -match 'Microsoft\.Windows\.Photos' -or $progId -eq 'AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre' -or $progId -eq 'PhotoViewer.FileAssoc.Tiff') { return '照片' }
+  if ($progId -like 'MSEdge*') { return 'Edge' }
+  if ($progId -like 'Chrome*') { return 'Chrome' }
+  if ($progId -like 'Firefox*') { return 'Firefox' }
+  if ($progId -like 'Paint.*' -or $progId -like 'PBrush*') { return '画图' }
+  if ($progId -like 'Photoshop.*') { return 'Photoshop' }
+  if ($progId -like 'Honeyview*' -or $progId -like 'BandiView*') { return 'BandiView' }
+  if ($progId -like 'ImageGlass*') { return 'ImageGlass' }
+  if ($progId -like 'IrfanView*') { return 'IrfanView' }
+
+  foreach ($root in @('HKCU:\Software\Classes', 'HKLM:\Software\Classes')) {
+    $appKey = Join-Path $root "$progId\Application"
+    if (Test-Path $appKey) {
+      $an = (Get-ItemProperty $appKey -ErrorAction SilentlyContinue).ApplicationName
+      if ($an -and -not $an.StartsWith('@')) { return $an }
+      if ($an -and $an -match 'Microsoft\.Windows\.Photos') { return '照片' }
+    }
+    $cmdKey = Join-Path $root "$progId\shell\open\command"
+    if (Test-Path $cmdKey) {
+      $cmd = (Get-ItemProperty $cmdKey -ErrorAction SilentlyContinue).'(default)'
+      if ($cmd) {
+        if ($cmd -match 'viewrs\.exe') { return 'ViewRS' }
+        if ($cmd -match 'Microsoft\.Windows\.Photos') { return '照片' }
+        if ($cmd -match '([^\\/"''\s]+)\.exe') {
+          $exe = $matches[1]
+          switch -Regex ($exe) {
+            '^msedge$' { return 'Edge' }
+            '^chrome$' { return 'Chrome' }
+            '^mspaint$' { return '画图' }
+            '^Photos$' { return '照片' }
+            '^viewrs$' { return 'ViewRS' }
+            default { return $exe }
+          }
+        }
+      }
+    }
+  }
+  if ($progId -like 'AppX*') { return 'Windows 应用' }
+  return $progId
+}
+
+foreach ($ext in $exts) {
+  $dot = ".$ext"
+  $reg = 0
+  if ($capProps -and ($capProps.PSObject.Properties.Name -contains $dot)) {
+    $val = $capProps.$dot
+    if ($val -like 'ViewRS.*') { $reg = 1 }
+  }
+  $progId = ''
+  $ucl = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$dot\UserChoiceLatest\ProgId"
+  if (Test-Path $ucl) {
+    $progId = (Get-ItemProperty $ucl -ErrorAction SilentlyContinue).ProgId
+  }
+  if (-not $progId) {
+    $uc = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$dot\UserChoice"
+    if (Test-Path $uc) {
+      $progId = (Get-ItemProperty $uc -ErrorAction SilentlyContinue).ProgId
+    }
+  }
+  if (-not $progId) {
+    $hkcuExt = "HKCU:\Software\Classes\$dot"
+    if (Test-Path $hkcuExt) {
+      $progId = (Get-ItemProperty $hkcuExt -ErrorAction SilentlyContinue).'(default)'
+    }
+  }
+  if (-not $progId) {
+    $hklmExt = "HKLM:\Software\Classes\$dot"
+    if (Test-Path $hklmExt) {
+      $progId = (Get-ItemProperty $hklmExt -ErrorAction SilentlyContinue).'(default)'
+    }
+  }
+  $handler = Resolve-HandlerName $progId
+  $isDef = if ($handler -eq 'ViewRS') { 1 } else { 0 }
+  Write-Output "$ext`t$reg`t$isDef`t$handler"
+}
+"#;
+    let out = run_powershell_hidden(script, &[("VIEWRS_ASSOC_EXTS", exts_csv)])?;
+    Ok(parse_windows_inspect_output(&out, &supported))
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows(selected: &BTreeSet<String>) -> Result<ApplyReport, String> {
+    let exe_path = std::env::current_exe()
+        .map_err(|err| format!("无法获取当前程序路径：{err}"))?
+        .to_string_lossy()
+        .into_owned();
+    let all_csv = scanner::supported_extensions().join(",");
+    let sel_csv = selected.iter().cloned().collect::<Vec<_>>().join(",");
+
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$exe = $env:VIEWRS_ASSOC_EXE
+$allExts = ($env:VIEWRS_ASSOC_ALL -split ',') | Where-Object { $_ -ne '' }
+$selSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($s in ($env:VIEWRS_ASSOC_SELECTED -split ',')) {
+  if ($s -ne '') { [void]$selSet.Add($s) }
+}
+
+$capRoot = 'HKCU:\Software\ViewRS\Capabilities'
+$capAssoc = Join-Path $capRoot 'FileAssociations'
+New-Item -Path $capAssoc -Force | Out-Null
+Set-ItemProperty -Path $capRoot -Name 'ApplicationName' -Value 'ViewRS'
+Set-ItemProperty -Path $capRoot -Name 'ApplicationDescription' -Value '极简跨平台 GPU 加速图片查看器'
+New-Item -Path 'HKCU:\Software\RegisteredApplications' -Force | Out-Null
+Set-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' -Name 'ViewRS' -Value 'Software\ViewRS\Capabilities'
+
+$appCmdPath = 'HKCU:\Software\Classes\Applications\viewrs.exe\shell\open\command'
+$appTypesPath = 'HKCU:\Software\Classes\Applications\viewrs.exe\SupportedTypes'
+New-Item -Path $appCmdPath -Force | Out-Null
+New-Item -Path $appTypesPath -Force | Out-Null
+Set-ItemProperty -Path 'HKCU:\Software\Classes\Applications\viewrs.exe' -Name 'FriendlyAppName' -Value 'ViewRS'
+Set-ItemProperty -Path $appCmdPath -Name '(default)' -Value "`"$exe`" `"%1`""
+
+$regCount = 0
+$unregCount = 0
+$immDefCount = 0
+$confirmCount = 0
+
+foreach ($ext in $allExts) {
+  $dot = ".$ext"
+  $progId = "ViewRS.Image.$ext"
+  $progKey = "HKCU:\Software\Classes\$progId"
+  $openWith = "HKCU:\Software\Classes\$dot\OpenWithProgids"
+  $extKey = "HKCU:\Software\Classes\$dot"
+
+  if ($selSet.Contains($ext)) {
+    $regCount++
+    New-Item -Path (Join-Path $progKey 'DefaultIcon') -Force | Out-Null
+    New-Item -Path (Join-Path $progKey 'shell\open\command') -Force | Out-Null
+    Set-ItemProperty -Path $progKey -Name '(default)' -Value ("ViewRS " + $ext.ToUpperInvariant() + " 图像")
+    Set-ItemProperty -Path (Join-Path $progKey 'DefaultIcon') -Name '(default)' -Value "$exe,0"
+    Set-ItemProperty -Path (Join-Path $progKey 'shell\open\command') -Name '(default)' -Value "`"$exe`" `"%1`""
+
+    Set-ItemProperty -Path $capAssoc -Name $dot -Value $progId
+    New-Item -Path $openWith -Force | Out-Null
+    Set-ItemProperty -Path $openWith -Name $progId -Value ''
+    Set-ItemProperty -Path $appTypesPath -Name $dot -Value ''
+
+    $ucProg = ''
+    $ucl = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$dot\UserChoiceLatest\ProgId"
+    if (Test-Path $ucl) { $ucProg = (Get-ItemProperty $ucl -ErrorAction SilentlyContinue).ProgId }
+    if (-not $ucProg) {
+      $uc = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$dot\UserChoice"
+      if (Test-Path $uc) { $ucProg = (Get-ItemProperty $uc -ErrorAction SilentlyContinue).ProgId }
+    }
+    if (-not $ucProg) {
+      New-Item -Path $extKey -Force | Out-Null
+      Set-ItemProperty -Path $extKey -Name '(default)' -Value $progId
+      $immDefCount++
+    } elseif ($ucProg -like 'ViewRS.*' -or $ucProg -eq 'Applications\viewrs.exe') {
+      $immDefCount++
+    } else {
+      $confirmCount++
+    }
+  } else {
+    $unregCount++
+    Remove-ItemProperty -Path $capAssoc -Name $dot -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $openWith -Name $progId -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $appTypesPath -Name $dot -ErrorAction SilentlyContinue
+    if (Test-Path $extKey) {
+      $cur = (Get-ItemProperty $extKey -ErrorAction SilentlyContinue).'(default)'
+      if ($cur -eq $progId) {
+        Remove-ItemProperty -Path $extKey -Name '(default)' -ErrorAction SilentlyContinue
+      }
+    }
+    Remove-Item -Path $progKey -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
+try {
+  Add-Type -Namespace ViewRsShell -Name NativeNotify -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);' -ErrorAction SilentlyContinue
+  [ViewRsShell.NativeNotify]::SHChangeNotify(0x08000000, 0, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
+} catch {}
+
+Write-Output "RESULT`t$regCount`t$unregCount`t$immDefCount`t$confirmCount"
+"#;
+
+    let out = run_powershell_hidden(
+        script,
+        &[
+            ("VIEWRS_ASSOC_EXE", exe_path),
+            ("VIEWRS_ASSOC_ALL", all_csv),
+            ("VIEWRS_ASSOC_SELECTED", sel_csv),
+        ],
+    )?;
+    parse_windows_apply_output(&out)
+}
+
+#[cfg(target_os = "linux")]
+fn inspect_linux() -> Vec<ExtensionStatus> {
+    scanner::supported_extensions()
+        .into_iter()
+        .map(|ext| {
+            let mime = mime_for_ext(ext);
+            let handler = Command::new("xdg-mime")
+                .args(["query", "default", mime])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let is_default = handler
+                .as_deref()
+                .is_some_and(|h| h.to_ascii_lowercase().contains("viewrs"));
+            let current_handler = if is_default {
+                "ViewRS".to_owned()
+            } else {
+                handler
+                    .map(|h| h.trim_end_matches(".desktop").to_owned())
+                    .unwrap_or_else(|| "未设置".to_owned())
+            };
+            ExtensionStatus {
+                ext,
+                format_label: format_label_for(ext),
+                registered: is_default,
+                is_default,
+                current_handler,
+            }
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux(selected: &BTreeSet<String>) -> Result<ApplyReport, String> {
+    let mut reg_count = 0usize;
+    let mut mimes = BTreeSet::new();
+    for ext in selected {
+        mimes.insert(mime_for_ext(ext));
+        reg_count += 1;
+    }
+    for mime in mimes {
+        let status = Command::new("xdg-mime")
+            .args(["default", "viewrs.desktop", mime])
+            .status()
+            .map_err(|err| format!("调用 xdg-mime 失败：{err}"))?;
+        if !status.success() {
+            return Err(format!("xdg-mime 设置 {mime} 失败"));
+        }
+    }
+    let total = scanner::supported_extensions().len();
+    Ok(ApplyReport {
+        registered_count: reg_count,
+        unregistered_count: total.saturating_sub(reg_count),
+        immediate_default_count: reg_count,
+        needs_os_confirm_count: 0,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_macos() -> Vec<ExtensionStatus> {
+    scanner::supported_extensions()
+        .into_iter()
+        .map(|ext| ExtensionStatus {
+            ext,
+            format_label: format_label_for(ext),
+            registered: false,
+            is_default: false,
+            current_handler: "请在访达设置".to_owned(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_supported_strips_unknown_and_normalizes_extensions() {
+        let mut input = BTreeSet::new();
+        input.insert(".JPG".to_owned());
+        input.insert("png".to_owned());
+        input.insert("exe".to_owned());
+        input.insert("mp4".to_owned());
+        input.insert("heic".to_owned());
+
+        let filtered = filter_supported(&input);
+        assert!(filtered.contains("jpg"));
+        assert!(filtered.contains("png"));
+        assert!(!filtered.contains("exe"));
+        assert!(!filtered.contains("mp4"));
+        assert!(!filtered.contains("heic"));
+    }
+
+    #[test]
+    fn common_extensions_is_subset_of_supported() {
+        let supported = all_supported_extensions();
+        let common = common_extensions();
+        assert!(!common.is_empty());
+        assert!(common.is_subset(&supported));
+    }
+
+    #[test]
+    fn parses_windows_inspect_and_apply_outputs() {
+        let raw = "jpg\t1\t0\t照片\npng\t1\t1\tViewRS\njxl\t0\t0\t未设置\n";
+        let rows = parse_windows_inspect_output(raw, &["jpg", "png", "jxl"]);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].registered && !rows[0].is_default && rows[0].current_handler == "照片");
+        assert!(rows[1].registered && rows[1].is_default && rows[1].current_handler == "ViewRS");
+        assert!(!rows[2].registered && !rows[2].is_default && rows[2].current_handler == "未设置");
+
+        let report = parse_windows_apply_output("some log\nRESULT\t8\t10\t3\t5\n")
+            .expect("should parse RESULT line");
+        assert_eq!(
+            report,
+            ApplyReport {
+                registered_count: 8,
+                unregistered_count: 10,
+                immediate_default_count: 3,
+                needs_os_confirm_count: 5,
+            }
+        );
+    }
+}
