@@ -35,7 +35,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/screenshot-dark.webp" alt="ViewRS Dark Theme" width="100%" />
+  <img src="docs/promo/hero-en.png" alt="ViewRS" width="100%" />
 </p>
 
 ---
