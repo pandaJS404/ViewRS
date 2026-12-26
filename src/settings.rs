@@ -93,6 +93,8 @@ pub struct AppSettings {
     pub nav_buttons_hide_secs: u64,
     /// 切换图片时的过渡动画模式。
     pub transition_mode: TransitionMode,
+    /// 启动后延迟 1 分钟静默自动检查更新。
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -109,6 +111,7 @@ impl Default for AppSettings {
             editor_overwrite_original: false,
             nav_buttons_hide_secs: 3,
             transition_mode: TransitionMode::Fade,
+            auto_check_updates: true,
         }
     }
 }
@@ -161,7 +164,8 @@ impl AppSettings {
              fullscreen_hide_secs={}\n\
              editor_overwrite_original={}\n\
              nav_buttons_hide_secs={}\n\
-             transition_mode={}\n",
+             transition_mode={}\n\
+             auto_check_updates={}\n",
             self.dark_theme,
             self.show_checkerboard,
             self.show_filmstrip,
@@ -173,6 +177,7 @@ impl AppSettings {
             self.editor_overwrite_original,
             self.nav_buttons_hide_secs,
             self.transition_mode.as_key(),
+            self.auto_check_updates,
         )
     }
 
@@ -244,6 +249,11 @@ impl AppSettings {
                 "transition_mode" => {
                     if let Some(m) = TransitionMode::from_key(val) {
                         s.transition_mode = m;
+                    }
+                }
+                "auto_check_updates" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        s.auto_check_updates = b;
                     }
                 }
                 _ => {}
@@ -326,6 +336,7 @@ mod tests {
             editor_overwrite_original: true,
             nav_buttons_hide_secs: 5,
             transition_mode: TransitionMode::Slide,
+            auto_check_updates: false,
         };
         let ini = custom.to_ini();
         let parsed = AppSettings::from_ini(&ini);

@@ -2,23 +2,27 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [v0.2.32] - 2026-12-26
+
+### 修复
+- 超清大图放大及 macOS Retina 屏浏览时自动切换完整原图，文字与细节清晰不发糊，切走后自动释放内存
+- 修复 macOS 顶栏图标与窗口红黄绿按钮重叠的问题
+
+### 新增与优化
+- 新增「自动检查更新」设置项，开启后在启动 1 分钟后静默检查，不拖慢开图速度
+- 最小缩放比例下限降至 2%，上万像素超大图也能完整适配窗口
+- 优化更新说明排版，直接展示面向用户的精炼中文内容
+
 ## [v0.2.31] - 2026-12-26
 
-### Performance
-- **SIMD-accelerated decoding & proxy resizing (`src/decoder.rs`, `Cargo.toml`)**:
-  - Replaced single-threaded scalar `image::imageops::resize` with `fast_image_resize` (AVX2 / SSE4.1 / NEON SIMD) for both `2048px` display proxies and `160px` filmstrip thumbnails.
-  - Applied EXIF orientation **after** downscaling instead of on full-resolution originals, cutting rotation work by ~9× on high-MP photos.
-  - Parsed EXIF orientation directly from in-memory bytes (eliminating the second disk open/read) and added a direct `RGB8 → BGRA8` zero-premultiply fast path for opaque photos.
-- **Async non-blocking browsing & zero-delay dual-thread preloading (`src/cache.rs`, `src/app.rs`)**:
-  - Cache-hit image switches stay instant (`< 0.1ms`), while cache-miss switches decode asynchronously on background threads with generation-based stale cancellation so rapid key/wheel flipping never freezes the UI.
-  - Removed the `500ms` preload delay and upgraded `Preloader` to 2 parallel worker threads with directional priority (`+1, +2, -1, -2` forward / `-1, -2, +1, +2` backward), in-flight deduplication, and `5 entries / 64 MiB` LRU cache.
+### 性能提升
+- 大图与缩略图全面启用 SIMD 硬件加速缩放，高清照片打开明显提速
+- 切图改为后台异步解码与零延迟双线程预读，连续快速翻图不再卡顿
+- 减少磁盘重复读取与多余像素转换，日常浏览更省资源
 
-### Improved
-- **In-app update progress bar & What's New dialog (`src/updater.rs`, `src/app.rs`)**:
-  - Added live inline download progress bar (`MB / total MB` + `%` + verification stage) inside the Update dialog.
-  - Automatically fetches matching `CHANGELOG.md` notes when GitHub API is rate-limited, and shows a one-time「已更新至 vX.Y.Z」changelog dialog after upgrading and relaunching.
-- **Cleaner minimalist UI copy (`src/app.rs`)**:
-  - Removed redundant secondary labels and explanatory subtitles across the empty state, Settings tabs, Default Apps list, and Update/What's New dialogs.
+### 优化
+- 应用内更新新增实时下载进度条，升级重启后展示简洁更新说明
+- 精简设置中心与各弹窗里的冗余提示文案，界面更干净
 
 ## [v0.2.30] - 2026-12-25
 

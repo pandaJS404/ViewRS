@@ -198,6 +198,65 @@ pub fn current_version_changelog() -> String {
         .unwrap_or_else(|| format!("ViewRS 已升级至 v{CURRENT_VERSION}。"))
 }
 
+/// 将 Markdown 格式的更新日志清洗为面向普通用户的纯文本条目 `(是否为小标题, 文案)`。
+#[must_use]
+pub fn format_notes_for_ui(raw: &str) -> Vec<(bool, String)> {
+    let mut result = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("<!--") {
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix("### ") {
+            let clean = strip_inline_markdown(heading.trim());
+            let mapped = match clean.to_ascii_lowercase().as_str() {
+                "added" => "新增".to_owned(),
+                "improved" => "优化".to_owned(),
+                "fixed" => "修复".to_owned(),
+                "performance" => "性能提升".to_owned(),
+                "changed" => "调整".to_owned(),
+                _ => clean,
+            };
+            if !mapped.is_empty() {
+                result.push((true, mapped));
+            }
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix("## ") {
+            let clean = strip_inline_markdown(heading.trim());
+            if !clean.is_empty() {
+                result.push((true, clean));
+            }
+            continue;
+        }
+        let bullet_body = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "));
+        if let Some(body) = bullet_body {
+            let clean = strip_inline_markdown(body.trim());
+            if !clean.is_empty() {
+                result.push((false, format!("• {clean}")));
+            }
+        } else {
+            let clean = strip_inline_markdown(trimmed);
+            if !clean.is_empty() {
+                result.push((false, clean));
+            }
+        }
+    }
+    result
+}
+
+fn strip_inline_markdown(input: &str) -> String {
+    input
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .trim()
+        .to_owned()
+}
+
 /// 检查是否刚从旧版本升级到当前版本，并持久化当前版本号。
 ///
 /// 仅当本地已有记录且旧版本严格低于 `CURRENT_VERSION` 时返回 `Some(old_version)`；
@@ -1062,5 +1121,14 @@ mod tests {
         assert!(extract_changelog_section(md, "0.2.29").is_some());
         assert!(extract_changelog_section(md, "9.9.9").is_none());
         assert!(!current_version_changelog().trim().is_empty());
+
+        let formatted = format_notes_for_ui("### Performance\n- **更快解码** (`src/decoder.rs`)\n");
+        assert_eq!(
+            formatted,
+            vec![
+                (true, "性能提升".to_owned()),
+                (false, "• 更快解码 (src/decoder.rs)".to_owned()),
+            ]
+        );
     }
 }

@@ -135,6 +135,8 @@ impl AnimationData {
 /// 默认显示代理最长边（像素）：适应窗口浏览时大幅降低 4K/8K 原图与 GPU 纹理内存，
 /// 放大超过代理分辨率或执行复制/打印/编辑/转换时自动切换完整原图。
 pub const DISPLAY_PROXY_MAX_EDGE: u32 = 2048;
+/// GPU 渲染允许的最大纹理边长（对齐 macOS Metal 与 Windows Direct3D 11 的 16384px 上限）。
+pub const MAX_GPU_TEXTURE_EDGE: u32 = 16384;
 
 /// 解码完成且可直接交给 GPUI 使用的单缓冲图片对象（仅常驻单份预乘 BGRA8）。
 #[derive(Clone, Debug)]
@@ -288,9 +290,14 @@ pub fn decode_file(path: &Path) -> Result<DecodedImage, DecodeError> {
     decode_file_with_limit(path, Some(DISPLAY_PROXY_MAX_EDGE))
 }
 
-/// 按路径扩展名分派到对应解码器，解码完整原始分辨率（用于打印 / 复制 / 编辑 / 格式转换 / 放大至 1:1）。
+/// 按路径扩展名分派到对应解码器，解码完整原始分辨率（用于打印 / 复制 / 编辑 / 格式转换）。
 pub fn decode_file_full(path: &Path) -> Result<DecodedImage, DecodeError> {
     decode_file_with_limit(path, None)
+}
+
+/// 解码用于画布高清放大显示的完整原图（仅对超过 GPU 纹理上限 `16384px` 的巨图安全限边）。
+pub fn decode_file_for_display_full(path: &Path) -> Result<DecodedImage, DecodeError> {
+    decode_file_with_limit(path, Some(MAX_GPU_TEXTURE_EDGE))
 }
 
 fn decode_file_with_limit(

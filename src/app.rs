@@ -239,6 +239,7 @@ pub struct ViewRsApp {
     settings: AppSettings,
     settings_tab: SettingsTab,
     load_generation: u64,
+    full_res_loading_gen: Option<u64>,
     last_nav_dir: i8,
 }
 
@@ -351,6 +352,7 @@ impl ViewRsApp {
             settings,
             settings_tab: SettingsTab::Appearance,
             load_generation: 0,
+            full_res_loading_gen: None,
             last_nav_dir: 1,
         };
 
@@ -360,6 +362,7 @@ impl ViewRsApp {
         if let Some(path) = initial_path {
             app.open_path(&path, window, cx);
         }
+        app.schedule_auto_update_check(cx);
 
         window.focus(&app.focus_handle, cx);
         app
@@ -540,8 +543,8 @@ impl ViewRsApp {
             return;
         }
         if let Some(image) = self.current_image.as_ref() {
-            let draw_w = image.width as f32 * self.viewport.zoom();
-            let draw_h = image.height as f32 * self.viewport.zoom();
+            let draw_w = image.orig_width as f32 * self.viewport.zoom();
+            let draw_h = image.orig_height as f32 * self.viewport.zoom();
             self.transition_prev = Some(TransitionPrev {
                 image: Arc::clone(image),
                 draw_w,
@@ -592,8 +595,8 @@ impl ViewRsApp {
         }
         if reset_viewport {
             self.viewport.reset_fit(
-                decoded.width as f32,
-                decoded.height as f32,
+                decoded.orig_width as f32,
+                decoded.orig_height as f32,
                 self.viewport_size.0,
                 self.viewport_size.1,
             );
@@ -641,6 +644,7 @@ impl ViewRsApp {
         cx: &mut Context<Self>,
     ) {
         self.load_generation = self.load_generation.wrapping_add(1);
+        self.full_res_loading_gen = None;
         let generation = self.load_generation;
 
         let Some(path) = self.files.get(self.current_index).cloned() else {
@@ -965,11 +969,12 @@ impl ViewRsApp {
         let stage_size = self.stage_size(window);
         self.viewport_size = stage_size;
         self.viewport.reset_fit(
-            rotated.width as f32,
-            rotated.height as f32,
+            rotated.orig_width as f32,
+            rotated.orig_height as f32,
             stage_size.0,
             stage_size.1,
         );
+        self.full_res_loading_gen = None;
         if let Some(meta) = self.metadata.as_mut() {
             meta.width = rotated.orig_width;
             meta.height = rotated.orig_height;
@@ -1840,6 +1845,60 @@ impl ViewRsApp {
             .child(panel)
     }
 
+    /// 当画面物理渲染尺寸超过 `2048px` 显示代理纹理时（放大、1:1、或 Retina 高分屏浏览超大图），
+    /// 在后台异步解码完整原图（上限 16384px）并原地无缝替换，切走后即释放以保持极低常驻内存。
+    fn maybe_upgrade_proxy_to_full(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(image) = self.current_image.as_ref() else {
+            return;
+        };
+        if !image.is_proxy {
+            return;
+        }
+        let generation = self.load_generation;
+        if self.full_res_loading_gen == Some(generation) {
+            return;
+        }
+        let scale_factor = window.scale_factor().max(1.0);
+        let rendered_phys_longest =
+            (image.orig_width.max(image.orig_height) as f32) * self.viewport.zoom() * scale_factor;
+        let proxy_longest = image.width.max(image.height) as f32;
+        if rendered_phys_longest <= proxy_longest * 1.15 {
+            return;
+        }
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+        let turns = self.rotation_turns;
+        self.full_res_loading_gen = Some(generation);
+
+        let task = cx.background_executor().spawn(async move {
+            let mut full = decoder::decode_file_for_display_full(&path)?;
+            for _ in 0..(turns % 4) {
+                full = full.rotated(Rotation::Cw90);
+            }
+            Ok::<_, decoder::DecodeError>(Arc::new(full))
+        });
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.load_generation != generation || app.rotation_turns != turns {
+                    if let Ok(stale) = result {
+                        Self::drop_decoded_textures(&stale, cx);
+                    }
+                    return;
+                }
+                app.full_res_loading_gen = None;
+                if let Ok(full) = result {
+                    let old = app.current_image.replace(full);
+                    app.drop_current_texture_if_replaced(old, app.current_image.as_ref(), cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn set_fit_window(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.mark_active();
         self.viewport_size = self.stage_size(window);
@@ -1847,8 +1906,8 @@ impl ViewRsApp {
             return;
         };
         self.viewport.reset_fit(
-            image.width as f32,
-            image.height as f32,
+            image.orig_width as f32,
+            image.orig_height as f32,
             self.viewport_size.0,
             self.viewport_size.1,
         );
@@ -1861,18 +1920,16 @@ impl ViewRsApp {
         let Some(image) = self.current_image.as_ref() else {
             return;
         };
-        self.viewport.reset_fit(
-            image.width as f32,
-            image.height as f32,
-            self.viewport_size.0,
-            self.viewport_size.1,
-        );
+        let (orig_w, orig_h) = (image.orig_width as f32, image.orig_height as f32);
+        self.viewport
+            .reset_fit(orig_w, orig_h, self.viewport_size.0, self.viewport_size.1);
         self.viewport.toggle_fit_or_actual(
-            image.width as f32,
-            image.height as f32,
+            orig_w,
+            orig_h,
             self.viewport_size.0,
             self.viewport_size.1,
         );
+        self.maybe_upgrade_proxy_to_full(window, cx);
         cx.notify();
     }
 
@@ -1883,11 +1940,12 @@ impl ViewRsApp {
             return;
         };
         self.viewport.toggle_fit_or_actual(
-            image.width as f32,
-            image.height as f32,
+            image.orig_width as f32,
+            image.orig_height as f32,
             self.viewport_size.0,
             self.viewport_size.1,
         );
+        self.maybe_upgrade_proxy_to_full(window, cx);
         cx.notify();
     }
 
@@ -1902,11 +1960,12 @@ impl ViewRsApp {
             factor,
             view_w * 0.5,
             view_h * 0.5,
-            image.width as f32,
-            image.height as f32,
+            image.orig_width as f32,
+            image.orig_height as f32,
             view_w,
             view_h,
         );
+        self.maybe_upgrade_proxy_to_full(window, cx);
         cx.notify();
     }
 
@@ -2017,11 +2076,12 @@ impl ViewRsApp {
             factor,
             f32::from(event.position.x),
             stage_cursor_y,
-            image.width as f32,
-            image.height as f32,
+            image.orig_width as f32,
+            image.orig_height as f32,
             self.viewport_size.0,
             self.viewport_size.1,
         );
+        self.maybe_upgrade_proxy_to_full(window, cx);
         cx.notify();
     }
 
@@ -2072,8 +2132,8 @@ impl ViewRsApp {
             self.viewport.pan_by(
                 dx,
                 dy,
-                image.width as f32,
-                image.height as f32,
+                image.orig_width as f32,
+                image.orig_height as f32,
                 self.viewport_size.0,
                 self.viewport_size.1,
             );
@@ -2111,6 +2171,41 @@ impl ViewRsApp {
         {
             meta.load_details(path);
         }
+    }
+
+    /// 若开启了「自动检查更新」，在应用启动 1 分钟后静默检查一次（不影响启动速度与短时看图，失败不打扰）。
+    fn schedule_auto_update_check(&self, cx: &mut Context<Self>) {
+        if !self.settings.auto_check_updates {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(60))
+                .await;
+            let should_check = this
+                .update(cx, |app, _cx| {
+                    app.settings.auto_check_updates
+                        && app.available_update.is_none()
+                        && !app.update_checking
+                })
+                .unwrap_or(false);
+            if !should_check {
+                return;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move { updater::check_for_updates() })
+                .await;
+            if let Ok(Some(info)) = result {
+                let _ = this.update(cx, |app, cx| {
+                    if app.settings.auto_check_updates && app.available_update.is_none() {
+                        app.available_update = Some(info);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn check_updates_manual(&mut self, cx: &mut Context<Self>) {
@@ -3927,6 +4022,44 @@ impl ViewRsApp {
                                                     .gap_2p5()
                                                     .child(
                                                         svg()
+                                                            .path("icons/play.svg")
+                                                            .size(px(15.0))
+                                                            .text_color(rgb(palette.text_muted)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child("自动检查更新"),
+                                                    ),
+                                            )
+                                            .child(switch_pill(
+                                                "settings-auto-update-toggle",
+                                                self.settings.auto_check_updates,
+                                                |this, _, cx| {
+                                                    this.settings.auto_check_updates =
+                                                        !this.settings.auto_check_updates;
+                                                    this.persist_settings();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(cell_divider())
+                                    .child(
+                                        div()
+                                            .h(px(48.0))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        svg()
                                                             .path("icons/settings.svg")
                                                             .size(px(15.0))
                                                             .text_color(rgb(palette.text_muted)),
@@ -4188,21 +4321,41 @@ impl ViewRsApp {
                     )),
             );
 
-        if !info.notes.trim().is_empty() {
-            body = body.child(
-                div()
-                    .id("update-notes-scroll")
-                    .max_h(px(240.0))
-                    .overflow_y_scroll()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(rgb(palette.canvas_bg))
-                    .border_1()
-                    .border_color(rgb(palette.border_color))
-                    .text_xs()
-                    .text_color(rgb(palette.text_primary))
-                    .child(info.notes.clone()),
-            );
+        let note_lines = updater::format_notes_for_ui(&info.notes);
+        if !note_lines.is_empty() {
+            let mut list = div()
+                .id("update-notes-scroll")
+                .max_h(px(240.0))
+                .overflow_y_scroll()
+                .p_3()
+                .rounded_lg()
+                .bg(rgb(palette.canvas_bg))
+                .border_1()
+                .border_color(rgb(palette.border_color))
+                .flex()
+                .flex_col()
+                .gap_1p5();
+            for (idx, (is_heading, text)) in note_lines.into_iter().enumerate() {
+                if is_heading {
+                    let mut h = div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.text_primary))
+                        .child(text);
+                    if idx > 0 {
+                        h = h.pt_1();
+                    }
+                    list = list.child(h);
+                } else {
+                    list = list.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(palette.text_muted))
+                            .child(text),
+                    );
+                }
+            }
+            body = body.child(list);
         }
 
         if self.update_downloading {
@@ -4371,6 +4524,39 @@ impl ViewRsApp {
             ThemeMode::Light => gpui::rgba(0x00000055),
         };
         let notes = updater::current_version_changelog();
+        let note_lines = updater::format_notes_for_ui(&notes);
+        let mut notes_box = div()
+            .id("whats-new-notes-scroll")
+            .max_h(px(260.0))
+            .overflow_y_scroll()
+            .p_3()
+            .rounded_lg()
+            .bg(rgb(palette.canvas_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .flex()
+            .flex_col()
+            .gap_1p5();
+        for (idx, (is_heading, text)) in note_lines.into_iter().enumerate() {
+            if is_heading {
+                let mut h = div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(palette.text_primary))
+                    .child(text);
+                if idx > 0 {
+                    h = h.pt_1();
+                }
+                notes_box = notes_box.child(h);
+            } else {
+                notes_box = notes_box.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.text_muted))
+                        .child(text),
+                );
+            }
+        }
 
         let card = div()
             .id("whats-new-card")
@@ -4421,20 +4607,7 @@ impl ViewRsApp {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .id("whats-new-notes-scroll")
-                    .max_h(px(260.0))
-                    .overflow_y_scroll()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(rgb(palette.canvas_bg))
-                    .border_1()
-                    .border_color(rgb(palette.border_color))
-                    .text_xs()
-                    .text_color(rgb(palette.text_primary))
-                    .child(notes),
-            )
+            .child(notes_box)
             .child(
                 div().flex().items_center().justify_end().pt_1().child(
                     div()
@@ -6174,7 +6347,7 @@ impl ViewRsApp {
         let theme = self.theme;
 
         #[cfg(target_os = "macos")]
-        let left_pad = if is_fullscreen { px(20.0) } else { px(76.0) };
+        let left_pad = if is_fullscreen { px(20.0) } else { px(88.0) };
         #[cfg(not(target_os = "macos"))]
         let left_pad = px(20.0);
 
@@ -6437,21 +6610,28 @@ impl ViewRsApp {
             .text_xs()
             .text_color(rgb(palette.text_primary))
             .child({
-                let mut left = div().flex().items_center().gap_3().min_w_0().child(
-                    div()
-                        .id("app-logo")
-                        .tooltip(build_tooltip("ViewRS", theme))
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(img("app-icon.png").w(px(20.0)).h(px(20.0)).flex_shrink_0()),
-                );
+                let mut left = div().flex().items_center().gap_3().min_w_0();
+                #[cfg(not(target_os = "macos"))]
+                {
+                    left = left.child(
+                        div()
+                            .id("app-logo")
+                            .tooltip(build_tooltip("ViewRS", theme))
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(img("app-icon.png").w(px(20.0)).h(px(20.0)).flex_shrink_0()),
+                    );
+                }
                 if let Some((file_name, meta_summary)) = active_meta {
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        left = left.child(toolbar_divider(palette));
+                    }
                     left = left
-                        .child(toolbar_divider(palette))
                         .child(
                             div()
                                 .id("titlebar-filename")
@@ -6479,6 +6659,16 @@ impl ViewRsApp {
                                 .flex_shrink_0()
                                 .child(meta_summary),
                         );
+                } else {
+                    #[cfg(target_os = "macos")]
+                    {
+                        left = left.child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(palette.text_primary))
+                                .child("ViewRS"),
+                        );
+                    }
                 }
                 left
             })
@@ -7972,13 +8162,14 @@ impl Render for ViewRsApp {
             self.viewport_size = new_size;
             if let Some(image) = self.current_image.as_ref() {
                 self.viewport.on_resize(
-                    image.width as f32,
-                    image.height as f32,
+                    image.orig_width as f32,
+                    image.orig_height as f32,
                     new_size.0,
                     new_size.1,
                 );
             }
         }
+        self.maybe_upgrade_proxy_to_full(window, cx);
 
         let mut canvas = div()
             .id("viewrs-root")
@@ -8154,12 +8345,14 @@ impl Render for ViewRsApp {
                     }
                 };
 
-            let draw_w = image.width as f32 * self.viewport.zoom();
-            let draw_h = image.height as f32 * self.viewport.zoom();
-            // 使用唯一键 (当前索引, 旋转次数) 避免 GPUI 复用未旋转的旧布局或纹理节点。
+            let draw_w = image.orig_width as f32 * self.viewport.zoom();
+            let draw_h = image.orig_height as f32 * self.viewport.zoom();
+            // 使用唯一键 (当前索引, 旋转次数, 代理/原图标志) 避免 GPUI 复用旧布局或纹理节点。
             let frame_id = (
                 "image-frame",
-                self.current_index.wrapping_mul(8) + usize::from(self.rotation_turns % 4),
+                self.current_index.wrapping_mul(8)
+                    + usize::from(self.rotation_turns % 4)
+                    + usize::from(!image.is_proxy) * 4,
             );
 
             let mut frame = div()

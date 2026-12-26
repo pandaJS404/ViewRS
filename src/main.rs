@@ -1,4 +1,4 @@
-//! ViewRS v0.2.31 — 极简跨平台 GPU 加速图片查看器入口。
+//! ViewRS v0.2.32 — 极简跨平台 GPU 加速图片查看器入口。
 
 // Windows Release 构建使用 GUI 子系统，避免双击启动时弹出空白控制台黑框。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -45,7 +45,7 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some("ViewRS".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(16.0), px(19.0))),
+                    traffic_light_position: Some(point(px(14.0), px(19.0))),
                 }),
                 ..Default::default()
             };
