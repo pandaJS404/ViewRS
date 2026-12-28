@@ -89,7 +89,8 @@
 | **Common raster formats** (JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA) | ✅ Built-in | ✅ |
 | **SVG / SVGZ & JPEG XL (`.jxl`)** | ✅ Built-in (`resvg` / `jxl-oxide`) | ⚠️ Partial / extension required |
 | **AVIF** | ⚠️ Optional (`--features avif`) | ⚠️ Extension required |
-| **HEIC / HEIF / LIVP / RAW / Video playback & editing** | ❌ Not yet | ✅ (some require extensions) |
+| **HEIC / HEIF (still photos)** | ⚠️ Optional (`--features heic`) | ⚠️ Extension required |
+| **LIVP / RAW / Video playback & editing** | ❌ Not yet | ✅ (some require extensions) |
 | **Animated GIF / WebP controls** | ✅ `Space` pause/resume + frame counter | ⚠️ Basic playback only |
 | **Free pan / cursor zoom / strict centering / natural-order folder scan** | ✅ | ⚠️ No natural-order guarantee |
 | **Transparency checkerboard / Dual theme** | ✅ (`T` / `L`) | ❌ |
@@ -152,6 +153,7 @@
 | SVG | `.svg`, `.svgz` | Default (`resvg`) | — |
 | JPEG XL | `.jxl` | Default (`jxl-oxide`) | — |
 | AVIF | `.avif` | `--features avif` (`image/avif`) | — |
+| HEIC / HEIF | `.heic`, `.heif` | `--features heic` (`heifer`, pure Rust) | ✅ |
 
 ## Download & Quick Start
 
@@ -230,6 +232,7 @@ cd ViewRS
 
 cargo run --release
 cargo build --release --features avif # SVG & JXL are enabled by default
+cargo build --release --features heic # iPhone photos, pure Rust, no libheif
 
 # Checks
 cargo fmt --check
