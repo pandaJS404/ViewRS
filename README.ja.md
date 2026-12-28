@@ -77,7 +77,8 @@
 | **基本フォーマット**（JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA） | ✅ 標準内蔵 | ✅ |
 | **SVG / SVGZ・JPEG XL（`.jxl`）** | ✅ 標準内蔵 | ⚠️ 一部拡張が必要 |
 | **AVIF** | ⚠️ オプション（`--features avif`） | ⚠️ 拡張が必要 |
-| **HEIC / HEIF / LIVP / RAW / 動画再生・編集** | ❌ 未対応 | ✅（一部拡張が必要） |
+| **HEIC / HEIF（静止画）** | ⚠️ オプション（`--features heic`） | ⚠️ 拡張が必要 |
+| **LIVP / RAW / 動画再生・編集** | ❌ 未対応 | ✅（一部拡張が必要） |
 | **アニメーション制御（GIF / WebP）** | ✅ `Space` 一時停止・進捗表示 | ⚠️ 基本再生のみ |
 | **透明市松模様 / ダーク・ライトテーマ** | ✅（`T` / `L`） | ❌ |
 | **EXIF 情報 / GPS 地図リンク** | ✅（`I` 遅延読込・OpenStreetMap） | ⚠️ 場所表示のみ |
@@ -94,7 +95,7 @@
 - **フォルダ自動スキャン**：単一画像の起動やドロップでも同じフォルダ内の画像を自然順（`img2.png < img10.png`）で自動読み込み。
 - **エッジツーエッジ表示と厳密中央揃え**：画面に余白なくフィットさせ、パン後に縮小すると各軸を厳密に `(0, 0)` へ戻します。
 - **省メモリ設計＆超高速デコード先読み**：`fast_image_resize` SIMD（AVX2 / SSE4.1 / NEON）による `2048px` 表示プロキシ（縮小後回転・RGB→BGRA 直接変換）、非同期ノンブロッキングデコード、ゼロ遅延 2 スレッド方向別先読み（前後 ±2 枚）、`5 枚 / 64 MiB` 回転状態付き LRU キャッシュ。
-- **マルチフォーマット対応**：JPEG / PNG / WebP / GIF / BMP / TIFF / ICO / QOI / PNM / TGA / **SVG**（`resvg`）/ **JPEG XL**（`jxl-oxide`）を標準内蔵（EXIF 向き補正対応）。任意の Cargo feature で `avif` に対応。
+- **マルチフォーマット対応**：JPEG / PNG / WebP / GIF / BMP / TIFF / ICO / QOI / PNM / TGA / **SVG**（`resvg`）/ **JPEG XL**（`jxl-oxide`）を標準内蔵（EXIF 向き補正対応）。任意の Cargo feature で `avif` / `heic` に対応。
 - **アニメーション再生（`Space`）**：GIF / WebP アニメーションのフレーム再生・一時停止、下部バーのフレーム進捗表示（`1/N`）、回転後も再生継続に対応。
 - **EXIF・GPS 地図リンク・AI 生成メタデータ（`I` / `Alt+Enter`）**：遅延読み込みでカメラ情報のほか、**GPS 座標／高度** と **地図を開く ↗** ボタン（OpenStreetMap）、PNG `tEXt` / `zTXt` / `iTXt`・EXIF `UserComment`・XMP の **AI プロンプト情報**（SD / Forge / NovelAI / ComfyUI / SwarmUI / Midjourney 等）とコピーボタンを表示。
 - **内蔵モダン印刷プレビュー＆一括印刷（`Ctrl/Cmd+P`）**：実プリンター一覧、**現在の画像 / すべて / 個別選択**の一括印刷とページ送りプレビュー（`‹ 1 / N ›`）、**自動（ページ単位で最適向き）/ 縦 / 横**、`A4` / `A3` / `Letter`、フィット（既定・切り抜きなし）/ ページ充填、余白、部数に対応。単一の複数ページ印刷ジョブとして `.NET PrintDocument` / CUPS `lp` へ送信。
@@ -150,6 +151,7 @@ cd ViewRS
 rustup update stable
 cargo run --release
 cargo build --release --features avif
+cargo build --release --features heic
 ```
 
 Linux（Ubuntu / Debian）の事前パッケージは [`README.en.md`](README.en.md) を参照してください。
