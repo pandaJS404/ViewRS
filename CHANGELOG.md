@@ -2,6 +2,11 @@
 
 All notable changes to ViewRS are documented in this file.
 
+## [Unreleased]
+
+### 新增功能
+- **可选 HEIC / HEIF 静态图支持**：使用 `--features heic` 构建即可查看、复制、打印与转换 iPhone 照片；基于纯 Rust 的 `heifer`，不依赖 `libheif` 或系统扩展，默认构建不受影响（#15）
+
 ## [v0.2.36] - 2026-12-27
 
 ### 新增功能
