@@ -32,6 +32,10 @@ fn is_supported_ext_str(ext: &str) -> bool {
     if ext.eq_ignore_ascii_case("avif") {
         return true;
     }
+    #[cfg(feature = "heic")]
+    if ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif") {
+        return true;
+    }
     false
 }
 
@@ -77,6 +81,11 @@ pub fn supported_extensions() -> Vec<&'static str> {
     #[cfg(feature = "avif")]
     {
         exts.push("avif");
+    }
+    #[cfg(feature = "heic")]
+    {
+        exts.push("heic");
+        exts.push("heif");
     }
     exts
 }
