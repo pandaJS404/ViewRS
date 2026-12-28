@@ -91,7 +91,8 @@
 | **基础光栅格式**（JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA） | ✅ 原生内置 | ✅ |
 | **SVG / SVGZ 与 JPEG XL（`.jxl`）** | ✅ 默认内置（`resvg` / `jxl-oxide`） | ⚠️ 部分需扩展或不支持 |
 | **AVIF** | ⚠️ 可选编译（`--features avif`） | ⚠️ 需系统扩展 |
-| **HEIC / HEIF / LIVP / RAW / 视频播放与剪辑** | ❌ 暂未支持 | ✅（部分需扩展） |
+| **HEIC / HEIF（静态图）** | ⚠️ 可选编译（`--features heic`） | ⚠️ 需系统扩展 |
+| **LIVP / RAW / 视频播放与剪辑** | ❌ 暂未支持 | ✅（部分需扩展） |
 | **动图播放控制（GIF / WebP）** | ✅ `Space` 暂停/继续 + 帧进度 | ⚠️ 仅基础播放 |
 | **自由拖拽平移 / 光标缩放 / 严格居中 / 自然序翻图** | ✅ | ⚠️ 无严格自然序保证 |
 | **透明棋盘格背景 / 深浅双主题** | ✅（`T` / `L`） | ❌ |
@@ -163,6 +164,7 @@
 | SVG | `.svg`, `.svgz` | 默认内置（基于 `resvg`） | — |
 | JPEG XL | `.jxl` | 默认内置（基于 `jxl-oxide`） | — |
 | AVIF | `.avif` | `--features avif`（基于 `image/avif`） | — |
+| HEIC / HEIF | `.heic`, `.heif` | `--features heic`（基于 `heifer`，纯 Rust） | ✅ |
 
 ## 下载与快速上手
 
@@ -278,6 +280,9 @@ cargo run --release -- "C:\Pictures\album"
 
 # 可选：启用 AVIF 解码（SVG 与 JPEG XL 已默认内置）
 cargo build --release --features avif
+
+# 可选：启用 HEIC / HEIF 解码（iPhone 照片，纯 Rust，无需 libheif）
+cargo build --release --features heic
 ```
 
 ### 本地开发检查
@@ -366,6 +371,12 @@ cargo build --release
 <summary><b>为什么打不开 <code>.avif</code>？</b></summary>
 
 `SVG` 与 `JPEG XL` 已默认内置；为避免在部分平台上引入额外依赖链，`AVIF` 作为可选 Cargo feature 提供。从源码构建时加上 `--features avif` 即可启用。
+</details>
+
+<details>
+<summary><b>为什么打不开 <code>.heic</code>？</b></summary>
+
+`HEIC` 作为可选 Cargo feature 提供：从源码构建时加上 `--features heic` 即可查看 iPhone 静态照片（解码器为纯 Rust，不依赖 `libheif` 或系统扩展）。HEVC 受专利保护，分发启用该 feature 的构建前请自行评估所在地区的专利许可。
 </details>
 
 ## 相关文档与参与贡献
