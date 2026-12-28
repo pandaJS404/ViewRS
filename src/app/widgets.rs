@@ -381,7 +381,7 @@ pub(super) fn assoc_icon_style(
             if dark { 0x382c1a } else { 0xfef7e0 },
             if dark { 0xfdd663 } else { 0xb06000 },
         ),
-        "jxl" | "avif" => (
+        "jxl" | "avif" | "heic" | "heif" => (
             "icons/images.svg",
             if dark { 0x1a3338 } else { 0xe4f7fb },
             if dark { 0x78d9ec } else { 0x007b83 },
