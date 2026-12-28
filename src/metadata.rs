@@ -912,6 +912,13 @@ mod tests {
     }
 
     #[test]
+    fn reads_camera_info_from_heic_container() {
+        let heic = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rotated.heic");
+        let exif = read_exif(&heic).expect("exif in heic");
+        assert_eq!(exif_text(&exif, Tag::Make).as_deref(), Some("ViewRS"));
+    }
+
+    #[test]
     fn parses_a1111_png_text_chunk() {
         let payload = b"parameters\0masterpiece, alpine lake\nNegative prompt: blurry, lowres\nSteps: 28, Sampler: DPM++ 2M, CFG scale: 7, Seed: 42";
         let png = make_png_with_text(b"tEXt", payload);
