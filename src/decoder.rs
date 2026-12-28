@@ -1,7 +1,7 @@
 //! 多格式图片解码管线（Clean-Room 设计参考 `woelper/oculante`，不含任何 GPL 资源）。
 //!
 //! 默认使用 `image` crate 解码主流光栅格式并自动应用 EXIF 方向校正；
-//! `svg`（`resvg`）与 `jxl`（`jxl-oxide`）通过 Cargo optional feature 独立启用。
+//! `svg`（`resvg`）、`jxl`（`jxl-oxide`）与 `heic`（`heifer`）通过 Cargo optional feature 独立启用。
 
 use std::fs;
 use std::io::Cursor;
@@ -35,7 +35,10 @@ pub enum DecodeError {
     #[error("解码图片失败：{0}")]
     Image(#[from] image::ImageError),
     /// 当前构建未启用该可选格式 feature。
-    #[cfg_attr(all(feature = "svg", feature = "jxl"), allow(dead_code))]
+    #[cfg_attr(
+        all(feature = "svg", feature = "jxl", feature = "heic"),
+        allow(dead_code)
+    )]
     #[error("当前构建未启用 {format} 格式支持，请使用 `--features {feature}` 重新编译")]
     FeatureDisabled {
         /// 格式名称。
@@ -44,7 +47,10 @@ pub enum DecodeError {
         feature: &'static str,
     },
     /// 可选解码器内部错误。
-    #[cfg_attr(not(any(feature = "svg", feature = "jxl")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "svg", feature = "jxl", feature = "heic")),
+        allow(dead_code)
+    )]
     #[error("{format} 解码失败：{message}")]
     OptionalDecoder {
         /// 格式名称。
@@ -318,6 +324,11 @@ fn decode_file_with_limit(
                 // 部分文件后缀为 `.jxl` 但实际内容为 JPG/PNG/WebP；尝试按真实文件头回退解码。
                 decode_raster(path, &ext, proxy_max_edge).or(Err(jxl_err))
             }
+        },
+        "heic" | "heif" => match decode_heic(path, proxy_max_edge) {
+            Ok(img) => Ok(img),
+            // 传输工具常把已转为 JPG 的照片保留 `.heic` 后缀；同样按真实文件头回退解码。
+            Err(heic_err) => decode_raster(path, &ext, proxy_max_edge).or(Err(heic_err)),
         },
         _ => decode_raster(path, &ext, proxy_max_edge),
     }
@@ -719,6 +730,54 @@ fn decode_jxl(_path: &Path, _proxy_max_edge: Option<u32>) -> Result<DecodedImage
     })
 }
 
+/// 解码 HEIC / HEIF 主图并转换为 sRGB（iPhone 照片多为 Display P3）。
+///
+/// 容器内的旋转与镜像已由 `heifer` 应用，EXIF 方向仅供参考，不可再次旋转。
+/// 超过 `proxy_max_edge` 的网格图直接解码到缩小后的缓冲区，不展开整张原图。
+#[cfg(feature = "heic")]
+fn decode_heic(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, DecodeError> {
+    let heic_err = |err: heifer::Error| DecodeError::OptionalDecoder {
+        format: "HEIC",
+        message: err.to_string(),
+    };
+    let bytes = fs::read(path)?;
+    let info = heifer::read_info(&bytes).map_err(heic_err)?;
+    // 无法转换的 ICC 配置按原始颜色显示，而不是拒绝打开。
+    let options = heifer::Options::new().with_fallback_to_coded_color(true);
+    let limit = proxy_max_edge.filter(|&edge| info.width.max(info.height) > edge.max(1));
+    let image = match limit {
+        Some(edge) => {
+            let edge = edge.max(1);
+            let preview = heifer::PreviewOptions::new(edge, edge).with_decode_options(options);
+            heifer::decode_preview_rgba8(&bytes, &preview)
+        }
+        None => heifer::decode_srgb_rgba8(&bytes, &options),
+    }
+    .map_err(heic_err)?;
+    drop(bytes);
+
+    let rgba = RgbaImage::from_raw(image.width, image.height, image.data).ok_or_else(|| {
+        DecodeError::OptionalDecoder {
+            format: "HEIC",
+            message: "HEIC 像素缓冲区尺寸不匹配".to_owned(),
+        }
+    })?;
+    Ok(DecodedImage {
+        orig_width: info.width,
+        orig_height: info.height,
+        is_proxy: limit.is_some(),
+        ..DecodedImage::from_rgba(rgba, "HEIC".to_owned())
+    })
+}
+
+#[cfg(not(feature = "heic"))]
+fn decode_heic(_path: &Path, _proxy_max_edge: Option<u32>) -> Result<DecodedImage, DecodeError> {
+    Err(DecodeError::FeatureDisabled {
+        format: "HEIC",
+        feature: "heic",
+    })
+}
+
 /// 计算等比缩放至最长边不超过 `max_edge` 后的目标像素尺寸。
 #[inline]
 fn fit_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
@@ -1057,6 +1116,78 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!((img.width, img.height), (12, 8));
         assert_eq!(img.format_label, "PNG");
+    }
+
+    /// 手绘四色块测试图：横向存储 2400×1600，容器要求旋转，且 EXIF 方向同为 6（与 iPhone 相同）。
+    #[cfg(feature = "heic")]
+    const ROTATED_HEIC: &[u8] = include_bytes!("../tests/fixtures/rotated.heic");
+
+    #[cfg(feature = "heic")]
+    fn assert_upright_quadrants(img: &DecodedImage) {
+        let rgba = img.to_rgba_image();
+        let (w, h) = (img.width, img.height);
+        for (x, y, expected) in [
+            (w / 4, h / 4, [40, 70, 200]),
+            (w * 3 / 4, h / 4, [200, 40, 40]),
+            (w / 4, h * 3 / 4, [230, 200, 60]),
+            (w * 3 / 4, h * 3 / 4, [40, 160, 60]),
+        ] {
+            let got = rgba.get_pixel(x, y).0;
+            for (g, e) in got.iter().zip(expected) {
+                assert!(g.abs_diff(e) <= 6, "({x},{y}): {got:?} != {expected:?}");
+            }
+            assert_eq!(got[3], 255);
+        }
+    }
+
+    #[cfg(feature = "heic")]
+    #[test]
+    fn decodes_heic_upright_once_in_proxy_and_full_size() {
+        let dir = std::env::temp_dir().join(format!("viewrs-heic-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("IMG_0001.HEIC");
+        fs::write(&path, ROTATED_HEIC).expect("write heic");
+        let proxy = decode_file(&path).expect("decode heic proxy");
+        let full = decode_file_full(&path).expect("decode heic full");
+        let thumb = decode_thumbnail_file(&path, 160).expect("decode heic thumbnail");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!((proxy.orig_width, proxy.orig_height), (1600, 2400));
+        assert!(proxy.is_proxy);
+        assert_eq!(proxy.width.max(proxy.height), DISPLAY_PROXY_MAX_EDGE);
+        assert_eq!(proxy.format_label, "HEIC");
+        assert_upright_quadrants(&proxy);
+
+        assert_eq!((full.width, full.height), (1600, 2400));
+        assert_eq!((full.orig_width, full.orig_height), (1600, 2400));
+        assert!(!full.is_proxy);
+        assert_upright_quadrants(&full);
+
+        let size = thumb.size(0);
+        assert_eq!((size.width.0, size.height.0), (107, 160));
+    }
+
+    #[cfg(feature = "heic")]
+    #[test]
+    fn misnamed_heic_falls_back_and_damaged_heic_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("viewrs-heic-fb-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let fake = dir.join("fake.heic");
+        RgbImage::from_pixel(12, 8, image::Rgb([20, 120, 220]))
+            .save_with_format(&fake, ImageFormat::Jpeg)
+            .expect("write jpeg with .heic ext");
+        let cut = dir.join("cut.heic");
+        fs::write(&cut, &ROTATED_HEIC[..ROTATED_HEIC.len() / 2]).expect("write cut heic");
+        let img = decode_file(&fake);
+        let err = decode_file(&cut);
+        let _ = fs::remove_dir_all(&dir);
+        let img = img.expect("fallback decode misnamed heic");
+        assert_eq!((img.width, img.height), (12, 8));
+        assert_eq!(img.format_label, "JPEG");
+        assert!(matches!(
+            err,
+            Err(DecodeError::OptionalDecoder { format: "HEIC", .. })
+        ));
     }
 
     #[test]
