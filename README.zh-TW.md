@@ -86,7 +86,8 @@
 | **常見點陣格式**（JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA） | ✅ 原生內建 | ✅ |
 | **SVG / SVGZ 與 JPEG XL（`.jxl`）** | ✅ 預設內建 | ⚠️ 需擴充或不支援 |
 | **AVIF** | ⚠️ 可選編譯（`--features avif`） | ⚠️ 需系統擴充 |
-| **HEIC / HEIF / LIVP / RAW / 影片播放** | ❌ 暫未支援 | ✅（部分需擴充） |
+| **HEIC / HEIF（靜態圖）** | ⚠️ 可選編譯（`--features heic`） | ⚠️ 需系統擴充 |
+| **LIVP / RAW / 影片播放** | ❌ 暫未支援 | ✅（部分需擴充） |
 | **動圖播放控制（GIF / WebP）** | ✅ `Space` 暫停/繼續 + 影格進度 | ⚠️ 僅基礎播放 |
 | **EXIF / GPS 地圖連結 / AI 生成參數解析與複製** | ✅（SD / ComfyUI / NovelAI / MJ 等） | ❌ |
 | **輕量編輯（裁切 / 翻轉 / 旋轉 / 調色 / 灰階 / 反色）** | ✅（`Ctrl+E`，可選存副本或覆蓋原圖） | ✅ |
@@ -142,6 +143,7 @@ cd ViewRS
 rustup update stable
 cargo run --release
 cargo build --release --features avif
+cargo build --release --features heic
 ```
 
 完整系統相依套件說明請參考 [README.md](README.md) 或 [README.en.md](README.en.md)。
