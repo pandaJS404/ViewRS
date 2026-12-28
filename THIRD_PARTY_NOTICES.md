@@ -20,6 +20,7 @@ ViewRS 自身源码使用 **MIT License**（见根目录 `LICENSE`）。
 | `log` / `env_logger` | 日志接口与实现 | MIT / Apache-2.0 | <https://github.com/rust-lang/log> |
 | `resvg`（默认启用 feature `svg`） | SVG / SVGZ 矢量图光栅化 | MPL-2.0 | <https://github.com/linebender/resvg> |
 | `jxl-oxide`（默认启用 feature `jxl`） | JPEG XL (`.jxl`) 解码 | MIT / Apache-2.0 | <https://github.com/tirr-c/jxl-oxide> |
+| `heifer`（可选 feature `heic`，默认关闭） | HEIC / HEIF 静态图解码 | MIT / Apache-2.0 | <https://github.com/HarpeLm/Heifer> |
 | `winresource`（Windows 构建依赖） | 嵌入 `.exe` 图标与版本资源 | MIT | <https://github.com/BenjaminRi/winresource> |
 
 ## 架构参考项目（Clean-Room 独立实现）
