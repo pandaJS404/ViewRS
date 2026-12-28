@@ -60,7 +60,7 @@ Select-String -Path "src\*.rs" -Pattern "unwrap\("
 | `src/assets.rs` | - `ICON_ENTRIES` 通过 `include_bytes!` 内嵌全部 **25** 个 Lucide 24×24 SVG 与 `("app-icon.png", include_bytes!("../assets/icon.png"))`。 |
 | `packaging/windows/ViewRS.iss` | - 固定 `PrivilegesRequired=lowest`（**禁止**加回 `PrivilegesRequiredOverridesAllowed=dialog`），与 `ViewRS.wxs`（`InstallScope="perUser"`）保持一致，防止出现管理员/当前用户双份安装。 |
 | `build.rs` | - 仅在 `cfg(windows)` 构建时调用 `winresource` 将 `assets/icon.ico`（七帧 32-bit 透明底）嵌入 `viewrs.exe`。 |
-| `Cargo.toml` | - `gpui = "=0.3.0"` 与 `gpui_platform = "=0.3.0"` 精确锁定版本；`default = ["svg", "jxl"]`。<br>- `license = "MIT"` 与根目录 `LICENSE` 保持一致。 |
+| `Cargo.toml` | - `gpui = "=0.3.0"` 与 `gpui_platform = "=0.3.0"` 精确锁定版本；`default = ["svg", "jxl"]`，`avif` / `heic` 保持可选。<br>- `license = "MIT"` 与根目录 `LICENSE` 保持一致。 |
 | `LICENSE` | - 标准 OSI **MIT License** 原文。 |
 
 ---
