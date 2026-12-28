@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, img, px, rgb, svg,
+    StatefulInteractiveElement, Styled, Window, div, img, px, rgb, svg,
 };
 
 use super::ViewRsApp;
@@ -13,7 +13,7 @@ use super::theme::{SettingsTab, ThemeMode, ThemePalette};
 use crate::associations;
 use crate::i18n::Locale;
 use crate::metadata::open_map_url;
-use crate::settings::{self, AppSettings};
+use crate::settings::{self, AppSettings, SortField};
 use crate::updater;
 
 impl ViewRsApp {
@@ -290,7 +290,140 @@ impl ViewRsApp {
 
     pub(super) fn close_assoc_dialog(&mut self, cx: &mut Context<Self>) {
         self.show_assoc_dialog = false;
+        self.show_sort_dropdown = false;
         cx.notify();
+    }
+
+    /// 切换目录排序字段或升降序，并立即对当前已加载图片列表原地重排。
+    pub(super) fn apply_sort_setting(
+        &mut self,
+        field: SortField,
+        ascending: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.sort_field == field && self.settings.sort_ascending == ascending {
+            return;
+        }
+        self.settings.sort_field = field;
+        self.settings.sort_ascending = ascending;
+        if self.files.len() >= 2 {
+            let current_path = self.files.get(self.current_index).cloned();
+            crate::scanner::sort_paths(&mut self.files, field, ascending);
+            if let Some(target) = current_path
+                && let Some(new_idx) = self.files.iter().position(|p| p == &target)
+            {
+                self.current_index = new_idx;
+                self.filmstrip_anim_pos = new_idx as f32;
+                self.filmstrip_anim_vel = 0.0;
+                self.filmstrip_anim_last_tick = None;
+            }
+            self.trigger_directional_preload();
+            if self.show_filmstrip {
+                self.thumb_loader.schedule(&self.files, self.current_index);
+                self.start_thumb_watcher(window, cx);
+            }
+        }
+        self.persist_settings();
+        cx.notify();
+    }
+
+    fn render_sort_dropdown_popover(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let locale = self.locale();
+        let current_field = self.settings.sort_field;
+        let is_dark = self.theme == ThemeMode::Dark;
+        let menu_bg = if is_dark { 0x1e2024 } else { 0xffffff };
+        let selected_bg = if is_dark { 0x2c3444 } else { 0xeef3fb };
+
+        let mut list = div()
+            .id("sort-dropdown-popover")
+            .absolute()
+            .top(px(226.0))
+            .right(px(107.0))
+            .w(px(120.0))
+            .p_1()
+            .rounded_lg()
+            .bg(rgb(menu_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        const FIELDS: [SortField; 5] = [
+            SortField::Name,
+            SortField::Modified,
+            SortField::Created,
+            SortField::Size,
+            SortField::Extension,
+        ];
+        for (idx, field) in FIELDS.into_iter().enumerate() {
+            let selected = current_field == field;
+            let mut item = div()
+                .id(("sort-popover-item", idx))
+                .w_full()
+                .h(px(30.0))
+                .px_2p5()
+                .rounded_md()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .bg(rgb(if selected { selected_bg } else { menu_bg }))
+                .hover(move |s| {
+                    s.bg(rgb(if selected {
+                        selected_bg
+                    } else {
+                        palette.hover_bg
+                    }))
+                })
+                .text_xs()
+                .font_weight(if selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if selected {
+                    palette.accent
+                } else {
+                    palette.text_primary
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.apply_sort_setting(field, this.settings.sort_ascending, window, cx);
+                    this.show_sort_dropdown = false;
+                    cx.notify();
+                }))
+                .child(field.label(locale));
+            if selected {
+                item = item.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(palette.accent))
+                        .child("✓"),
+                );
+            }
+            list = list.child(item);
+        }
+
+        div()
+            .id("sort-dropdown-overlay")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_sort_dropdown = false;
+                    cx.notify();
+                }),
+            )
+            .child(list)
     }
 
     pub(super) fn refresh_associations(&mut self, cx: &mut Context<Self>) {
@@ -535,6 +668,7 @@ impl ViewRsApp {
                 .justify_between()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_tab = tab;
+                    this.show_sort_dropdown = false;
                     if tab == SettingsTab::Associations {
                         this.ensure_assoc_cache_loaded(cx);
                     }
@@ -684,7 +818,8 @@ impl ViewRsApp {
             }
         };
 
-        let right_pane = div()
+        let mut right_pane = div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -730,6 +865,10 @@ impl ViewRsApp {
                     ),
             )
             .child(content);
+
+        if self.show_sort_dropdown && active_tab == SettingsTab::Browsing {
+            right_pane = right_pane.child(self.render_sort_dropdown_popover(palette, cx));
+        }
 
         let panel = div()
             .id("assoc-dialog-panel")

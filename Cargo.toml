@@ -1,6 +1,6 @@
 [package]
 name = "viewrs"
-version = "0.2.36"
+version = "0.2.37"
 edition = "2024"
 license = "MIT"
 description = "Fast, minimalist GPU-accelerated cross-platform image viewer built with Rust & GPUI. SVG/JXL, GIF/WebP, EXIF/GPS/AI metadata, light editor, batch convert & print."

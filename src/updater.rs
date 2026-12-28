@@ -1,6 +1,7 @@
 //! 内置自动更新检查与 Windows 一键静默升级模块（零新增 Cargo 依赖）。
 //!
-//! - 通过系统自带 `curl`（原生 TLS、零 shell 字符串拼接）请求 GitHub Releases API。
+//! - 通过系统自带 `curl`（原生 TLS、零 shell 字符串拼接）优先请求 Cloudflare 边缘缓存更新源，
+//!   不可达或解析失败时自动回退至 GitHub Releases（重定向探测 + API / `CHANGELOG.md`）。
 //! - 内置纯 Rust FIPS 180-4 SHA-256 实现，升级包在启动前强制校验 `.sha256`。
 //! - Windows 安装版通过 Inno Setup `/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /CURRENTUSER /AUTOUPDATE`
 //!   实现覆盖升级并自动重启；macOS / Linux 校验或引导打开对应 Release 下载页面。
@@ -1233,6 +1234,14 @@ mod tests {
                 {
                     "name": "ViewRS-v0.2.15-macos-arm64.dmg.sha256",
                     "browser_download_url": "https://github.com/pandaJS404/ViewRS/releases/download/v0.2.15/ViewRS-v0.2.15-macos-arm64.dmg.sha256"
+                },
+                {
+                    "name": "ViewRS-v0.2.15-macos-x64.dmg",
+                    "browser_download_url": "https://github.com/pandaJS404/ViewRS/releases/download/v0.2.15/ViewRS-v0.2.15-macos-x64.dmg"
+                },
+                {
+                    "name": "ViewRS-v0.2.15-macos-x64.dmg.sha256",
+                    "browser_download_url": "https://github.com/pandaJS404/ViewRS/releases/download/v0.2.15/ViewRS-v0.2.15-macos-x64.dmg.sha256"
                 },
                 {
                     "name": "ViewRS-v0.2.15-linux-x64.deb",

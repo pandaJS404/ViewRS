@@ -132,6 +132,7 @@ pub struct ViewRsApp {
     editor_crop_drag: Option<CropDragMode>,
     editor_saving: bool,
     show_assoc_dialog: bool,
+    show_sort_dropdown: bool,
     assoc_loading: bool,
     assoc_applying: bool,
     assoc_items: Vec<ExtensionStatus>,
@@ -283,6 +284,7 @@ impl ViewRsApp {
             editor_crop_drag: None,
             editor_saving: false,
             show_assoc_dialog: false,
+            show_sort_dropdown: false,
             assoc_loading: false,
             assoc_applying: false,
             assoc_items: Vec::new(),
@@ -354,10 +356,12 @@ impl ViewRsApp {
             self.mark_active();
             self.load_current_image(true, None, cx);
 
-            // 2) 错峰后台扫描：异步枚举并自然序排序同目录全部图片，完成后无缝补全列表。
-            let scan_task = cx
-                .background_executor()
-                .spawn(async move { scanner::scan_directory(&target_path) });
+            // 2) 错峰后台扫描：异步枚举并按用户设置排序同目录全部图片，完成后无缝补全列表。
+            let sort_field = self.settings.sort_field;
+            let sort_ascending = self.settings.sort_ascending;
+            let scan_task = cx.background_executor().spawn(async move {
+                scanner::scan_directory_sorted(&target_path, sort_field, sort_ascending)
+            });
             cx.spawn_in(window, async move |this, cx| {
                 let result = scan_task.await;
                 let _ = this.update_in(cx, |app, window, cx| {
@@ -392,9 +396,11 @@ impl ViewRsApp {
         // 打开文件夹：后台异步扫描，防止超大目录卡住窗口主线程。
         self.clear_toast(cx);
         self.mark_active();
-        let scan_task = cx
-            .background_executor()
-            .spawn(async move { scanner::scan_directory(&target_path) });
+        let sort_field = self.settings.sort_field;
+        let sort_ascending = self.settings.sort_ascending;
+        let scan_task = cx.background_executor().spawn(async move {
+            scanner::scan_directory_sorted(&target_path, sort_field, sort_ascending)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = scan_task.await;
             let _ = this.update_in(cx, |app, window, cx| {

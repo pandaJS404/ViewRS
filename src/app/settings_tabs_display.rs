@@ -1050,6 +1050,192 @@ impl ViewRsApp {
                                     .flex()
                                     .items_center()
                                     .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2p5()
+                                            .flex_shrink_0()
+                                            .child(
+                                                svg()
+                                                    .path("icons/images.svg")
+                                                    .size(px(15.0))
+                                                    .text_color(rgb(palette.text_muted)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .child(locale.pick(
+                                                        "排序方式",
+                                                        "排序方式",
+                                                        "Sort Order",
+                                                        "並び順",
+                                                    )),
+                                            ),
+                                    )
+                                    .child({
+                                        let current_field = self.settings.sort_field;
+                                        let is_asc = self.settings.sort_ascending;
+                                        let dropdown_open = self.show_sort_dropdown;
+                                        let trigger_arrow =
+                                            if dropdown_open { "▴" } else { "▾" };
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .id("settings-sort-dropdown-btn")
+                                                    .h(px(28.0))
+                                                    .w(px(120.0))
+                                                    .px_3()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .bg(rgb(if dropdown_open {
+                                                        palette.active_bg
+                                                    } else {
+                                                        palette.canvas_bg
+                                                    }))
+                                                    .border_1()
+                                                    .border_color(rgb(if dropdown_open {
+                                                        palette.accent
+                                                    } else {
+                                                        palette.border_color
+                                                    }))
+                                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(if dropdown_open {
+                                                        palette.accent
+                                                    } else {
+                                                        palette.text_primary
+                                                    }))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.show_sort_dropdown =
+                                                            !this.show_sort_dropdown;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(current_field.label(locale))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(if dropdown_open {
+                                                                palette.accent
+                                                            } else {
+                                                                palette.text_muted
+                                                            }))
+                                                            .child(trigger_arrow),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .p(px(2.0))
+                                                    .rounded_lg()
+                                                    .bg(rgb(palette.canvas_bg))
+                                                    .border_1()
+                                                    .border_color(rgb(palette.border_color))
+                                                    .child(
+                                                        div()
+                                                            .id("settings-sort-asc")
+                                                            .w(px(26.0))
+                                                            .h(px(22.0))
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .bg(rgb(if is_asc {
+                                                                palette.active_bg
+                                                            } else {
+                                                                palette.canvas_bg
+                                                            }))
+                                                            .text_xs()
+                                                            .font_weight(if is_asc {
+                                                                FontWeight::BOLD
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            })
+                                                            .text_color(rgb(if is_asc {
+                                                                palette.accent
+                                                            } else {
+                                                                palette.text_muted
+                                                            }))
+                                                            .hover(move |s| {
+                                                                s.bg(rgb(palette.hover_bg))
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.apply_sort_setting(
+                                                                        this.settings.sort_field,
+                                                                        true,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child("↑"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("settings-sort-desc")
+                                                            .w(px(26.0))
+                                                            .h(px(22.0))
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .bg(rgb(if !is_asc {
+                                                                palette.active_bg
+                                                            } else {
+                                                                palette.canvas_bg
+                                                            }))
+                                                            .text_xs()
+                                                            .font_weight(if !is_asc {
+                                                                FontWeight::BOLD
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            })
+                                                            .text_color(rgb(if !is_asc {
+                                                                palette.accent
+                                                            } else {
+                                                                palette.text_muted
+                                                            }))
+                                                            .hover(move |s| {
+                                                                s.bg(rgb(palette.hover_bg))
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.apply_sort_setting(
+                                                                        this.settings.sort_field,
+                                                                        false,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child("↓"),
+                                                    ),
+                                            )
+                                    }),
+                            )
+                            .child(cell_divider())
+                            .child(
+                                div()
+                                    .h(px(48.0))
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
                                     .child(
                                         div()
                                             .flex()

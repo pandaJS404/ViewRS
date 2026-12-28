@@ -1,12 +1,15 @@
-//! 目录扫描与自然序排序模块。
+//! 目录扫描与排序模块。
 //!
-//! 扫描指定图片所在目录中的全部受支持图片，并按人类直觉的自然顺序排序
-//! （例如 `img2.png` 排在 `img10.png` 之前）。
+//! 扫描指定图片所在目录中的全部受支持图片，并支持按自然序（默认，例如 `img2.png`
+//! 排在 `img10.png` 之前）、修改日期、创建日期、文件大小或扩展名进行升/降序排列。
 
 use std::cmp::Ordering;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::settings::SortField;
 
 /// 默认启用的光栅图片扩展名（小写，不含前导点）。
 const BASE_EXTENSIONS: &[&str] = &[
@@ -91,14 +94,25 @@ pub fn supported_extensions() -> Vec<&'static str> {
 }
 
 /// 扫描 `target_path` 所在目录（或其自身，若为目录）中的全部受支持图片，
-/// 并按自然序返回列表与 `target_path` 对应的索引。
+/// 并按默认自然序返回列表与 `target_path` 对应的索引。
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn scan_directory(target_path: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
+    scan_directory_sorted(target_path, SortField::Name, true)
+}
+
+/// 扫描 `target_path` 所在目录（或其自身，若为目录）中的全部受支持图片，
+/// 并按指定 `sort_field` 与 `ascending` 返回列表与 `target_path` 对应的索引。
 ///
 /// 针对数万文件超大目录做了关键热路径优化：
 /// 1. 先按文件名后缀过滤（零堆分配、不构造非图片 `PathBuf`）；
 /// 2. 直接读取 `DirEntry::file_type()`（Windows `FindNextFileW` 已附带属性），避免数万次额外磁盘 `stat`；
-/// 3. 同目录定位目标索引优先按文件名直接比对，避免数万次 `fs::canonicalize` 内核调用；
-/// 4. 零堆分配自然序切片比对 + `sort_unstable_by`。
-pub fn scan_directory(target_path: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
+/// 3. 默认名称/扩展名排序不读取文件元数据；时间/大小排序每文件仅读取一次 `fs::metadata()`；
+/// 4. 同目录定位目标索引优先按文件名直接比对，避免数万次 `fs::canonicalize` 内核调用。
+pub fn scan_directory_sorted(
+    target_path: &Path,
+    sort_field: SortField,
+    ascending: bool,
+) -> io::Result<(Vec<PathBuf>, usize)> {
     let target_is_dir = target_path.is_dir();
     let dir = if target_is_dir {
         target_path
@@ -124,11 +138,7 @@ pub fn scan_directory(target_path: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
         }
     }
 
-    entries.sort_unstable_by(|a, b| {
-        let name_a = a.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-        let name_b = b.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-        natural_cmp(name_a, name_b)
-    });
+    sort_paths(&mut entries, sort_field, ascending);
 
     if entries.is_empty() && !target_is_dir && target_path.is_file() {
         return Ok((vec![target_path.to_path_buf()], 0));
@@ -140,6 +150,88 @@ pub fn scan_directory(target_path: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
 
     let index = find_target_index(&entries, target_path).unwrap_or(0);
     Ok((entries, index))
+}
+
+/// 对已枚举的图片路径列表按指定字段与方向原地排序。
+///
+/// 时间/大小排序会预先一次性收集元数据，避免比较器内重复系统调用；
+/// 主键相同或无法读取时回退到文件名自然序（不可读项始终排末尾），确保结果稳定确定。
+pub fn sort_paths(entries: &mut Vec<PathBuf>, sort_field: SortField, ascending: bool) {
+    match sort_field {
+        SortField::Name => {
+            entries.sort_unstable_by(|a, b| {
+                let ord = compare_names(a, b);
+                if ascending { ord } else { ord.reverse() }
+            });
+        }
+        SortField::Extension => {
+            entries.sort_unstable_by(|a, b| {
+                let ext_a = a.extension().and_then(|s| s.to_str()).unwrap_or_default();
+                let ext_b = b.extension().and_then(|s| s.to_str()).unwrap_or_default();
+                let ord = natural_cmp(ext_a, ext_b);
+                let ord = if ascending { ord } else { ord.reverse() };
+                ord.then_with(|| compare_names(a, b))
+            });
+        }
+        SortField::Modified | SortField::Created => {
+            let use_created = sort_field == SortField::Created;
+            let mut keyed: Vec<(PathBuf, Option<SystemTime>)> = entries
+                .drain(..)
+                .map(|path| {
+                    let ts = fs::metadata(&path)
+                        .and_then(|m| {
+                            if use_created {
+                                m.created()
+                            } else {
+                                m.modified()
+                            }
+                        })
+                        .ok();
+                    (path, ts)
+                })
+                .collect();
+            keyed.sort_unstable_by(|(pa, ta), (pb, tb)| {
+                compare_opt_key(*ta, *tb, ascending).then_with(|| compare_names(pa, pb))
+            });
+            entries.extend(keyed.into_iter().map(|(path, _)| path));
+        }
+        SortField::Size => {
+            let mut keyed: Vec<(PathBuf, Option<u64>)> = entries
+                .drain(..)
+                .map(|path| {
+                    let len = fs::metadata(&path).map(|m| m.len()).ok();
+                    (path, len)
+                })
+                .collect();
+            keyed.sort_unstable_by(|(pa, sa), (pb, sb)| {
+                compare_opt_key(*sa, *sb, ascending).then_with(|| compare_names(pa, pb))
+            });
+            entries.extend(keyed.into_iter().map(|(path, _)| path));
+        }
+    }
+}
+
+#[inline]
+fn compare_opt_key<T: Ord>(a: Option<T>, b: Option<T>, ascending: bool) -> Ordering {
+    match (a, b) {
+        (Some(va), Some(vb)) => {
+            if ascending {
+                va.cmp(&vb)
+            } else {
+                vb.cmp(&va)
+            }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+#[inline]
+fn compare_names(a: &Path, b: &Path) -> Ordering {
+    let name_a = a.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    let name_b = b.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    natural_cmp(name_a, name_b)
 }
 
 /// 在同目录扫描结果中零系统调用定位目标文件索引（仅在极少数符号链接场景回退 `canonicalize`）。
@@ -300,5 +392,69 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(files.len(), 3);
         assert_eq!(idx, 2);
+    }
+
+    #[test]
+    fn scan_directory_sorted_respects_fields_and_direction() {
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("viewrs-scan-sort-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let p_first = dir.join("z_oldest.webp");
+        let p_second = dir.join("a_middle.jpg");
+        let p_third = dir.join("m_newest.png");
+
+        fs::write(&p_first, [1u8; 30]).expect("write first");
+        std::thread::sleep(Duration::from_millis(25));
+        fs::write(&p_second, [2u8; 10]).expect("write second");
+        std::thread::sleep(Duration::from_millis(25));
+        fs::write(&p_third, [3u8; 20]).expect("write third");
+
+        let names = |v: &[PathBuf]| -> Vec<String> {
+            v.iter()
+                .filter_map(|p| p.file_name()?.to_str().map(str::to_owned))
+                .collect()
+        };
+
+        let (time_asc, idx_asc) =
+            scan_directory_sorted(&p_second, SortField::Modified, true).expect("time asc");
+        assert_eq!(
+            names(&time_asc),
+            vec!["z_oldest.webp", "a_middle.jpg", "m_newest.png"]
+        );
+        assert_eq!(idx_asc, 1);
+
+        let (time_desc, idx_desc) =
+            scan_directory_sorted(&p_second, SortField::Modified, false).expect("time desc");
+        assert_eq!(
+            names(&time_desc),
+            vec!["m_newest.png", "a_middle.jpg", "z_oldest.webp"]
+        );
+        assert_eq!(idx_desc, 1);
+
+        let (size_asc, _) =
+            scan_directory_sorted(&p_second, SortField::Size, true).expect("size asc");
+        assert_eq!(
+            names(&size_asc),
+            vec!["a_middle.jpg", "m_newest.png", "z_oldest.webp"]
+        );
+
+        let (ext_asc, _) =
+            scan_directory_sorted(&p_second, SortField::Extension, true).expect("ext asc");
+        assert_eq!(
+            names(&ext_asc),
+            vec!["a_middle.jpg", "m_newest.png", "z_oldest.webp"]
+        );
+
+        let (name_desc, _) =
+            scan_directory_sorted(&p_second, SortField::Name, false).expect("name desc");
+        assert_eq!(
+            names(&name_desc),
+            vec!["z_oldest.webp", "m_newest.png", "a_middle.jpg"]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

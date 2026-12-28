@@ -67,7 +67,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
           # 1) Portable ZIP
-          Copy-Item target/release/viewrs.exe, README.md, README.en.md, README.ja.md, TESTING.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md $stage
+          Copy-Item target/release/viewrs.exe, README.md, README.en.md, README.zh-TW.md, README.ja.md, TESTING.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md $stage
           Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -CompressionLevel Optimal
           $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Set-Content "dist/$name.zip.sha256" -Encoding ascii
@@ -119,7 +119,7 @@ jobs:
             NAME="ViewRS-${TAG}-macos-${ARCH}"
             STAGE="dist/${NAME}"
             mkdir -p "${STAGE}"
-            cp "${BIN}" README.md README.en.md README.ja.md TESTING.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
+            cp "${BIN}" README.md README.en.md README.zh-TW.md README.ja.md TESTING.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
             tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
             (cd dist && shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
             packaging/macos/package-dmg.sh "${TAG}" "${ARCH}" "${BIN}" "dist"
@@ -133,7 +133,7 @@ jobs:
           NAME="ViewRS-${TAG}-${{ matrix.artifact }}"
           STAGE="dist/${NAME}"
           mkdir -p "${STAGE}"
-          cp target/release/viewrs README.md README.en.md README.ja.md TESTING.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
+          cp target/release/viewrs README.md README.en.md README.zh-TW.md README.ja.md TESTING.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
           tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
           (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
           chmod +x packaging/linux/package-deb.sh
@@ -157,15 +157,22 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
 
+      - name: Generate Release Notes from CHANGELOG.md
+        run: |
+          python3 .github/scripts/build_release_notes.py "${{ github.ref_name }}" "${{ github.repository }}" release-notes.md CHANGELOG.md
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: release-notes.md
+          generate_release_notes: false
           files: |
             artifacts/*.zip
             artifacts/*.exe
@@ -174,3 +181,69 @@ jobs:
             artifacts/*.deb
             artifacts/*.tar.gz
             artifacts/*.sha256
+
+  update-homebrew:
+    name: Update Homebrew Tap
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check Homebrew tap token
+        id: check
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "HOMEBREW_TAP_TOKEN not set; skipping automatic homebrew-tap update."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v8
+        if: steps.check.outputs.enabled == 'true'
+        with:
+          name: viewrs-macos
+          path: artifacts
+
+      - name: Checkout homebrew-tap
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: pandaJS404/homebrew-tap
+          token: ${{ env.TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Bump Casks/viewrs.rb version and SHA-256
+        if: steps.check.outputs.enabled == 'true'
+        run: |
+          VER="${TAG#v}"
+          ARM_SHA="$(awk '{print $1}' "artifacts/ViewRS-${TAG}-macos-arm64.dmg.sha256")"
+          X64_SHA="$(awk '{print $1}' "artifacts/ViewRS-${TAG}-macos-x64.dmg.sha256")"
+          python3 - "$VER" "$ARM_SHA" "$X64_SHA" <<'PY'
+          import pathlib, re, sys
+          ver, arm_sha, x64_sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          path = pathlib.Path("homebrew-tap/Casks/viewrs.rb")
+          text = path.read_text(encoding="utf-8")
+          text, n1 = re.subn(r'version "[^"]+"', f'version "{ver}"', text, count=1)
+          text, n2 = re.subn(r'arm:\s+"[0-9a-fA-F]{64}"', f'arm:   "{arm_sha}"', text, count=1)
+          text, n3 = re.subn(r'intel:\s+"[0-9a-fA-F]{64}"', f'intel: "{x64_sha}"', text, count=1)
+          if (n1, n2, n3) != (1, 1, 1):
+              raise SystemExit(f"Unexpected cask structure: replaced {(n1, n2, n3)}")
+          path.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Commit and push homebrew-tap update
+        if: steps.check.outputs.enabled == 'true'
+        working-directory: homebrew-tap
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- Casks/viewrs.rb; then
+            echo "Casks/viewrs.rb is already up to date."
+            exit 0
+          fi
+          git add -- Casks/viewrs.rb
+          git commit -m "chore(viewrs): bump to ${TAG}"
+          git push origin HEAD

@@ -238,6 +238,58 @@ impl MiddleClickAction {
     }
 }
 
+/// 目录内图片排序依据。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortField {
+    /// 按文件名自然序（默认，`img2` 在 `img10` 之前）。
+    #[default]
+    Name,
+    /// 按修改日期。
+    Modified,
+    /// 按创建日期。
+    Created,
+    /// 按文件大小。
+    Size,
+    /// 按文件扩展名。
+    Extension,
+}
+
+impl SortField {
+    #[must_use]
+    pub const fn label(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Name => locale.pick("名称", "名稱", "Name", "名前"),
+            Self::Modified => locale.pick("修改日期", "修改日期", "Modified", "更新日時"),
+            Self::Created => locale.pick("创建日期", "建立日期", "Created", "作成日時"),
+            Self::Size => locale.pick("大小", "大小", "Size", "サイズ"),
+            Self::Extension => locale.pick("扩展名", "副檔名", "Extension", "拡張子"),
+        }
+    }
+
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Modified => "modified",
+            Self::Created => "created",
+            Self::Size => "size",
+            Self::Extension => "extension",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "name" | "name_asc" => Some(Self::Name),
+            "modified" | "time" | "date" | "time_asc" | "time_desc" => Some(Self::Modified),
+            "created" | "creation" => Some(Self::Created),
+            "size" => Some(Self::Size),
+            "extension" | "ext" | "type" => Some(Self::Extension),
+            _ => None,
+        }
+    }
+}
+
 /// 应用启动时的窗口状态模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StartupWindowMode {
@@ -350,6 +402,10 @@ pub struct AppSettings {
     pub slideshow_interval_secs: u64,
     /// 翻图到达首尾时是否循环切换。
     pub loop_navigation: bool,
+    /// 目录内图片排序依据（名称 / 修改日期 / 创建日期 / 大小 / 扩展名）。
+    pub sort_field: SortField,
+    /// 目录内图片是否升序排列（`true` 升序 ↑，`false` 降序 ↓）。
+    pub sort_ascending: bool,
     /// 未放大时是否允许在窗口内自由拖动图片（关闭时仅图片超出窗口才可拖动）。
     pub free_drag_image: bool,
     /// 滚轮单次缩放步进百分比（10–25）。
@@ -389,6 +445,8 @@ impl Default for AppSettings {
             filmstrip_count: 7,
             slideshow_interval_secs: 3,
             loop_navigation: true,
+            sort_field: SortField::Name,
+            sort_ascending: true,
             free_drag_image: true,
             wheel_zoom_percent: 12,
             anim_auto_play: true,
@@ -476,6 +534,8 @@ impl AppSettings {
              filmstrip_count={}\n\
              slideshow_interval_secs={}\n\
              loop_navigation={}\n\
+             sort_field={}\n\
+             sort_ascending={}\n\
              free_drag_image={}\n\
              wheel_zoom_percent={}\n\
              anim_auto_play={}\n\
@@ -496,6 +556,8 @@ impl AppSettings {
             self.filmstrip_count,
             self.slideshow_interval_secs,
             self.loop_navigation,
+            self.sort_field.as_key(),
+            self.sort_ascending,
             self.free_drag_image,
             self.wheel_zoom_percent,
             self.anim_auto_play,
@@ -559,6 +621,31 @@ impl AppSettings {
                         s.loop_navigation = b;
                     }
                 }
+                "sort_field" => {
+                    if let Some(f) = SortField::from_key(val) {
+                        s.sort_field = f;
+                    }
+                }
+                "sort_ascending" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        s.sort_ascending = b;
+                    }
+                }
+                "sort_mode" => match val.trim().to_ascii_lowercase().as_str() {
+                    "name_asc" => {
+                        s.sort_field = SortField::Name;
+                        s.sort_ascending = true;
+                    }
+                    "time_asc" => {
+                        s.sort_field = SortField::Modified;
+                        s.sort_ascending = true;
+                    }
+                    "time_desc" => {
+                        s.sort_field = SortField::Modified;
+                        s.sort_ascending = false;
+                    }
+                    _ => {}
+                },
                 "free_drag_image" => {
                     if let Ok(b) = val.parse::<bool>() {
                         s.free_drag_image = b;
@@ -712,6 +799,8 @@ mod tests {
             filmstrip_count: 9,
             slideshow_interval_secs: 8,
             loop_navigation: false,
+            sort_field: SortField::Modified,
+            sort_ascending: false,
             free_drag_image: false,
             wheel_zoom_percent: 20,
             anim_auto_play: false,

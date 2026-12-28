@@ -607,6 +607,11 @@ impl ViewRsApp {
             return;
         }
         if self.show_assoc_dialog {
+            if self.show_sort_dropdown {
+                self.show_sort_dropdown = false;
+                cx.notify();
+                return;
+            }
             self.close_assoc_dialog(cx);
             return;
         }
