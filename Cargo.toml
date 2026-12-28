@@ -19,6 +19,8 @@ svg = ["dep:resvg"]
 jxl = ["dep:jxl-oxide"]
 # 启用 AVIF 解码（注意：在 Windows/Linux 上可能引入额外的依赖链）
 avif = ["image/avif"]
+# 启用 HEIC / HEIF 静态图解码（基于 heifer，纯 Rust，不依赖 libheif；HEVC 专利许可由分发者自行评估）
+heic = ["dep:heifer"]
 
 [dependencies]
 # GPUI 已从 Zed 仓库独立发布（Apache-2.0）。
@@ -73,9 +75,10 @@ thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
 
-# 扩展格式解码器（默认启用纯 Rust 的 svg / jxl；avif 保持可选）
+# 扩展格式解码器（默认启用纯 Rust 的 svg / jxl；avif / heic 保持可选）
 resvg = { version = "0.45", optional = true }
 jxl-oxide = { version = "0.12", optional = true }
+heifer = { version = "1.11", default-features = false, features = ["heic"], optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 # Windows 构建时将 assets/icon.ico 嵌入 viewrs.exe（macOS / Linux 自动忽略）
