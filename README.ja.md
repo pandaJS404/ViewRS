@@ -77,7 +77,8 @@
 | **基本フォーマット**（JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA） | ✅ 標準内蔵 | ✅ |
 | **SVG / SVGZ・JPEG XL（`.jxl`）** | ✅ 標準内蔵 | ⚠️ 一部拡張が必要 |
 | **AVIF（ロイヤリティフリー）** | ✅ OS ネイティブ標準（Win AV1 拡張 / macOS 13+） | ⚠️ 拡張が必要 |
-| **HEIC / HEIF / LIVP / RAW / 動画再生・編集** | ❌ 未対応 | ✅（一部拡張が必要） |
+| **カメラ RAW 内蔵プレビュー**（CR2/CR3/NEF/ARW/DNG/RAF/ORF/RW2 など） | ✅ 最大の内蔵 JPEG を抽出して即表示（多くはフルサイズ） | ⚠️ 拡張が必要 |
+| **HEIC / HEIF / LIVP / 動画再生・編集** | ❌ 未対応 | ✅（一部拡張が必要） |
 | **超長縦画像 / 長尺スクショ（最大 `262,144px`）** | ✅ 圧縮分割タイリング + 画面外 GPU 即時解放 | ⚠️ 基本拡大のみ |
 | **億画素級 / 大容量非圧縮 TIFF（例：1.9 GB 絵巻）** | ✅ ストリーミング間引き + JPEG DCT 縮退デコード | ⚠️ 重い・開けない場合あり |
 | **HiDPI 真 1:1・拡大シャープ化（Windows / Retina）** | ✅ 物理ピクセル等倍 + SIMD `CatmullRom` 補間 | ⚠️ 基本拡大 |
@@ -102,7 +103,7 @@
 - **省メモリ設計・HiDPI 真 1:1・超長画像タイリング**：`fast_image_resize` SIMD による `2048px` 表示プロキシ、`3 枚 / 32 MiB` 回転状態付き LRU キャッシュ、方向別先読み（±1 枚）を搭載。Windows 高 DPI や macOS Retina で `1:1` を物理ピクセル等倍で描画し、`105%` 超の拡大静止時はバックグラウンド SIMD `CatmullRom` 補間でシャープに表示します。最大 `262,144px` の超長縦画像も圧縮分割タイリングで鮮明・省メモリ表示に対応。
 - **没入型フルスクリーンスライドショー（`F6`）と再読み込み（`F5`）**：`F6` で自動フルスクリーン＋純黒背景＋UI 自動非表示の標準スライドショーを開始（設定で切替間隔 `1–10s` と自動フルスクリーンを変更可能）。マウス移動で下部にミニマル操作カプセルを表示し、`Space` で一時停止／再開、`← / →` で手動送り＆タイマーリセット、`Esc` / `F6` で終了して元のウィンドウ状態に自動復帰します。`F5` / `Ctrl/Cmd+R` または右クリック「再読み込み」で現在の画像とフォルダを再スキャンします（ウィンドウ復帰時の自動変更検知にも対応）。
 - **OS ネイティブ OCR テキスト認識（`O`）**：外部モデル不要（Windows WinRT `OcrEngine` / macOS Apple Vision / Linux `tesseract`）。`O` キー・右下スキャンアイコン・右クリックから画像上で直接文字をドラッグ選択・ダブルクリック単語選択・`Ctrl/Cmd+A` 全選択・`Ctrl/Cmd+C` コピー可能。
-- **マルチフォーマット対応**：JPEG / PNG / WebP / GIF / BMP / TIFF / ICO / QOI / PNM / TGA / **SVG**（`resvg`）/ **JPEG XL**（`jxl-oxide`）を標準内蔵（EXIF 向き補正対応）。**AVIF** は Windows WIC（無料 AV1 拡張）/ macOS 13+ ImageIO による OS ネイティブデコードに対応（追加依存なし）。
+- **マルチフォーマット対応**：JPEG / PNG / WebP / GIF / BMP / TIFF / ICO / QOI / PNM / TGA / **SVG**（`resvg`）/ **JPEG XL**（`jxl-oxide`）を標準内蔵（EXIF 向き補正対応）。**AVIF** は Windows WIC（無料 AV1 拡張）/ macOS 13+ ImageIO による OS ネイティブデコードに対応（追加依存なし）。**カメラ RAW**（CR2/CR3/NEF/ARW/DNG/RAF/ORF/RW2 など）は内蔵の最大 JPEG プレビューを抽出して表示（デモザイクなし）。
 - **アニメーション再生（`Space`）**：GIF / WebP アニメーションのフレーム再生・一時停止、下部バーのフレーム進捗表示（`1/N`）、回転後も再生継続に対応。
 - **EXIF・GPS 地図リンク・AI 生成メタデータ（`I` / `Alt+Enter`）**：遅延読み込みでカメラ情報のほか、**GPS 座標／高度** と **地図を開く ↗** ボタン（OpenStreetMap）、PNG `tEXt` / `zTXt` / `iTXt`・EXIF `UserComment`・XMP の **AI プロンプト情報**（SD / Forge / NovelAI / ComfyUI / SwarmUI / Midjourney 等）とコピーボタンを表示。
 - **内蔵モダン印刷プレビュー＆一括印刷（`Ctrl/Cmd+P`）**：実プリンター一覧、**現在の画像 / すべて / 個別選択**の一括印刷とページ送りプレビュー（`‹ 1 / N ›`）、**自動（ページ単位で最適向き）/ 縦 / 横**、`A4` / `A3` / `Letter`、フィット（既定・切り抜きなし）/ ページ充填、余白、部数に対応。単一の複数ページ印刷ジョブとして `.NET PrintDocument` / CUPS `lp` へ送信。

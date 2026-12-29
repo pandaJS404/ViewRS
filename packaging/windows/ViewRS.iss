@@ -73,6 +73,30 @@ Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; Va
 Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".svg"; ValueData: ""; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".svgz"; ValueData: ""; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".jxl"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".cr2"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".cr3"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".crw"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".nef"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".nrw"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".arw"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".sr2"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".srf"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".dng"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".raf"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".orf"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".rw2"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".pef"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".srw"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".x3f"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".mrw"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".erf"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".kdc"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".dcr"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".iiq"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".3fr"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".rwl"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".gpr"; ValueData: ""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".raw"; ValueData: ""; Tasks: associate
 
 [Run]
 Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\viewrs_thumb.dll"""; Flags: runhidden waituntilterminated; Tasks: thumbnails

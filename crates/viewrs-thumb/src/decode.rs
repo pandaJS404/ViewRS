@@ -9,10 +9,14 @@ use flate2::read::GzDecoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, ImageReader, Rgba, RgbaImage};
 
+use crate::raw_preview;
 use crate::tiff_stream;
 
 /// 非流式路径允许一次性读入内存的最大文件体积（64 MiB，防止 `dllhost.exe` 吃爆内存）。
 const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
+/// 相机 RAW 允许读入的最大体积（256 MiB）：高像素机型单张可达 70~150 MiB，
+/// 提取内嵌预览图必须整文件扫描，故单独放宽；预览图本身仅数 MiB。
+const MAX_RAW_READ_BYTES: u64 = 256 * 1024 * 1024;
 /// `.svgz` 解压后允许的最大字节数（16 MiB，防 gzip 炸弹）。
 const MAX_SVGZ_DECOMPRESSED_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -74,20 +78,29 @@ pub fn decode_thumbnail_from_reader<R: Read + Seek>(
             | [b'I', b'I', 43, 0, ..]
             | [b'M', b'M', 0, 43, ..]
     );
+    let is_raw = ext_hint.is_some_and(raw_preview::is_raw_extension);
+    // TIFF 类 RAW（CR2 / NEF / ARW / DNG 等）不能走 TIFF 流式路径：
+    // 那会解出 IFD0 的 160px 小缩略图或传感器条带，应提取内嵌高清预览。
     if is_tiff_magic
+        && !is_raw
         && let Some(img) = tiff_stream::try_decode_thumbnail(reader, file_len, max_edge)
     {
         return Some(img);
     }
 
-    // 2) 非流式格式限制总大小 <= 64 MiB，避免恶意/巨型文件打爆 dllhost.exe。
-    if file_len > MAX_READ_BYTES {
+    // 2) 非流式格式限制总大小（RAW 256 MiB / 其余 64 MiB），避免打爆 dllhost.exe。
+    let read_limit = if is_raw {
+        MAX_RAW_READ_BYTES
+    } else {
+        MAX_READ_BYTES
+    };
+    if file_len > read_limit {
         return None;
     }
     reader.seek(SeekFrom::Start(0)).ok()?;
     let mut raw = Vec::with_capacity(usize::try_from(file_len).unwrap_or(0).min(16 * 1024 * 1024));
-    reader.take(MAX_READ_BYTES + 1).read_to_end(&mut raw).ok()?;
-    if raw.len() as u64 > MAX_READ_BYTES || raw.is_empty() {
+    reader.take(read_limit + 1).read_to_end(&mut raw).ok()?;
+    if raw.len() as u64 > read_limit || raw.is_empty() {
         return None;
     }
 
@@ -102,6 +115,11 @@ pub fn decode_thumbnail_from_bytes(
 ) -> Option<RgbaImage> {
     if raw.is_empty() {
         return None;
+    }
+
+    // 0) 相机 RAW：提取容器内最大内嵌 JPEG 预览图并按容器方向纠偏。
+    if ext_hint.is_some_and(raw_preview::is_raw_extension) {
+        return decode_raw_preview_thumbnail(raw, max_edge);
     }
 
     // 1) gzip 压缩 SVGZ（或以 .svgz 结尾）
@@ -162,6 +180,45 @@ pub fn decode_thumbnail_from_bytes(
     }?;
 
     Some(resize_thumbnail(dyn_img.into_rgba8(), max_edge))
+}
+
+/// 从相机 RAW 容器提取最大内嵌 JPEG 预览图生成缩略图，
+/// 最大预览解码失败时依次回退到次大预览 / EXIF 缩略图。
+fn decode_raw_preview_thumbnail(raw: &[u8], max_edge: u32) -> Option<RgbaImage> {
+    let container_orientation = raw_preview::container_orientation(raw).filter(|&o| o != 1);
+    let candidates = raw_preview::order_candidates_for_limit(
+        raw_preview::find_embedded_jpegs(raw),
+        Some(max_edge),
+    );
+    for candidate in candidates {
+        let preview = &raw[candidate.start..candidate.end];
+        let mut reader = ImageReader::with_format(Cursor::new(preview), ImageFormat::Jpeg);
+        reader.limits(decode_limits());
+        let Ok(dyn_img) = reader.decode() else {
+            continue;
+        };
+        let orientation = container_orientation
+            .or_else(|| raw_preview::preview_exif_orientation(preview))
+            .unwrap_or(1);
+        let rgba = apply_orientation(dyn_img.into_rgba8(), orientation);
+        return Some(resize_thumbnail(rgba, max_edge));
+    }
+    None
+}
+
+/// 按 EXIF Orientation（1~8）纠偏缩略图方向。
+fn apply_orientation(img: RgbaImage, orientation: u16) -> RgbaImage {
+    use image::imageops;
+    match orientation {
+        2 => imageops::flip_horizontal(&img),
+        3 => imageops::rotate180(&img),
+        4 => imageops::flip_vertical(&img),
+        5 => imageops::flip_horizontal(&imageops::rotate90(&img)),
+        6 => imageops::rotate90(&img),
+        7 => imageops::flip_horizontal(&imageops::rotate270(&img)),
+        8 => imageops::rotate270(&img),
+        _ => img,
+    }
 }
 
 fn decode_limits() -> image::Limits {

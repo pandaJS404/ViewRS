@@ -14,6 +14,7 @@ mod i18n;
 mod metadata;
 mod ocr;
 mod print;
+mod raw_preview;
 mod scanner;
 mod settings;
 mod updater;

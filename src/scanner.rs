@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::raw_preview;
 use crate::settings::SortField;
 
 /// 默认启用的光栅图片扩展名（小写，不含前导点）。
@@ -21,6 +22,9 @@ const BASE_EXTENSIONS: &[&str] = &[
 #[inline]
 fn is_supported_ext_str(ext: &str) -> bool {
     if BASE_EXTENSIONS.iter().any(|&e| ext.eq_ignore_ascii_case(e)) {
+        return true;
+    }
+    if raw_preview::is_raw_extension(ext) {
         return true;
     }
     #[cfg(feature = "svg")]
@@ -68,6 +72,7 @@ fn has_supported_image_name(file_name: &std::ffi::OsStr) -> bool {
 #[allow(unused_mut)]
 pub fn supported_extensions() -> Vec<&'static str> {
     let mut exts: Vec<&'static str> = BASE_EXTENSIONS.to_vec();
+    exts.extend_from_slice(raw_preview::RAW_EXTENSIONS);
     #[cfg(feature = "svg")]
     {
         exts.push("svg");

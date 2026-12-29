@@ -1,10 +1,12 @@
 //! ViewRS Windows Shell `IThumbnailProvider` COM 扩展 DLL。
 //!
 //! 仅对系统默认缺少缩略图（或无法处理超大 TIFF）的扩展名注册到 `HKCU\Software\Classes`：
-//! `.tga`, `.pnm`, `.ppm`, `.pgm`, `.pbm`, `.qoi`, `.jxl`, `.svgz`, `.tif`, `.tiff`, `.ico`。
+//! `.tga`, `.pnm`, `.ppm`, `.pgm`, `.pbm`, `.qoi`, `.jxl`, `.svgz`, `.tif`, `.tiff`, `.ico`
+//! 与相机 RAW（`.cr2` / `.cr3` / `.nef` / `.arw` / `.dng` / `.raf` 等，提取内嵌预览图）。
 //! 默认由 Windows 在独立 `dllhost.exe` 沙箱进程中加载，不会影响 `explorer.exe` 稳定性。
 
 pub mod decode;
+pub mod raw_preview;
 pub mod tiff_stream;
 
 #[cfg(windows)]
@@ -53,12 +55,17 @@ mod com {
     /// `regsvr32` 安装时默认注册的扩展名（系统默认无缩略图或超大文件易失败）。
     const TARGET_EXTENSIONS: &[&str] = &[
         ".tga", ".pnm", ".ppm", ".pgm", ".pbm", ".qoi", ".jxl", ".svgz", ".tif", ".tiff", ".ico",
+        ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".sr2", ".srf", ".dng", ".raf", ".orf",
+        ".rw2", ".pef", ".srw", ".x3f", ".mrw", ".erf", ".kdc", ".dcr", ".iiq", ".3fr", ".rwl",
+        ".gpr", ".raw",
     ];
 
     /// 卸载时统一清理的全部支持扩展名（包含用户在设置页手动开启的常见格式与 `.svg`）。
     const ALL_SUPPORTED_EXTENSIONS: &[&str] = &[
         ".tga", ".pnm", ".ppm", ".pgm", ".pbm", ".qoi", ".jxl", ".svg", ".svgz", ".tif", ".tiff",
-        ".ico", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp",
+        ".ico", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".cr2", ".cr3", ".crw", ".nef",
+        ".nrw", ".arw", ".sr2", ".srf", ".dng", ".raf", ".orf", ".rw2", ".pef", ".srw", ".x3f",
+        ".mrw", ".erf", ".kdc", ".dcr", ".iiq", ".3fr", ".rwl", ".gpr", ".raw",
     ];
 
     static DLL_MODULE: AtomicUsize = AtomicUsize::new(0);

@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::raw_preview;
 use crate::scanner;
 use crate::settings;
 
@@ -68,6 +69,36 @@ pub fn all_supported_extensions() -> BTreeSet<String> {
         .collect()
 }
 
+/// 相机 RAW 扩展名到格式标签映射（静态字符串，与 `RAW_EXTENSIONS` 一一对应）。
+fn raw_format_label(ext: &str) -> &'static str {
+    match ext {
+        "cr2" => "CR2",
+        "cr3" => "CR3",
+        "crw" => "CRW",
+        "nef" => "NEF",
+        "nrw" => "NRW",
+        "arw" => "ARW",
+        "sr2" => "SR2",
+        "srf" => "SRF",
+        "dng" => "DNG",
+        "raf" => "RAF",
+        "orf" => "ORF",
+        "rw2" => "RW2",
+        "pef" => "PEF",
+        "srw" => "SRW",
+        "x3f" => "X3F",
+        "mrw" => "MRW",
+        "erf" => "ERF",
+        "kdc" => "KDC",
+        "dcr" => "DCR",
+        "iiq" => "IIQ",
+        "3fr" => "3FR",
+        "rwl" => "RWL",
+        "gpr" => "GPR",
+        _ => "RAW",
+    }
+}
+
 /// 扩展名到面向用户的格式名称映射。
 #[must_use]
 pub fn format_label_for(ext: &str) -> &'static str {
@@ -85,6 +116,8 @@ pub fn format_label_for(ext: &str) -> &'static str {
         "svg" | "svgz" => "SVG",
         "jxl" => "JPEG XL",
         "avif" => "AVIF",
+        // 相机 RAW：标签直接用扩展名大写（CR3 / NEF / ARW / DNG 等）。
+        ext if raw_preview::is_raw_extension(ext) => raw_format_label(ext),
         _ => "图像",
     }
 }
@@ -111,6 +144,29 @@ pub fn mime_for_ext(ext: &str) -> &'static str {
         "svgz" => "image/svg+xml-compressed",
         "jxl" => "image/jxl",
         "avif" => "image/avif",
+        // 相机 RAW 的 freedesktop 标准 MIME 类型（Linux xdg-mime 用）。
+        "cr2" => "image/x-canon-cr2",
+        "cr3" => "image/x-canon-cr3",
+        "crw" => "image/x-canon-crw",
+        "nef" => "image/x-nikon-nef",
+        "nrw" => "image/x-nikon-nrw",
+        "arw" | "sr2" | "srf" => "image/x-sony-arw",
+        "dng" => "image/x-adobe-dng",
+        "raf" => "image/x-fuji-raf",
+        "orf" => "image/x-olympus-orf",
+        "rw2" => "image/x-panasonic-rw2",
+        "pef" => "image/x-pentax-pef",
+        "srw" => "image/x-samsung-srw",
+        "x3f" => "image/x-sigma-x3f",
+        "mrw" => "image/x-minolta-mrw",
+        "erf" => "image/x-epson-erf",
+        "kdc" => "image/x-kodak-kdc",
+        "dcr" => "image/x-kodak-dcr",
+        "iiq" => "image/x-phaseone-iiq",
+        "3fr" => "image/x-hasselblad-3fr",
+        "rwl" => "image/x-leica-rwl",
+        "gpr" => "image/x-gopro-gpr",
+        "raw" => "image/x-panasonic-raw",
         _ => "application/octet-stream",
     }
 }
@@ -730,6 +786,12 @@ pub const THUMB_EXTENDED_GROUPS: &[ThumbFormatGroup] = &[
         label: "QOI",
         exts: &["qoi"],
     },
+    // 相机 RAW：缩略图扩展提取内嵌 JPEG 预览图（系统默认多无此能力）。
+    ThumbFormatGroup {
+        id: "raw",
+        label: "RAW",
+        exts: raw_preview::RAW_EXTENSIONS,
+    },
 ];
 
 /// 系统常见格式（可选使用 ViewRS 接管系统原生缩略图）。
@@ -975,13 +1037,17 @@ mod tests {
         assert!(extended.contains("jxl"));
         assert!(extended.contains("svg"));
         assert!(extended.contains("tiff"));
+        // 相机 RAW 归入推荐开启的扩展分组（内嵌预览图缩略图）。
+        assert!(extended.contains("cr3"));
+        assert!(extended.contains("nef"));
+        assert!(extended.contains("dng"));
         assert!(!extended.contains("jpg"));
         assert!(all.contains("jpg"));
         assert!(all.contains("png"));
         assert!(all.contains("webp"));
         assert!(all.contains("gif"));
         assert!(all.contains("bmp"));
-        assert_eq!(all.len(), 18);
+        assert_eq!(all.len(), 18 + raw_preview::RAW_EXTENSIONS.len());
     }
 
     #[test]

@@ -38,7 +38,7 @@ Icon=viewrs
 Terminal=false
 Type=Application
 Categories=Graphics;Viewer;Photography;
-MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;image/x-icon;image/x-tga;image/x-portable-anymap;image/svg+xml;image/jxl;
+MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;image/x-icon;image/x-tga;image/x-portable-anymap;image/svg+xml;image/jxl;image/x-canon-cr2;image/x-canon-cr3;image/x-canon-crw;image/x-nikon-nef;image/x-nikon-nrw;image/x-sony-arw;image/x-adobe-dng;image/x-fuji-raf;image/x-olympus-orf;image/x-panasonic-rw2;image/x-pentax-pef;image/x-samsung-srw;image/x-sigma-x3f;image/x-minolta-mrw;image/x-epson-erf;image/x-kodak-kdc;image/x-kodak-dcr;image/x-phaseone-iiq;image/x-hasselblad-3fr;image/x-leica-rwl;image/x-gopro-gpr;image/x-panasonic-raw;
 EOF
 
 cat > "${PKG_DIR}/DEBIAN/control" <<EOF

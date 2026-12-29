@@ -95,7 +95,8 @@
 | **基础光栅格式**（JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA） | ✅ 原生内置 | ✅ |
 | **SVG / SVGZ 与 JPEG XL（`.jxl`）** | ✅ 默认内置（`resvg` / `jxl-oxide`） | ⚠️ 部分需扩展或不支持 |
 | **AVIF（免版税标准）** | ✅ 系统原生零依赖（Win 免费 AV1 扩展 / macOS 13+） | ⚠️ 需系统扩展 |
-| **HEIC / HEIF / LIVP / RAW / 视频播放与剪辑** | ❌ 暂未支持 | ✅（部分需扩展） |
+| **相机 RAW 内嵌预览**（CR2/CR3/NEF/ARW/DNG/RAF/ORF/RW2 等） | ✅ 提取最大内嵌 JPEG 秒开（多为全尺寸） | ⚠️ 需扩展 |
+| **HEIC / HEIF / LIVP / 视频播放与剪辑** | ❌ 暂未支持 | ✅（部分需扩展） |
 | **超长条漫 / 网页长截图（最高 `262,144px`）** | ✅ 压缩分段切片 + 离屏显存回收（原宽 1:1 锐利） | ⚠️ 仅基础缩放 |
 | **亿级像素 / 超大未压缩 TIFF（如 1.9 GB 古籍长卷）** | ✅ 流式跳行下采样 + JPEG DCT 缩解，防 OOM | ⚠️ 易卡顿或打开失败 |
 | **高分屏真 1:1 与放大锐化（Windows HiDPI / Retina）** | ✅ 物理像素点对点 + SIMD `CatmullRom` 视口锐化 | ⚠️ 基础缩放 |
@@ -173,6 +174,7 @@
 | SVG | `.svg`, `.svgz` | 默认内置（基于 `resvg`） | — |
 | JPEG XL | `.jxl` | 默认内置（基于 `jxl-oxide`） | — |
 | AVIF | `.avif` | 系统原生零依赖（Windows WIC / macOS 13+ ImageIO） | ✅（系统自动） |
+| 相机 RAW | `.cr2`, `.cr3`, `.crw`, `.nef`, `.nrw`, `.arw`, `.sr2`, `.srf`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef`, `.srw`, `.x3f`, `.mrw`, `.erf`, `.kdc`, `.dcr`, `.iiq`, `.3fr`, `.rwl`, `.gpr`, `.raw` | 默认内置（提取容器内最大内嵌 JPEG 预览图，不做去马赛克；佳能 / 尼康 / 索尼新机型 / DNG 多为全尺寸，富士 / OM / 松下等为 1616~4416px 级） | ✅ |
 
 ## 下载与快速上手
 

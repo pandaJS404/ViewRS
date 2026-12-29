@@ -60,6 +60,30 @@
         <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".svg" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".svgz" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".jxl" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".cr2" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".cr3" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".crw" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".nef" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".nrw" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".arw" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".sr2" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".srf" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".dng" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".raf" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".orf" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".rw2" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".pef" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".srw" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".x3f" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".mrw" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".erf" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".kdc" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".dcr" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".iiq" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".3fr" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".rwl" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".gpr" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".raw" Type="string" Value="" />
       </Component>
       <Component Id="ThumbnailProvider" Guid="D1F4A8C2-5E9B-43A7-8F1C-2B6D9E4A7C55" Win64="yes">
         <File Id="ViewRSThumbDll" Source="$(var.ThumbDllPath)" />
@@ -77,6 +101,30 @@
         <RegistryValue Root="HKCU" Key="Software\Classes\.tif\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.tiff\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.ico\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.cr2\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.cr3\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.crw\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.nef\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.nrw\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.arw\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.sr2\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.srf\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.dng\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.raf\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.orf\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.rw2\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.pef\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.srw\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.x3f\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mrw\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.erf\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.kdc\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.dcr\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.iiq\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.3fr\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.rwl\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.gpr\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.raw\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" Type="string" Value="{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
       </Component>
       <Component Id="DocsComponent" Guid="3E8C1A9F-4D72-4B61-A5E8-2C9F0B3D7A12" Win64="yes">
         <File Id="LicenseFile" Source="$(var.RepoRoot)\LICENSE" />

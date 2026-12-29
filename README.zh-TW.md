@@ -86,7 +86,8 @@
 | **常見點陣格式**（JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA） | ✅ 原生內建 | ✅ |
 | **SVG / SVGZ 與 JPEG XL（副檔名 `.jxl`）** | ✅ 預設內建 | ⚠️ 需擴充或不支援 |
 | **AVIF（免版稅標準）** | ✅ 系統原生零相依（Win 免費 AV1 擴充 / macOS 13+） | ⚠️ 需系統擴充 |
-| **HEIC / HEIF / LIVP / RAW / 影片播放** | ❌ 暫未支援 | ✅（部分需擴充） |
+| **相機 RAW 內嵌預覽**（CR2/CR3/NEF/ARW/DNG/RAF/ORF/RW2 等） | ✅ 提取最大內嵌 JPEG 秒開（多為全尺寸） | ⚠️ 需擴充 |
+| **HEIC / HEIF / LIVP / 影片播放** | ❌ 暫未支援 | ✅（部分需擴充） |
 | **超長條漫 / 網頁長截圖（最高 `262,144px`）** | ✅ 壓縮分段切片 + 離屏顯存即時回收 | ⚠️ 僅基礎縮放 |
 | **億級像素 / 超大未壓縮 TIFF（如 1.9 GB 長卷）** | ✅ 串流跳列下採樣 + JPEG DCT 縮解，防 OOM | ⚠️ 易卡頓或開啟失敗 |
 | **高分屏真 1:1 與放大銳化（Windows HiDPI / Retina）** | ✅ 物理像素點對點 + SIMD `CatmullRom` 視口銳化 | ⚠️ 基礎縮放 |
