@@ -592,7 +592,44 @@ foreach ($ext in $allExts) {
     New-Item -Path (Join-Path $progKey 'DefaultIcon') -Force | Out-Null
     New-Item -Path (Join-Path $progKey 'shell\open\command') -Force | Out-Null
     Set-ItemProperty -Path $progKey -Name '(default)' -Value ("ViewRS " + $ext.ToUpperInvariant() + " 图像")
-    Set-ItemProperty -Path (Join-Path $progKey 'DefaultIcon') -Name '(default)' -Value "$exe,0"
+    $slug = switch ($ext.ToLowerInvariant()) {
+      'jpg'  { 'jpg' }
+      'jpeg' { 'jpg' }
+      'png'  { 'png' }
+      'webp' { 'webp' }
+      'gif'  { 'gif' }
+      'svg'  { 'svg' }
+      'svgz' { 'svg' }
+      'jxl'  { 'jxl' }
+      'avif' { 'avif' }
+      'tif'  { 'tiff' }
+      'tiff' { 'tiff' }
+      default { 'default' }
+    }
+    $resId = switch ($slug) {
+      'jpg'  { 101 }
+      'png'  { 102 }
+      'webp' { 103 }
+      'gif'  { 104 }
+      'svg'  { 105 }
+      'jxl'  { 106 }
+      'avif' { 107 }
+      'tiff' { 108 }
+      default { 0 }
+    }
+    $exeDir = Split-Path -Parent $exe
+    $portableIco = Join-Path (Join-Path $exeDir 'icons') "$slug.ico"
+    $userIco = if ($env:APPDATA) { Join-Path (Join-Path (Join-Path $env:APPDATA 'ViewRS') 'icons') "$slug.ico" } else { '' }
+    if (Test-Path $portableIco -PathType Leaf) {
+      $iconVal = "`"$portableIco`",0"
+    } elseif ($userIco -and (Test-Path $userIco -PathType Leaf)) {
+      $iconVal = "`"$userIco`",0"
+    } elseif ($resId -gt 0) {
+      $iconVal = "`"$exe`",-$resId"
+    } else {
+      $iconVal = "`"$exe`",0"
+    }
+    Set-ItemProperty -Path (Join-Path $progKey 'DefaultIcon') -Name '(default)' -Value $iconVal
     Set-ItemProperty -Path (Join-Path $progKey 'shell\open\command') -Name '(default)' -Value "`"$exe`" `"%1`""
     if ($ext -ne 'svg' -and $ext -ne 'svgz') {
       $thumbKey = Join-Path $progKey 'ShellEx\{e357fccd-a995-4576-b01f-234630154e96}'
@@ -736,6 +773,7 @@ fn inspect_macos() -> Vec<ExtensionStatus> {
 
 /// Windows 资源管理器缩略图格式分组定义。
 #[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub struct ThumbFormatGroup {
     pub id: &'static str,
@@ -878,6 +916,84 @@ pub fn thumbnail_provider_dll_path() -> Option<PathBuf> {
     None
 }
 
+/// 静默刷新已注册的 `ViewRS.Image.*` 的 `DefaultIcon`（供版本升级后自动切换双层格式图标，不改动未选格式或 `UserChoice`）。
+#[cfg(target_os = "windows")]
+pub fn refresh_existing_default_icons() -> Result<(), String> {
+    let exe_path = std::env::current_exe()
+        .map_err(|err| format!("无法获取当前程序路径：{err}"))?
+        .to_string_lossy()
+        .into_owned();
+    let all_csv = scanner::supported_extensions().join(",");
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$exe = $env:VIEWRS_ASSOC_EXE
+$allExts = ($env:VIEWRS_ASSOC_ALL -split ',') | Where-Object { $_ -ne '' }
+$exeDir = Split-Path -Parent $exe
+$changed = $false
+foreach ($ext in $allExts) {
+  $progKey = "HKCU:\Software\Classes\ViewRS.Image.$ext"
+  if (-not (Test-Path $progKey)) { continue }
+  $slug = switch ($ext.ToLowerInvariant()) {
+    'jpg'  { 'jpg' }
+    'jpeg' { 'jpg' }
+    'png'  { 'png' }
+    'webp' { 'webp' }
+    'gif'  { 'gif' }
+    'svg'  { 'svg' }
+    'svgz' { 'svg' }
+    'jxl'  { 'jxl' }
+    'avif' { 'avif' }
+    'tif'  { 'tiff' }
+    'tiff' { 'tiff' }
+    default { 'default' }
+  }
+  $resId = switch ($slug) {
+    'jpg'  { 101 }
+    'png'  { 102 }
+    'webp' { 103 }
+    'gif'  { 104 }
+    'svg'  { 105 }
+    'jxl'  { 106 }
+    'avif' { 107 }
+    'tiff' { 108 }
+    default { 0 }
+  }
+  $portableIco = Join-Path (Join-Path $exeDir 'icons') "$slug.ico"
+  $userIco = if ($env:APPDATA) { Join-Path (Join-Path (Join-Path $env:APPDATA 'ViewRS') 'icons') "$slug.ico" } else { '' }
+  if (Test-Path $portableIco -PathType Leaf) {
+    $iconVal = "`"$portableIco`",0"
+  } elseif ($userIco -and (Test-Path $userIco -PathType Leaf)) {
+    $iconVal = "`"$userIco`",0"
+  } elseif ($resId -gt 0) {
+    $iconVal = "`"$exe`",-$resId"
+  } else {
+    $iconVal = "`"$exe`",0"
+  }
+  $iconSubKey = "HKEY_CURRENT_USER\Software\Classes\ViewRS.Image.$ext\DefaultIcon"
+  $cur = (Get-ItemProperty -Path (Join-Path $progKey 'DefaultIcon') -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
+  if ($cur -ne $iconVal) {
+    [Microsoft.Win32.Registry]::SetValue($iconSubKey, '', $iconVal)
+    $changed = $true
+  }
+}
+if ($changed) {
+  try {
+    Add-Type -Namespace ViewRsIconNotify -Name NativeNotify -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);' -ErrorAction SilentlyContinue
+    [ViewRsIconNotify.NativeNotify]::SHChangeNotify(0x08000000, 0, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
+  } catch {}
+}
+"#;
+    let _ = run_powershell_hidden(
+        script,
+        &[
+            ("VIEWRS_ASSOC_EXE", exe_path),
+            ("VIEWRS_ASSOC_ALL", all_csv),
+        ],
+    )?;
+    Ok(())
+}
+
 /// 批量查询当前 `HKCU` 下已指向 ViewRS 缩略图扩展的扩展名集合。
 #[cfg(target_os = "windows")]
 #[must_use]
@@ -957,23 +1073,39 @@ foreach ($s in ($env:VIEWRS_THUMB_SELECTED -split ',')) {
 
 $clsidKey = "HKCU:\Software\Classes\CLSID\$clsid"
 $inprocKey = Join-Path $clsidKey 'InprocServer32'
+$changed = $false
 if ($selSet.Count -gt 0) {
-  New-Item -Path $inprocKey -Force | Out-Null
-  Set-ItemProperty -Path $clsidKey -Name '(default)' -Value 'ViewRS Thumbnail Provider'
-  Set-ItemProperty -Path $inprocKey -Name '(default)' -Value $dll
-  Set-ItemProperty -Path $inprocKey -Name 'ThreadingModel' -Value 'Apartment'
+  if (-not (Test-Path $inprocKey)) {
+    [void](New-Item -Path $inprocKey -Force)
+  }
+  $curDesc = (Get-ItemProperty -Path $clsidKey -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
+  if ($curDesc -ne 'ViewRS Thumbnail Provider') {
+    [Microsoft.Win32.Registry]::SetValue("HKEY_CURRENT_USER\Software\Classes\CLSID\$clsid", '', 'ViewRS Thumbnail Provider')
+    $changed = $true
+  }
+  $curDll = (Get-ItemProperty -Path $inprocKey -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
+  if ($curDll -ne $dll) {
+    [Microsoft.Win32.Registry]::SetValue("HKEY_CURRENT_USER\Software\Classes\CLSID\$clsid\InprocServer32", '', $dll)
+    [Microsoft.Win32.Registry]::SetValue("HKEY_CURRENT_USER\Software\Classes\CLSID\$clsid\InprocServer32", 'ThreadingModel', 'Apartment')
+    $changed = $true
+  }
 }
 
 foreach ($ext in $allExts) {
-  $extKey = "HKCU:\Software\Classes\.$ext\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"
+  $subKey = "Software\Classes\.$ext\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"
+  $extKey = "HKCU:\$subKey"
   if ($selSet.Contains($ext)) {
-    New-Item -Path $extKey -Force | Out-Null
-    Set-ItemProperty -Path $extKey -Name '(default)' -Value $clsid
+    $cur = if (Test-Path $extKey) { (Get-ItemProperty -Path $extKey -ErrorAction SilentlyContinue).'(default)' } else { $null }
+    if (-not ($cur -and $cur.Equals($clsid, [System.StringComparison]::OrdinalIgnoreCase))) {
+      [Microsoft.Win32.Registry]::SetValue("HKEY_CURRENT_USER\$subKey", '', $clsid)
+      $changed = $true
+    }
   } else {
     if (Test-Path $extKey) {
       $cur = (Get-ItemProperty -Path $extKey -ErrorAction SilentlyContinue).'(default)'
       if ($cur -and $cur.Equals($clsid, [System.StringComparison]::OrdinalIgnoreCase)) {
         Remove-Item -Path $extKey -Recurse -Force -ErrorAction SilentlyContinue
+        $changed = $true
       }
     }
   }
@@ -981,12 +1113,15 @@ foreach ($ext in $allExts) {
 
 if ($selSet.Count -eq 0 -and (Test-Path $clsidKey)) {
   Remove-Item -Path $clsidKey -Recurse -Force -ErrorAction SilentlyContinue
+  $changed = $true
 }
 
-try {
-  Add-Type -Namespace ViewRsThumbNotify -Name NativeNotify -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);' -ErrorAction SilentlyContinue
-  [ViewRsThumbNotify.NativeNotify]::SHChangeNotify(0x08000000, 0, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
-} catch {}
+if ($changed) {
+  try {
+    Add-Type -Namespace ViewRsThumbNotify -Name NativeNotify -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);' -ErrorAction SilentlyContinue
+    [ViewRsThumbNotify.NativeNotify]::SHChangeNotify(0x08000000, 0, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
+  } catch {}
+}
 "#;
 
     let _ = run_powershell_hidden(

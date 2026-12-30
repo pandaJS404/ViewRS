@@ -2066,6 +2066,82 @@ impl ViewRsApp {
                         ),
                 );
             }
+            if !ai.details.is_empty() {
+                for (kind, value) in &ai.details {
+                    let label = match kind {
+                        crate::metadata::AiFieldKind::Model => {
+                            locale.pick("模型", "模型", "Model", "モデル")
+                        }
+                        crate::metadata::AiFieldKind::Type => {
+                            locale.pick("类型", "類型", "Type", "種類")
+                        }
+                        crate::metadata::AiFieldKind::Service => {
+                            locale.pick("服务", "服務", "Service", "サービス")
+                        }
+                        crate::metadata::AiFieldKind::Time => {
+                            locale.pick("时间", "時間", "Time", "日時")
+                        }
+                    };
+                    let display_value = match kind {
+                        crate::metadata::AiFieldKind::Type => match value.as_str() {
+                            "AI 生成媒体" => locale
+                                .pick(
+                                    "AI 生成媒体",
+                                    "AI 生成媒體",
+                                    "AI-generated",
+                                    "AI 生成メディア",
+                                )
+                                .to_owned(),
+                            "AI 合成媒体" => locale
+                                .pick(
+                                    "AI 合成媒体",
+                                    "AI 合成媒體",
+                                    "AI composite",
+                                    "AI 合成メディア",
+                                )
+                                .to_owned(),
+                            "AI 增强媒体" => locale
+                                .pick(
+                                    "AI 增强媒体",
+                                    "AI 增強媒體",
+                                    "AI-enhanced",
+                                    "AI 補正メディア",
+                                )
+                                .to_owned(),
+                            "算法生成媒体" => locale
+                                .pick(
+                                    "算法生成媒体",
+                                    "演算法生成媒體",
+                                    "Algorithmic media",
+                                    "アルゴリズム生成",
+                                )
+                                .to_owned(),
+                            _ => value.clone(),
+                        },
+                        _ => value.clone(),
+                    };
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(palette.text_muted))
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgb(palette.text_primary))
+                                    .child(display_value),
+                            ),
+                    );
+                }
+            }
             if let Some(ref params) = ai.params {
                 panel = panel.child(
                     div()

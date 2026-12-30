@@ -487,6 +487,10 @@ impl ViewRsApp {
                             }
                         }
                         cx.notify();
+                    } else if event.click_count >= 2 {
+                        // 空白处双击：直接退出 OCR 识别模式
+                        cx.stop_propagation();
+                        this.close_ocr_panel(cx);
                     } else if this.ocr_sel_anchor.is_some() {
                         // 点在空白处：取消当前文字选区
                         cx.stop_propagation();

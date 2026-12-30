@@ -34,6 +34,11 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "${ICONSET_DIR}" -o "${APP_BUNDLE}/Contents/Resources/ViewRS.icns"
 
+# Copy pre-generated dual-layer document format icons (48–1024px full name, 16–32px big letter)
+if [ -d "assets/icons/macos" ]; then
+  cp assets/icons/macos/doc-*.icns "${APP_BUNDLE}/Contents/Resources/"
+fi
+
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -63,15 +68,109 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
   <array>
     <dict>
       <key>CFBundleTypeName</key>
+      <string>JPEG Image</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-jpg</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.jpeg</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>PNG Image</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-png</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.png</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>WebP Image</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-webp</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>org.webmproject.webp</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>GIF Image</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-gif</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>com.compuserve.gif</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>SVG Image</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-svg</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.svg-image</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>JPEG XL Image</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-jxl</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.jpeg-xl</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>AVIF Image</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-avif</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.avif</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>TIFF Image</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-tiff</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.tiff</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
       <string>Image</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>
       <string>Alternate</string>
       <key>LSItemContentTypes</key>
-      <array>
-        <string>public.image</string>
-      </array>
+      <array><string>public.image</string></array>
     </dict>
   </array>
 </dict>

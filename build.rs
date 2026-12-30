@@ -8,6 +8,20 @@ fn main() {
 
     #[cfg(windows)]
     {
+        let doc_icons: &[(&str, u16)] = &[
+            ("assets/icons/windows/doc-jpg.ico", 101),
+            ("assets/icons/windows/doc-png.ico", 102),
+            ("assets/icons/windows/doc-webp.ico", 103),
+            ("assets/icons/windows/doc-gif.ico", 104),
+            ("assets/icons/windows/doc-svg.ico", 105),
+            ("assets/icons/windows/doc-jxl.ico", 106),
+            ("assets/icons/windows/doc-avif.ico", 107),
+            ("assets/icons/windows/doc-tiff.ico", 108),
+        ];
+        for (path, _) in doc_icons {
+            println!("cargo:rerun-if-changed={path}");
+        }
+
         let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
         if target_os == "windows" {
             let icon_path = std::path::Path::new("assets/icon.ico");
@@ -22,6 +36,22 @@ fn main() {
             res.set_icon("assets/icon.ico");
             res.set("ProductName", "ViewRS");
             res.set("FileDescription", "ViewRS Image Viewer");
+
+            // 追加 8 个双层格式文档图标（固定资源 ID 101–108），保留原有主图标与版本信息。
+            let mut extra_rc = String::new();
+            for (path, id) in doc_icons {
+                if std::path::Path::new(path).is_file() {
+                    let abs = std::fs::canonicalize(path)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|_| (*path).to_owned());
+                    let escaped = abs.trim_start_matches(r"\\?\").replace('\\', "\\\\");
+                    extra_rc.push_str(&format!("{id} ICON \"{escaped}\"\n"));
+                }
+            }
+            if !extra_rc.is_empty() {
+                res.append_rc_content(&extra_rc);
+            }
+
             if let Err(err) = res.compile() {
                 println!("cargo:warning=嵌入 Windows 应用图标失败：{err}");
             }

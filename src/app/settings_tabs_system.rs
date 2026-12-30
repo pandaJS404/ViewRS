@@ -1,5 +1,6 @@
 //! 设置中心「默认应用」及「关于与更新」标签页。
 
+#[cfg(target_os = "windows")]
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, Div, FontWeight, InteractiveElement, ParentElement, Stateful,

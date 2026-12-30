@@ -667,28 +667,47 @@ impl ViewRsApp {
             cx.notify();
             return;
         }
+        if self.toast.is_some() {
+            self.clear_toast(cx);
+        }
+    }
+
+    /// 切换工具栏显示 / 隐藏（`H` 键或右键菜单；独立于 `Esc`，避免退出全屏时误改用户偏好）。
+    pub(super) fn toggle_toolbar(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        let locale = self.locale();
         if self.settings.toolbar_disabled() {
             self.settings.toolbar_hide_secs = 0;
             self.chrome_visible = true;
             self.peeking_top_bar = false;
             self.persist_settings();
-            let locale = self.locale();
             self.show_toast(
                 locale.pick(
-                    "工具栏已恢复",
-                    "工具列已恢復",
-                    "Toolbar restored",
-                    "ツールバーを復元しました",
+                    "工具栏已显示",
+                    "工具列已顯示",
+                    "Toolbar shown",
+                    "ツールバーを表示しました",
                 ),
                 false,
                 cx,
             );
-            cx.notify();
-            return;
+        } else {
+            self.settings.toolbar_hide_secs = crate::settings::TOOLBAR_HIDE_OFF;
+            self.chrome_visible = false;
+            self.peeking_top_bar = false;
+            self.persist_settings();
+            self.show_toast(
+                locale.pick(
+                    "工具栏已隐藏（按 H 恢复）",
+                    "工具列已隱藏（按 H 恢復）",
+                    "Toolbar hidden (press H to show)",
+                    "ツールバーを非表示にしました (H で復元)",
+                ),
+                false,
+                cx,
+            );
         }
-        if self.toast.is_some() {
-            self.clear_toast(cx);
-        }
+        cx.notify();
     }
 
     pub(super) fn has_modal_dialog(&self) -> bool {
@@ -942,6 +961,11 @@ impl ViewRsApp {
         if self.show_info {
             self.show_info = false;
             cx.notify();
+        }
+        if event.click_count >= 2 && self.show_ocr_panel {
+            cx.stop_propagation();
+            self.close_ocr_panel(cx);
+            return;
         }
         if event.click_count >= 2 && self.current_image.is_some() {
             if self.canvas_window_drag_active() {

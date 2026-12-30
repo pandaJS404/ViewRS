@@ -6,8 +6,10 @@
 //! - Linux: `$XDG_CONFIG_HOME/viewrs/settings.ini` 或 `~/.config/viewrs/settings.ini`
 
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::i18n::{LanguagePref, Locale};
@@ -477,6 +479,8 @@ pub struct AppSettings {
     pub saved_window_bounds: Option<SavedWindowBounds>,
     /// 启动后延迟 1 分钟静默自动检查更新。
     pub auto_check_updates: bool,
+    /// 单实例运行（默认关闭；开启后再次打开图片复用已有窗口，重启生效）。
+    pub single_instance: bool,
     /// 界面语言偏好（默认跟随系统）。
     pub language: LanguagePref,
 }
@@ -507,6 +511,7 @@ impl Default for AppSettings {
             startup_window_mode: StartupWindowMode::Remember,
             saved_window_bounds: None,
             auto_check_updates: true,
+            single_instance: false,
             language: LanguagePref::Auto,
         }
     }
@@ -598,6 +603,7 @@ impl AppSettings {
              startup_window_mode={}\n\
              window_bounds={}\n\
              auto_check_updates={}\n\
+             single_instance={}\n\
              language={}\n",
             self.dark_theme,
             self.show_checkerboard,
@@ -622,6 +628,7 @@ impl AppSettings {
             self.startup_window_mode.as_key(),
             saved_bounds,
             self.auto_check_updates,
+            self.single_instance,
             self.language.as_key(),
         )
     }
@@ -780,6 +787,11 @@ impl AppSettings {
                         s.auto_check_updates = b;
                     }
                 }
+                "single_instance" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        s.single_instance = b;
+                    }
+                }
                 "language" => {
                     if let Some(lang) = LanguagePref::from_key(val) {
                         s.language = lang;
@@ -790,6 +802,33 @@ impl AppSettings {
         }
         s
     }
+}
+
+/// 上一次 `load_settings()` 是否因非 `NotFound` 错误（权限/IO/UTF-8）而失败。
+///
+/// 置位后自动保存会跳过覆盖已有文件，避免用默认值抹掉用户的真实配置。
+static LOAD_FAILED: AtomicBool = AtomicBool::new(false);
+/// 原子保存临时文件序号，保证同进程多次保存不会互相覆盖临时文件。
+static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 解析 Linux 设置路径：忽略空值或非绝对路径的 `XDG_CONFIG_HOME`，回退到 `$HOME/.config`。
+#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+fn resolve_xdg_settings_path(
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(xdg) = xdg_config_home {
+        let xdg_path = PathBuf::from(xdg);
+        if !xdg.is_empty() && xdg_path.is_absolute() {
+            return Some(xdg_path.join("viewrs").join("settings.ini"));
+        }
+    }
+    home.filter(|dir| !dir.is_empty()).map(|dir| {
+        PathBuf::from(dir)
+            .join(".config")
+            .join("viewrs")
+            .join("settings.ini")
+    })
 }
 
 /// 返回当前平台的设置文件路径。
@@ -811,40 +850,115 @@ pub fn settings_file_path() -> Option<PathBuf> {
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
-        if let Some(xdg) = env::var_os("XDG_CONFIG_HOME") {
-            Some(PathBuf::from(xdg).join("viewrs").join("settings.ini"))
-        } else {
-            env::var_os("HOME").map(|dir| {
-                PathBuf::from(dir)
-                    .join(".config")
-                    .join("viewrs")
-                    .join("settings.ini")
-            })
+        resolve_xdg_settings_path(
+            env::var_os("XDG_CONFIG_HOME").as_deref(),
+            env::var_os("HOME").as_deref(),
+        )
+    }
+}
+
+/// 从指定路径读取设置，并返回 `(设置, 是否发生非 NotFound 的读取失败)`。
+fn load_settings_from_path(path: &Path) -> (AppSettings, bool) {
+    match fs::read_to_string(path) {
+        Ok(content) => (AppSettings::from_ini(&content), false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (AppSettings::default(), false),
+        Err(err) => {
+            log::warn!(
+                "读取设置文件失败（{}），本次运行不会自动覆盖该文件：{err}",
+                path.display()
+            );
+            (AppSettings::default(), true)
         }
     }
 }
 
 /// 从磁盘加载设置；不存在或读取失败时返回默认值。
+///
+/// 若失败原因不是 `NotFound`（例如权限不足或文件不是有效 UTF-8），会记录警告并置位
+/// `LOAD_FAILED`，阻止后续自动保存覆盖原文件。
 #[must_use]
 pub fn load_settings() -> AppSettings {
     let Some(path) = settings_file_path() else {
+        LOAD_FAILED.store(false, Ordering::SeqCst);
         return AppSettings::default();
     };
-    match fs::read_to_string(path) {
-        Ok(content) => AppSettings::from_ini(&content),
-        Err(_) => AppSettings::default(),
+    let (settings, failed) = load_settings_from_path(&path);
+    LOAD_FAILED.store(failed, Ordering::SeqCst);
+    settings
+}
+
+/// 原子写入设置文件：先写同目录唯一临时文件并刷新，再替换目标文件。
+fn atomic_write_settings(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let Some(parent) = path.parent() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "设置文件路径缺少父目录",
+        ));
+    };
+    fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("settings.ini");
+    let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(rename_err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(rename_err);
+    }
+    Ok(())
+}
+
+/// 将设置写入指定路径；若此前读取失败，仅当目标确实不存在时才允许写入（fail closed）。
+fn save_settings_to_path(path: &Path, settings: &AppSettings, load_failed: bool) -> bool {
+    if load_failed {
+        match fs::symlink_metadata(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                log::warn!(
+                    "设置文件此前读取失败，已跳过自动保存以免覆盖原文件：{}",
+                    path.display()
+                );
+                return false;
+            }
+            Err(err) => {
+                log::warn!(
+                    "无法确认设置文件状态，已跳过自动保存以免覆盖原文件（{}）：{err}",
+                    path.display()
+                );
+                return false;
+            }
+        }
+    }
+    match atomic_write_settings(path, &settings.to_ini()) {
+        Ok(()) => true,
+        Err(err) => {
+            log::warn!("保存设置失败（{}）：{err}", path.display());
+            false
+        }
     }
 }
 
-/// 将设置静默保存到磁盘（自动创建父目录）。
+/// 将设置静默保存到磁盘（自动创建父目录，原子替换且不覆盖读取失败的原文件）。
 pub fn save_settings(settings: &AppSettings) {
     let Some(path) = settings_file_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(path, settings.to_ini());
+    save_settings_to_path(&path, settings, LOAD_FAILED.load(Ordering::SeqCst));
 }
 
 #[cfg(test)]
@@ -883,6 +997,7 @@ mod tests {
                 maximized: false,
             }),
             auto_check_updates: false,
+            single_instance: true,
             language: LanguagePref::JaJp,
         };
         let ini = custom.to_ini();
@@ -928,5 +1043,149 @@ mod tests {
         assert_eq!(parsed.wheel_zoom_percent, 5);
         assert_eq!(parsed.filmstrip_count, 25);
         assert!(parsed.dark_theme);
+        assert!(!parsed.single_instance);
+    }
+
+    fn temp_settings_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "viewrs-settings-test-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp settings dir");
+        dir
+    }
+
+    #[test]
+    fn atomic_save_replaces_settings_and_leaves_no_temp_files() {
+        let dir = temp_settings_dir("atomic");
+        let path = dir.join("settings.ini");
+        let first = AppSettings {
+            dark_theme: false,
+            ..AppSettings::default()
+        };
+        assert!(save_settings_to_path(&path, &first, false));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read first"),
+            first.to_ini()
+        );
+
+        let second = AppSettings {
+            dark_theme: true,
+            slideshow_interval_secs: 8,
+            ..AppSettings::default()
+        };
+        assert!(save_settings_to_path(&path, &second, false));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read second"),
+            second.to_ini()
+        );
+
+        let entries: Vec<String> = fs::read_dir(&dir)
+            .expect("list dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["settings.ini".to_owned()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_load_prevents_clobbering_existing_settings_file() {
+        let dir = temp_settings_dir("noclobber");
+        let path = dir.join("settings.ini");
+        let original = "# user settings\ndark_theme=false\n";
+        fs::write(&path, original).expect("seed settings");
+
+        // 读取失败置位时，自动保存不得覆盖已有文件。
+        let replacement = AppSettings::default();
+        assert!(!save_settings_to_path(&path, &replacement, true));
+        assert_eq!(fs::read_to_string(&path).expect("read original"), original);
+
+        // 文件已不存在时允许重新写入。
+        fs::remove_file(&path).expect("remove settings");
+        assert!(save_settings_to_path(&path, &replacement, true));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read replacement"),
+            replacement.to_ini()
+        );
+
+        // 读取成功后（标志清除）允许正常覆盖。
+        let updated = AppSettings {
+            dark_theme: false,
+            ..AppSettings::default()
+        };
+        assert!(save_settings_to_path(&path, &updated, false));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read updated"),
+            updated.to_ini()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_reports_failure_for_unreadable_path_but_not_missing_file() {
+        let dir = temp_settings_dir("loadfail");
+        let missing = dir.join("missing.ini");
+        let (_, missing_failed) = load_settings_from_path(&missing);
+        assert!(!missing_failed);
+
+        // 目录无法作为 UTF-8 文件读取：属于非 NotFound 错误。
+        let unreadable = dir.join("settings.ini");
+        fs::create_dir_all(&unreadable).expect("create directory in place of file");
+        let (settings, failed) = load_settings_from_path(&unreadable);
+        assert!(failed);
+        assert_eq!(settings, AppSettings::default());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn xdg_config_home_requires_absolute_non_empty_path() {
+        let abs_base = std::env::temp_dir();
+        let abs_xdg = abs_base.join("xdg");
+        let abs_home = abs_base.join("home");
+
+        assert_eq!(
+            resolve_xdg_settings_path(Some(abs_xdg.as_os_str()), Some(abs_home.as_os_str())),
+            Some(abs_xdg.join("viewrs").join("settings.ini"))
+        );
+        // 相对路径被忽略，回退到 $HOME/.config。
+        assert_eq!(
+            resolve_xdg_settings_path(
+                Some(OsStr::new("relative/config")),
+                Some(abs_home.as_os_str())
+            ),
+            Some(abs_home.join(".config").join("viewrs").join("settings.ini"))
+        );
+        // 空值被忽略，回退到 $HOME/.config。
+        assert_eq!(
+            resolve_xdg_settings_path(Some(OsStr::new("")), Some(abs_home.as_os_str())),
+            Some(abs_home.join(".config").join("viewrs").join("settings.ini"))
+        );
+        assert_eq!(resolve_xdg_settings_path(None, None), None);
+        assert_eq!(
+            resolve_xdg_settings_path(Some(OsStr::new("relative")), None),
+            None
+        );
+    }
+
+    #[test]
+    fn failed_atomic_replace_cleans_temp_and_leaves_target_untouched() {
+        let dir = temp_settings_dir("replacefail");
+        let path = dir.join("settings.ini");
+        fs::create_dir_all(&path).expect("create directory at target path");
+        let settings = AppSettings::default();
+        assert!(!save_settings_to_path(&path, &settings, false));
+        assert!(path.is_dir());
+
+        let entries: Vec<String> = fs::read_dir(&dir)
+            .expect("list dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["settings.ini".to_owned()]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

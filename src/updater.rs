@@ -16,6 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::settings;
 
+static UPDATE_DOWNLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// GitHub 仓库标识。
 pub const GITHUB_REPO: &str = "pandaJS404/ViewRS";
 /// Cloudflare 边缘缓存更新源基地址（Worker 免费反代缓存 GitHub Releases，无 R2 费用风险）。
@@ -84,11 +86,12 @@ impl SemVer {
             .strip_prefix('v')
             .or_else(|| raw.trim().strip_prefix('V'))
             .unwrap_or(raw.trim());
-        // 仅比较正式版 `X.Y.Z`（忽略 `+build`；预发布标签不作为正式更新推送）
-        if trimmed.contains('-') {
+        // 仅比较正式版 `X.Y.Z`（忽略 `+build`；预发布标签不作为正式更新推送）。
+        // 必须先剥离 `+build` 元数据再检查 `-`，否则 `1.2.3+build-7` 会被误判为预发布。
+        let core = trimmed.split('+').next()?;
+        if core.contains('-') {
             return None;
         }
-        let core = trimmed.split('+').next()?;
         let mut parts = core.split('.');
         let major = parts.next()?.parse::<u64>().ok()?;
         let minor = parts.next()?.parse::<u64>().ok()?;
@@ -144,6 +147,15 @@ impl UpdateInfo {
     }
 }
 
+/// 判断字符串是否可作为单个 URL 路径片段安全拼接（拒绝路径穿越与保留字符）。
+fn is_safe_url_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && !seg.contains("..")
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+}
+
 /// 判断给定目录是否为 Inno Setup 安装目录（检查是否存在 `unins000.exe`）。
 #[must_use]
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
@@ -192,15 +204,38 @@ fn build_inno_silent_args(install_dir: Option<&Path>) -> Vec<String> {
 /// 校验更新链接必须为 `https://` 且命中受信任主机白名单（防止恶意重定向或伪造镜像）。
 #[must_use]
 pub fn is_trusted_update_url(url: &str) -> bool {
+    if url.is_empty() || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return false;
+    }
+    // 拒绝任何路径穿越片段（`/../`、`/..`、`\..` 等），即使主机在白名单内。
+    if url.contains("/..") || url.contains("\\..") {
+        return false;
+    }
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.split(':').next().unwrap_or_default();
-    !host.is_empty()
-        && TRUSTED_UPDATE_HOSTS
-            .iter()
-            .any(|allowed| host.eq_ignore_ascii_case(allowed))
+    // 拒绝 userinfo（`https://github.com:x@evil.com/...` 会绕过主机白名单）。
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if host.is_empty() {
+        return false;
+    }
+    if let Some(port) = port
+        && (port.is_empty()
+            || !port.bytes().all(|b| b.is_ascii_digit())
+            || !port.parse::<u16>().is_ok_and(|n| n > 0))
+    {
+        return false;
+    }
+    TRUSTED_UPDATE_HOSTS
+        .iter()
+        .any(|allowed| host.eq_ignore_ascii_case(allowed))
 }
 
 /// 检查是否存在比 `CURRENT_VERSION` 更高的正式版本。
@@ -241,6 +276,16 @@ pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
         return Ok(Some(primary));
     }
 
+    // 网页重定向探测失败时仍尝试 GitHub Release API，避免单点失败直接放弃检查；
+    // 仅当 tag 可解析为合法 SemVer 时才采信，否则继续回退到 Cloudflare 镜像。
+    if let Some(api_info) = curl_get_text(LATEST_RELEASE_API)
+        .ok()
+        .and_then(|body| parse_latest_release(&body))
+        && let Some(remote) = SemVer::parse(&api_info.tag_name)
+    {
+        return Ok((remote > current).then_some(api_info));
+    }
+
     let body = curl_get_text(CF_LATEST_JSON)?;
     let Some(cf_info) = parse_mirror_latest_json(&body) else {
         return Err("检查更新失败：未能解析更新信息".to_owned());
@@ -259,6 +304,9 @@ pub fn parse_mirror_latest_json(json_text: &str) -> Option<UpdateInfo> {
         return None;
     };
     let tag_name = get_str(&map, "tag_name")?.trim().to_owned();
+    if !is_safe_url_segment(&tag_name) {
+        return None;
+    }
     SemVer::parse(&tag_name)?;
     let version = tag_name
         .strip_prefix('v')
@@ -495,7 +543,7 @@ pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
         .split(['?', '#', '/'])
         .next()?
         .trim();
-    (!raw.is_empty()).then(|| raw.to_owned())
+    is_safe_url_segment(raw).then(|| raw.to_owned())
 }
 
 /// 在 GitHub API 限流时按仓库标准命名规则构造对应平台安装包与 `.sha256` 校验链接。
@@ -537,6 +585,9 @@ pub fn parse_latest_release(json_text: &str) -> Option<UpdateInfo> {
         return None;
     };
     let tag_name = get_str(&map, "tag_name")?.trim().to_owned();
+    if !is_safe_url_segment(&tag_name) {
+        return None;
+    }
     let version = tag_name
         .strip_prefix('v')
         .or_else(|| tag_name.strip_prefix('V'))
@@ -548,7 +599,7 @@ pub fn parse_latest_release(json_text: &str) -> Option<UpdateInfo> {
         .unwrap_or("暂无详细更新说明，可前往 Release 页面查看。")
         .to_owned();
     let release_url = get_str(&map, "html_url")
-        .filter(|u| u.starts_with("https://"))
+        .filter(|u| is_trusted_update_url(u))
         .unwrap_or(RELEASES_PAGE)
         .to_owned();
 
@@ -564,7 +615,7 @@ pub fn parse_latest_release(json_text: &str) -> Option<UpdateInfo> {
             ) else {
                 continue;
             };
-            if url.starts_with("https://") && !name.is_empty() {
+            if url.starts_with("https://") && is_safe_url_segment(name) {
                 assets.push(UpdateAsset {
                     name: name.to_owned(),
                     download_url: url.to_owned(),
@@ -623,6 +674,13 @@ pub fn download_and_verify_update(
         .as_ref()
         .ok_or_else(|| "缺少 SHA-256 校验文件，已取消自动安装".to_owned())?;
 
+    if !is_safe_url_segment(&info.tag_name)
+        || !is_safe_url_segment(&installer.name)
+        || !is_safe_url_segment(&sha_asset.name)
+    {
+        return Err("更新元数据包含不安全的路径片段，已拒绝下载".to_owned());
+    }
+
     if !is_trusted_update_url(&installer.download_url)
         || !is_trusted_update_url(&sha_asset.download_url)
     {
@@ -634,8 +692,7 @@ pub fn download_and_verify_update(
     progress.total_bytes.store(0, Ordering::Relaxed);
 
     let safe_name = sanitize_filename(&installer.name);
-    let dest_dir = std::env::temp_dir().join("viewrs-updates");
-    fs::create_dir_all(&dest_dir).map_err(|err| format!("无法创建临时下载目录：{err}"))?;
+    let dest_dir = create_update_download_dir()?;
     let dest_path = dest_dir.join(safe_name);
     let _ = fs::remove_file(&dest_path);
 
@@ -643,34 +700,35 @@ pub fn download_and_verify_update(
         "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
         info.tag_name, sha_asset.name
     );
-    let github_installer_url = format!(
-        "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
-        info.tag_name, installer.name
-    );
     let cf_sha_fallback = format!(
         "{CF_MIRROR_BASE}/releases/{}/{}",
         info.tag_name, sha_asset.name
+    );
+    let github_installer_url = format!(
+        "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
+        info.tag_name, installer.name
     );
     let cf_installer_fallback = format!(
         "{CF_MIRROR_BASE}/releases/{}/{}",
         info.tag_name, installer.name
     );
 
-    // 优先走 GitHub Releases，仅失败时回退至 Cloudflare 边缘缓存镜像以节省免费额度。
-    let sha_primary = if is_trusted_update_url(&github_sha_url) {
-        github_sha_url.as_str()
-    } else {
-        sha_asset.download_url.as_str()
-    };
-    let sha_text = curl_get_text(sha_primary).or_else(|err| {
-        if sha_primary != cf_sha_fallback {
-            curl_get_text(&cf_sha_fallback)
-        } else {
-            Err(err)
+    // 优先直接从 GitHub Releases 获取 `.sha256`（零 CF 流量且可跨源核验）；
+    // 当 GitHub 不可达/超时（例如国内网络环境）时，回退至自有 Cloudflare 边缘缓存镜像，
+    // 仍严格受 HTTPS 主机白名单与 `--proto =https --proto-redir =https` 约束。
+    let expected_hash = match curl_get_text(&github_sha_url)
+        .ok()
+        .and_then(|text| parse_sha256_text(&text))
+    {
+        Some(hash) => hash,
+        None => {
+            if !is_trusted_update_url(&cf_sha_fallback) {
+                return Err("仅允许从受信任的 HTTPS 地址下载更新".to_owned());
+            }
+            let sha_text = curl_get_text(&cf_sha_fallback)?;
+            parse_sha256_text(&sha_text).ok_or_else(|| "SHA-256 校验文件格式无效".to_owned())?
         }
-    })?;
-    let expected_hash =
-        parse_sha256_text(&sha_text).ok_or_else(|| "SHA-256 校验文件格式无效".to_owned())?;
+    };
 
     let mut download_url = if is_trusted_update_url(&github_installer_url) {
         github_installer_url.as_str()
@@ -696,11 +754,14 @@ pub fn download_and_verify_update(
     }
 
     progress.stage.store(2, Ordering::Relaxed);
-    let bytes = fs::read(&dest_path).map_err(|err| {
+    if let Err(err) = ensure_regular_download_file(&dest_path) {
+        let _ = fs::remove_file(&dest_path);
+        return Err(err);
+    }
+    let actual_hash = sha256_file(&dest_path).map_err(|err| {
         let _ = fs::remove_file(&dest_path);
         format!("读取安装包失败：{err}")
     })?;
-    let actual_hash = sha256_hex(&bytes);
     if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
         let _ = fs::remove_file(&dest_path);
         return Err(format!(
@@ -714,9 +775,56 @@ pub fn download_and_verify_update(
     Ok(dest_path)
 }
 
+const MAX_DOWNLOAD_DIR_ATTEMPTS: u32 = 8;
+
+fn create_update_download_dir() -> Result<PathBuf, String> {
+    if let Some(base) = settings::settings_file_path()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .map(|parent| parent.join("updates"))
+        && fs::create_dir_all(&base).is_ok()
+        && let Ok(dir) = create_unique_run_dir(&base, "run-")
+    {
+        return Ok(dir);
+    }
+    let base = std::env::temp_dir();
+    fs::create_dir_all(&base).map_err(|err| format!("无法创建临时下载目录：{err}"))?;
+    create_unique_run_dir(&base, "viewrs-updates-run-")
+        .map_err(|err| format!("无法创建临时下载目录：{err}"))
+}
+
+fn create_unique_run_dir(base: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+    for _ in 0..MAX_DOWNLOAD_DIR_ATTEMPTS {
+        let seq = UPDATE_DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let run_name = format!("{prefix}{}-{nanos}-{seq}", std::process::id());
+        let dir = base.join(run_name);
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "无法创建唯一的更新下载目录",
+    ))
+}
+
+fn ensure_regular_download_file(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|err| format!("无法验证更新包文件：{err}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        let _ = fs::remove_file(path);
+        return Err("更新包不是普通文件，已拒绝使用".to_owned());
+    }
+    Ok(())
+}
+
 /// 在 Windows 上启动 Inno Setup 静默覆盖安装并在完成后自动重启 ViewRS。
 #[cfg(target_os = "windows")]
 pub fn launch_windows_silent_installer(installer_path: &Path) -> Result<(), String> {
+    ensure_regular_download_file(installer_path)?;
     let install_dir = windows_installed_dir();
     let args = build_inno_silent_args(install_dir.as_deref());
     Command::new(installer_path)
@@ -765,6 +873,9 @@ pub fn parse_sha256_text(raw: &str) -> Option<String> {
     }
 }
 
+/// 强制 curl 仅允许 HTTPS（含重定向），防止被降级到 `http://` 或其他协议。
+const CURL_HTTPS_ONLY_ARGS: [&str; 4] = ["--proto", "=https", "--proto-redir", "=https"];
+
 fn curl_command() -> Command {
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut cmd = Command::new(if cfg!(target_os = "windows") {
@@ -792,6 +903,7 @@ fn curl_effective_url(url: &str) -> Result<String, String> {
     };
     let ua = format!("ViewRS/{CURRENT_VERSION}");
     let output = curl_command()
+        .args(CURL_HTTPS_ONLY_ARGS)
         .args([
             "-fsSL",
             "--connect-timeout",
@@ -831,6 +943,7 @@ fn curl_get_text(url: &str) -> Result<String, String> {
     }
     let ua = format!("ViewRS/{CURRENT_VERSION} (+https://github.com/{GITHUB_REPO})");
     let output = curl_command()
+        .args(CURL_HTTPS_ONLY_ARGS)
         .args([
             "-fsSL",
             "--max-time",
@@ -861,6 +974,7 @@ fn curl_content_length(url: &str) -> Option<u64> {
     }
     let ua = format!("ViewRS/{CURRENT_VERSION}");
     let output = curl_command()
+        .args(CURL_HTTPS_ONLY_ARGS)
         .args([
             "-fsSIL",
             "--max-time",
@@ -891,6 +1005,7 @@ fn curl_download_file(url: &str, dest: &Path, progress: &DownloadProgress) -> Re
     }
     let ua = format!("ViewRS/{CURRENT_VERSION}");
     let mut child = curl_command()
+        .args(CURL_HTTPS_ONLY_ARGS)
         .args([
             "-fsSL",
             "--max-time",
@@ -967,19 +1082,26 @@ fn get_str<'a>(map: &'a BTreeMap<String, JsonValue>, key: &str) -> Option<&'a st
     }
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 fn parse_json(input: &str) -> Option<JsonValue> {
     let mut parser = JsonParser {
         bytes: input.as_bytes(),
         pos: 0,
+        depth: MAX_JSON_DEPTH,
     };
     let val = parser.parse_value()?;
     parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return None;
+    }
     Some(val)
 }
 
 struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> JsonParser<'a> {
@@ -1097,6 +1219,16 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_array(&mut self) -> Option<JsonValue> {
+        if self.depth == 0 {
+            return None;
+        }
+        self.depth -= 1;
+        let result = self.parse_array_inner();
+        self.depth += 1;
+        result
+    }
+
+    fn parse_array_inner(&mut self) -> Option<JsonValue> {
         self.pos += 1; // '['
         let mut items = Vec::new();
         self.skip_ws();
@@ -1119,6 +1251,16 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_object(&mut self) -> Option<JsonValue> {
+        if self.depth == 0 {
+            return None;
+        }
+        self.depth -= 1;
+        let result = self.parse_object_inner();
+        self.depth += 1;
+        result
+    }
+
+    fn parse_object_inner(&mut self) -> Option<JsonValue> {
         self.pos += 1; // '{'
         let mut map = BTreeMap::new();
         self.skip_ws();
@@ -1164,32 +1306,88 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-/// 计算任意字节切片的小写十六进制 SHA-256 摘要。
-#[must_use]
-pub fn sha256_hex(data: &[u8]) -> String {
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
+/// SHA-256 初始状态（FIPS 180-4）。
+const SHA256_IV: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
 
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
+/// 流式 SHA-256 计算器，避免一次性读入整个安装包或复制整块数据。
+struct Sha256Hasher {
+    state: [u32; 8],
+    block: [u8; 64],
+    block_len: usize,
+    total_len: u64,
+}
+
+impl Sha256Hasher {
+    fn new() -> Self {
+        Self {
+            state: SHA256_IV,
+            block: [0u8; 64],
+            block_len: 0,
+            total_len: 0,
+        }
     }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    let mut w = [0u32; 64];
-    for chunk in padded.as_chunks::<64>().0 {
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.block_len > 0 {
+            let take = (64 - self.block_len).min(data.len());
+            self.block[self.block_len..self.block_len + take].copy_from_slice(&data[..take]);
+            self.block_len += take;
+            data = &data[take..];
+            if self.block_len == 64 {
+                let block = self.block;
+                self.compress(&block);
+                self.block_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.block[..data.len()].copy_from_slice(data);
+            self.block_len = data.len();
+        }
+    }
+
+    fn finalize(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.block[self.block_len] = 0x80;
+        self.block_len += 1;
+        if self.block_len > 56 {
+            self.block[self.block_len..].fill(0);
+            let block = self.block;
+            self.compress(&block);
+            self.block = [0u8; 64];
+            self.block_len = 0;
+        } else {
+            self.block[self.block_len..56].fill(0);
+        }
+        self.block[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.block;
+        self.compress(&block);
+
+        let mut hex = String::with_capacity(64);
+        for word in self.state {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{word:08x}");
+        }
+        hex
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
         for (i, slot) in w.iter_mut().enumerate().take(16) {
             let base = i * 4;
             *slot = u32::from_be_bytes([
-                chunk[base],
-                chunk[base + 1],
-                chunk[base + 2],
-                chunk[base + 3],
+                block[base],
+                block[base + 1],
+                block[base + 2],
+                block[base + 3],
             ]);
         }
         for i in 16..64 {
@@ -1201,7 +1399,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
                 .wrapping_add(s1);
         }
 
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = self.state;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
@@ -1224,22 +1422,41 @@ pub fn sha256_hex(data: &[u8]) -> String {
             a = temp1.wrapping_add(temp2);
         }
 
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+        self.state[5] = self.state[5].wrapping_add(f);
+        self.state[6] = self.state[6].wrapping_add(g);
+        self.state[7] = self.state[7].wrapping_add(hh);
     }
+}
 
-    let mut hex = String::with_capacity(64);
-    for word in h {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{word:08x}");
+/// 计算任意字节切片的小写十六进制 SHA-256 摘要。
+#[allow(dead_code)]
+#[must_use]
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(data);
+    hasher.finalize()
+}
+
+/// 以固定 64 KiB 块流式计算文件的小写十六进制 SHA-256 摘要。
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
     }
-    hex
+    Ok(hasher.finalize())
 }
 
 #[cfg(test)]
@@ -1329,8 +1546,45 @@ mod tests {
         let info = parse_latest_release(sample).expect("parse release json");
         assert_eq!(info.version, "0.2.15");
         assert!(info.notes.contains("\"Safe\""));
-        assert!(info.installer_asset.is_some());
-        assert!(info.sha256_asset.is_some());
+        let expected_installer = if cfg!(target_os = "windows") {
+            "ViewRS-v0.2.15-windows-x64-setup.exe"
+        } else if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
+            "ViewRS-v0.2.15-macos-arm64.dmg"
+        } else if cfg!(target_os = "macos") {
+            "ViewRS-v0.2.15-macos-x64.dmg"
+        } else {
+            "ViewRS-v0.2.15-linux-x64.deb"
+        };
+        let installer = info.installer_asset.expect("installer");
+        assert_eq!(installer.name, expected_installer);
+        let sha = info.sha256_asset.expect("sha256");
+        assert_eq!(sha.name, format!("{expected_installer}.sha256"));
+
+        let untrusted =
+            r#"{"tag_name":"v0.2.15","html_url":"https://evil.example/releases/tag/v0.2.15"}"#;
+        let info =
+            parse_latest_release(untrusted).expect("parse release json with untrusted html_url");
+        assert_eq!(info.release_url, RELEASES_PAGE);
+    }
+
+    #[test]
+    fn download_and_verify_update_rejects_unsafe_metadata_and_untrusted_urls() {
+        let progress = DownloadProgress::default();
+
+        let mut bad_tag = build_fallback_update_info("v0.2.36", RELEASES_PAGE);
+        bad_tag.tag_name = "v0.2.36+../../evil".to_owned();
+        let err = download_and_verify_update(&bad_tag, &progress).expect_err("reject unsafe tag");
+        assert!(err.contains("不安全"));
+
+        let mut bad_url = build_fallback_update_info("v0.2.36", RELEASES_PAGE);
+        bad_url
+            .sha256_asset
+            .as_mut()
+            .expect("sha asset")
+            .download_url = "http://dl.942159879.xyz/releases/v0.2.36/checksum.sha256".to_owned();
+        let err =
+            download_and_verify_update(&bad_url, &progress).expect_err("reject untrusted url");
+        assert!(err.contains("受信任"));
     }
 
     #[test]
@@ -1432,5 +1686,190 @@ mod tests {
         assert!(!is_trusted_update_url(
             "https://dl.942159879.xyz.evil.com/foo.exe"
         ));
+    }
+
+    #[test]
+    fn trusted_url_rejects_userinfo_whitespace_and_invalid_ports() {
+        assert!(is_trusted_update_url(
+            "https://github.com/pandaJS404/ViewRS/releases/latest"
+        ));
+        assert!(is_trusted_update_url(
+            "https://github.com:443/pandaJS404/ViewRS"
+        ));
+        // userinfo `@` bypass attempts
+        assert!(!is_trusted_update_url(
+            "https://github.com:x@evil.com/payload.exe"
+        ));
+        assert!(!is_trusted_update_url(
+            "https://user@github.com/payload.exe"
+        ));
+        assert!(!is_trusted_update_url(
+            "https://evil.com@github.com/payload.exe"
+        ));
+        // whitespace / control characters
+        assert!(!is_trusted_update_url("https://github.com /payload.exe"));
+        assert!(!is_trusted_update_url("https://github.com/pay\nload.exe"));
+        assert!(!is_trusted_update_url("https://github.com/pay\tload.exe"));
+        // invalid ports
+        assert!(!is_trusted_update_url("https://github.com:abc/payload.exe"));
+        assert!(!is_trusted_update_url("https://github.com:/payload.exe"));
+        assert!(!is_trusted_update_url("https://github.com:0/payload.exe"));
+        assert!(!is_trusted_update_url(
+            "https://github.com:99999/payload.exe"
+        ));
+    }
+
+    #[test]
+    fn rejects_path_traversal_in_tag_and_asset_segments() {
+        let evil = "v9.9.9+../../../../attacker/repo/releases/download/v1/x";
+        assert!(!is_safe_url_segment(evil));
+        assert!(!is_safe_url_segment(".."));
+        assert!(!is_safe_url_segment("v1.0.0/../../x"));
+        assert!(!is_safe_url_segment("v1.0.0\\..\\x"));
+        assert!(!is_safe_url_segment("v1?x"));
+        assert!(!is_safe_url_segment("v1#x"));
+        assert!(!is_safe_url_segment("v1%2e"));
+        assert!(!is_safe_url_segment("v1 x"));
+        assert!(!is_safe_url_segment(""));
+        assert!(is_safe_url_segment("v0.2.36+build.1"));
+        assert!(is_safe_url_segment("ViewRS-v0.2.36-windows-x64-setup.exe"));
+
+        let evil_url =
+            format!("https://github.com/pandaJS404/ViewRS/releases/download/{evil}/ViewRS.exe");
+        assert!(!is_trusted_update_url(&evil_url));
+        assert!(!is_trusted_update_url(
+            "https://github.com/pandaJS404/ViewRS/\\..\\evil"
+        ));
+
+        let mirror_json = format!(r#"{{"tag_name":"{evil}","notes":"x"}}"#);
+        assert!(parse_mirror_latest_json(&mirror_json).is_none());
+        let release_json = format!(r#"{{"tag_name":"{evil}"}}"#);
+        assert!(parse_latest_release(&release_json).is_none());
+
+        let tag_url = format!("https://github.com/pandaJS404/ViewRS/releases/tag/{evil}");
+        assert!(extract_tag_from_release_url(&tag_url).is_none());
+    }
+
+    #[test]
+    fn semver_strips_build_metadata_before_prerelease_check() {
+        assert_eq!(
+            SemVer::parse("v1.2.3+build-7"),
+            Some(SemVer {
+                major: 1,
+                minor: 2,
+                patch: 3,
+            })
+        );
+        assert_eq!(
+            SemVer::parse("1.2.3+exp.sha.5114f85"),
+            Some(SemVer {
+                major: 1,
+                minor: 2,
+                patch: 3,
+            })
+        );
+        assert!(SemVer::parse("v1.2.3-beta+build-7").is_none());
+    }
+
+    #[test]
+    fn parse_json_rejects_excessive_nesting() {
+        let nested = format!("{}{}", "[".repeat(100), "]".repeat(100));
+        assert!(parse_json(&nested).is_none());
+        let at_limit = format!(
+            "{}{}",
+            "[".repeat(MAX_JSON_DEPTH),
+            "]".repeat(MAX_JSON_DEPTH)
+        );
+        assert!(parse_json(&at_limit).is_some());
+        let over_limit = format!(
+            "{}{}",
+            "[".repeat(MAX_JSON_DEPTH + 1),
+            "]".repeat(MAX_JSON_DEPTH + 1)
+        );
+        assert!(parse_json(&over_limit).is_none());
+    }
+
+    #[test]
+    fn parse_json_rejects_trailing_garbage() {
+        assert!(parse_json(r#"{"tag_name":"v1.2.3"}"#).is_some());
+        assert!(parse_json("{\"tag_name\":\"v1.2.3\"}  \n\t").is_some());
+        assert!(parse_json(r#"{"tag_name":"v1.2.3"} trailing"#).is_none());
+        assert!(parse_json(r#"{"tag_name":"v1.2.3"}{"extra":1}"#).is_none());
+        assert!(parse_latest_release(r#"{"tag_name":"v1.2.3"}{"tag_name":"v9.9.9"}"#).is_none());
+    }
+
+    #[test]
+    fn sha256_matches_nist_block_boundary_vectors_and_fragmented_updates() {
+        // NIST 已知答案：55 字节与 56 字节 'a' 分别落在单块填充上限与需要额外压缩块的两侧。
+        let a55 = vec![b'a'; 55];
+        assert_eq!(
+            sha256_hex(&a55),
+            "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"
+        );
+        let a56 = vec![b'a'; 56];
+        assert_eq!(
+            sha256_hex(&a56),
+            "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"
+        );
+
+        // 分片 update() 跨越 64 字节块边界时，结果必须与一次性计算一致。
+        let data: Vec<u8> = (0..200).map(|i| ((i * 17 + 3) % 251) as u8).collect();
+        let expected = sha256_hex(&data);
+        for chunk_size in [1usize, 7, 13, 63, 64, 65, 128] {
+            let mut hasher = Sha256Hasher::new();
+            for chunk in data.chunks(chunk_size) {
+                hasher.update(chunk);
+            }
+            assert_eq!(
+                hasher.finalize(),
+                expected,
+                "chunk size {chunk_size} mismatch"
+            );
+        }
+
+        // 手工切分：跨块边界前后各一段碎片，再补尾块。
+        let mut hasher = Sha256Hasher::new();
+        for piece in [
+            &data[..55],
+            &data[55..56],
+            &data[56..64],
+            &data[64..65],
+            &data[65..],
+        ] {
+            hasher.update(piece);
+        }
+        assert_eq!(hasher.finalize(), expected);
+    }
+
+    #[test]
+    fn streaming_sha256_file_matches_known_vectors_across_chunks() {
+        let path = std::env::temp_dir().join(format!(
+            "viewrs-sha256-stream-{}-{}.bin",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+
+        // 跨越多个 64 KiB 读取块与填充边界，并对照 NIST 100 万个 'a' 的已知摘要。
+        let million_a = vec![b'a'; 1_000_000];
+        std::fs::write(&path, &million_a).expect("write million-a file");
+        let streamed = sha256_file(&path).expect("hash million-a file");
+        assert_eq!(
+            streamed,
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+        assert_eq!(streamed, sha256_hex(&million_a));
+
+        for size in [0usize, 55, 56, 64, 65, 65_536, 65_537, 131_073] {
+            let data: Vec<u8> = (0..size).map(|i| ((i * 31 + 7) % 251) as u8).collect();
+            std::fs::write(&path, &data).expect("write patterned file");
+            assert_eq!(
+                sha256_file(&path).expect("hash patterned file"),
+                sha256_hex(&data),
+                "size {size} mismatch"
+            );
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }

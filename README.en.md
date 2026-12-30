@@ -75,7 +75,7 @@
 
 | Metric (lower is better) | ViewRS `v0.2.26` | Windows 11 Photos | Difference |
 | --- | --- | --- | --- |
-| **Disk Footprint** | **20.94 MB** (single binary incl. SVG/JXL/OCR/AVIF & 29 icons) | 881.2 MB | **42.1× smaller** (-97.6%) |
+| **Size (Download / Installed)** | **~7 MB** installer (`v0.2.37` Win `7.28 MB` / macOS `8.53 MB`) · **20.94 MB** single binary (incl. SVG/JXL/OCR/AVIF & 29 icons) | 881.2 MB | **42.1× smaller** (-97.6%) |
 | **Window Ready Time (median of 5)** | **124 ms** (124–125 ms) | 348 ms (333–348 ms) | **2.8× faster** (-64.4%) |
 | **Private WS RAM — JPEG** | **30.3 MB** (1 process) | 142.0 MB (2 processes) | **4.7× less** (-78.7%) |
 | **Private WS RAM — 4K PNG Folder** | **50.6 MB** (1 process) | 184.7 MB (2 processes) | **3.7× less** (-72.6%) |
@@ -221,7 +221,7 @@ On macOS, `Ctrl` automatically maps to `Cmd`.
 | **File & Info** | Double-click filename / `F2` | Rename image (preserves extension) |
 | **File & Info** | `Delete` | Move to Recycle Bin / Trash (confirmable with `Enter`) |
 | **Mouse** | Right-click / Middle-click (configurable) | Compact context menu / Middle-click action (default: None) |
-| **Appearance** | `G` / `T` / `L` | Toggle filmstrip / checkerboard / dark-light theme |
+| **Appearance** | `G` / `H` / `T` / `L` | Toggle filmstrip / toolbar / checkerboard / dark-light theme |
 
 ## Building from Source
 

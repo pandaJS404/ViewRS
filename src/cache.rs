@@ -31,6 +31,8 @@ const MAX_THUMB_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BG_DECODE_PIXELS: u64 = 48_000_000;
 /// 缩略图最长边（像素），保证缩略图清晰度与极低内存占用。
 pub const THUMBNAIL_MAX_EDGE: u32 = 160;
+/// 缩略图缓存最多保留的条目数，防止浏览超大目录时内存无限增长。
+const MAX_THUMB_ENTRIES: usize = 1024;
 
 /// 缓存复合键：路径与归一化旋转状态（0=0°, 1=90°, 2=180°, 3=270°）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -193,7 +195,7 @@ impl ImageCache {
 
     /// 统计 `files` 列表中已缓存（原始方向 0°）的图片数量。
     #[must_use]
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn cached_count_for(&self, files: &[PathBuf]) -> usize {
         let Ok(guard) = self.inner.lock() else {
             return 0;
@@ -259,10 +261,74 @@ impl ImageCache {
     }
 }
 
+#[derive(Default)]
+struct ThumbnailCacheInner {
+    entries: HashMap<PathBuf, Arc<RenderImage>>,
+    order: VecDeque<PathBuf>,
+    failed: HashSet<PathBuf>,
+    failed_order: VecDeque<PathBuf>,
+    /// 已处理过（含已淘汰）的路径集合，仅保存路径本身，用于进度统计。
+    attempted: HashSet<PathBuf>,
+}
+
+impl ThumbnailCacheInner {
+    fn insert(&mut self, path: PathBuf, thumb: Arc<RenderImage>) {
+        if self.failed.remove(&path) {
+            self.failed_order.retain(|p| p != &path);
+        }
+        if self.entries.contains_key(&path) {
+            self.order.retain(|p| p != &path);
+        } else {
+            while self.entries.len() >= MAX_THUMB_ENTRIES {
+                let Some(oldest) = self.order.pop_front() else {
+                    break;
+                };
+                self.entries.remove(&oldest);
+            }
+        }
+        self.attempted.insert(path.clone());
+        self.order.push_back(path.clone());
+        self.entries.insert(path, thumb);
+    }
+
+    fn mark_failed(&mut self, path: PathBuf) {
+        if self.entries.remove(&path).is_some() {
+            self.order.retain(|p| p != &path);
+        }
+        self.attempted.insert(path.clone());
+        if self.failed.insert(path.clone()) {
+            self.failed_order.push_back(path);
+            while self.failed.len() > MAX_THUMB_ENTRIES {
+                let Some(oldest) = self.failed_order.pop_front() else {
+                    break;
+                };
+                self.failed.remove(&oldest);
+            }
+        }
+    }
+
+    fn remove(&mut self, path: &Path) -> bool {
+        let removed_entry = self.entries.remove(path).is_some();
+        if removed_entry {
+            self.order.retain(|p| p != path);
+        }
+        let removed_failed = self.failed.remove(path);
+        if removed_failed {
+            self.failed_order.retain(|p| p != path);
+        }
+        let removed_attempted = self.attempted.remove(path);
+        removed_entry || removed_failed || removed_attempted
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        self.entries.contains_key(path) || self.failed.contains(path)
+    }
+}
+
 /// 线程安全的轻量缩略图缓存（供底部缩略图栏快速显示整组文件夹图片）。
 #[derive(Clone, Default)]
 pub struct ThumbnailCache {
-    entries: Arc<Mutex<HashMap<PathBuf, Arc<RenderImage>>>>,
+    inner: Arc<Mutex<ThumbnailCacheInner>>,
     revision: Arc<AtomicU64>,
 }
 
@@ -270,47 +336,59 @@ impl ThumbnailCache {
     /// 读取指定路径的缩略图句柄。
     #[must_use]
     pub fn get(&self, path: &Path) -> Option<Arc<RenderImage>> {
-        let Ok(guard) = self.entries.lock() else {
+        let Ok(guard) = self.inner.lock() else {
             return None;
         };
-        guard.get(path).cloned()
+        guard.entries.get(path).cloned()
     }
 
-    /// 判断指定路径是否已有缩略图。
+    /// 判断指定路径是否已有缩略图或已标记解码失败（避免重复尝试损坏文件）。
     #[must_use]
     pub fn contains(&self, path: &Path) -> bool {
-        let Ok(guard) = self.entries.lock() else {
+        let Ok(guard) = self.inner.lock() else {
             return false;
         };
-        guard.contains_key(path)
+        guard.contains(path)
     }
 
     /// 写入缩略图并递增版本号，通知 UI 轮询任务刷新画面。
     pub fn insert(&self, path: PathBuf, thumb: Arc<RenderImage>) {
-        let Ok(mut guard) = self.entries.lock() else {
+        let Ok(mut guard) = self.inner.lock() else {
             return;
         };
         guard.insert(path, thumb);
         self.revision.fetch_add(1, Ordering::Release);
     }
 
-    /// 移除指定路径的缩略图（如移入回收站后）。
-    pub fn invalidate_path(&self, path: &Path) {
-        let Ok(mut guard) = self.entries.lock() else {
+    /// 标记指定路径解码失败并递增版本号，使进度统计将其视为已尝试。
+    pub fn mark_failed(&self, path: PathBuf) {
+        let Ok(mut guard) = self.inner.lock() else {
             return;
         };
-        if guard.remove(path).is_some() {
+        guard.mark_failed(path);
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    /// 移除指定路径的缩略图与失败标记（如移入回收站后）。
+    pub fn invalidate_path(&self, path: &Path) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        if guard.remove(path) {
             self.revision.fetch_add(1, Ordering::Release);
         }
     }
 
-    /// 统计 `files` 列表中已生成缩略图的图片数量。
+    /// 统计 `files` 列表中已生成缩略图或已尝试解码（含失败、已淘汰）的图片数量。
     #[must_use]
     pub fn loaded_count_for(&self, files: &[PathBuf]) -> usize {
-        let Ok(guard) = self.entries.lock() else {
+        let Ok(guard) = self.inner.lock() else {
             return 0;
         };
-        files.iter().filter(|p| guard.contains_key(*p)).count()
+        files
+            .iter()
+            .filter(|p| guard.contains(p) || guard.attempted.contains(*p))
+            .count()
     }
 
     /// 返回当前缩略图缓存修订号，用于 UI 轻量变更检测。
@@ -524,11 +602,16 @@ impl ThumbnailLoader {
         let handle = thread::Builder::new()
             .name("viewrs-thumbnails".to_owned())
             .spawn(move || {
-                while let Ok(mut queue) = rx.recv() {
-                    while let Ok(newer) = rx.try_recv() {
-                        queue = newer;
-                    }
-                    for path in queue {
+                while let Ok(batch) = rx.recv() {
+                    let mut queue: VecDeque<PathBuf> = batch.into();
+                    loop {
+                        // 每处理一张前都检查是否有更新批次，有则立即放弃旧目录剩余工作。
+                        while let Ok(newer) = rx.try_recv() {
+                            queue = newer.into();
+                        }
+                        let Some(path) = queue.pop_front() else {
+                            break;
+                        };
                         if thumbs.contains(&path) {
                             continue;
                         }
@@ -556,6 +639,7 @@ impl ThumbnailLoader {
                             Ok(thumb) => thumbs.insert(path, thumb),
                             Err(err) => {
                                 log::debug!("后台缩略图跳过 {}: {err}", path.display());
+                                thumbs.mark_failed(path);
                             }
                         }
                     }
@@ -675,6 +759,47 @@ mod tests {
         thumbs.invalidate_path(&p);
         assert_eq!(thumbs.revision(), 2);
         assert!(!thumbs.contains(&p));
+    }
+
+    #[test]
+    fn failed_thumbnail_counts_as_done_for_progress() {
+        let thumbs = ThumbnailCache::default();
+        let broken = PathBuf::from("broken.png");
+        let files = vec![broken.clone()];
+        assert_eq!(thumbs.loaded_count_for(&files), 0);
+        assert!(!thumbs.contains(&broken));
+
+        thumbs.mark_failed(broken.clone());
+        assert_eq!(thumbs.revision(), 1);
+        assert!(thumbs.contains(&broken));
+        assert!(thumbs.get(&broken).is_none());
+        assert_eq!(thumbs.loaded_count_for(&files), 1);
+
+        thumbs.invalidate_path(&broken);
+        assert_eq!(thumbs.revision(), 2);
+        assert!(!thumbs.contains(&broken));
+        assert_eq!(thumbs.loaded_count_for(&files), 0);
+    }
+
+    #[test]
+    fn thumbnail_cache_respects_entry_cap() {
+        let thumbs = ThumbnailCache::default();
+        let img = dummy_image(2, 2);
+        let total = MAX_THUMB_ENTRIES + 16;
+        let files: Vec<PathBuf> = (0..total)
+            .map(|i| PathBuf::from(format!("{i}.png")))
+            .collect();
+        for path in &files {
+            thumbs.insert(path.clone(), Arc::clone(&img.render_image));
+        }
+        assert_eq!(
+            thumbs.loaded_count_for(&files),
+            total,
+            "attempted tracking must cover evicted entries so progress polling terminates"
+        );
+        assert!(!thumbs.contains(&files[0]));
+        assert!(thumbs.get(&files[0]).is_none());
+        assert!(thumbs.contains(&files[total - 1]));
     }
 
     #[test]

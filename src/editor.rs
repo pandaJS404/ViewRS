@@ -1,9 +1,11 @@
 //! 轻量图片编辑（裁剪 / 翻转 / 调色）与批量格式转换缩放模块（零新增依赖）。
 
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::RenderImage;
 use image::codecs::jpeg::JpegEncoder;
@@ -384,18 +386,18 @@ impl EditAdjustments {
 /// 对源图像应用完整编辑参数（可选是否执行裁剪）。
 #[must_use]
 pub fn apply_edits(src: &RgbaImage, edits: &EditAdjustments, include_crop: bool) -> RgbaImage {
-    let mut img = if include_crop && !edits.crop.is_full() {
-        let (x, y, w, h) = edits.crop.to_pixel_rect(src.width(), src.height());
-        imageops::crop_imm(src, x, y, w, h).to_image()
-    } else {
-        src.clone()
-    };
+    let mut img = src.clone();
 
+    // 先翻转再裁剪，使裁剪框坐标作用在编辑弹窗预览（已翻转）的像素上。
     if edits.flip_h {
         img = imageops::flip_horizontal(&img);
     }
     if edits.flip_v {
         img = imageops::flip_vertical(&img);
+    }
+    if include_crop && !edits.crop.is_full() {
+        let (x, y, w, h) = edits.crop.to_pixel_rect(img.width(), img.height());
+        img = imageops::crop_imm(&img, x, y, w, h).to_image();
     }
     if edits.brightness != 0 {
         let delta = ((edits.brightness.clamp(-100, 100) as f32) * 1.2).round() as i32;
@@ -477,16 +479,90 @@ pub fn unique_export_path(src_path: &Path, settings: &ExportSettings, edited: bo
     if !primary.exists() {
         return primary;
     }
-    for n in 2..10_000 {
+    for n in 2..10_000u32 {
         let candidate = dir.join(format!("{stem}{suffix}_{n}.{ext}"));
         if !candidate.exists() {
             return candidate;
         }
     }
-    dir.join(format!("{stem}{suffix}_copy.{ext}"))
+    // 绝不返回已存在的 `_copy` 路径：继续探测 `_copy` / `_copy_N` 直到找到空位。
+    let copy_stem = format!("{stem}{suffix}_copy");
+    let copy_primary = dir.join(format!("{copy_stem}.{ext}"));
+    if !copy_primary.exists() {
+        return copy_primary;
+    }
+    let mut copy_idx = 2u64;
+    loop {
+        let candidate = dir.join(format!("{copy_stem}_{copy_idx}.{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        copy_idx += 1;
+    }
 }
 
-/// 将 `RgbaImage` 按导出配置缩放并编码写入目标文件。
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_sibling_path(dest: &Path, tag: &str) -> PathBuf {
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("image");
+    let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let pid = std::process::id();
+    parent.join(format!(".{name}.{tag}-{pid}-{nanos}-{counter}"))
+}
+
+fn create_temp_file(dest: &Path) -> Result<(PathBuf, File), String> {
+    for _ in 0..32 {
+        let path = unique_sibling_path(dest, "tmp");
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("创建临时输出文件失败：{err}")),
+        }
+    }
+    Err("无法创建唯一的临时输出文件".to_owned())
+}
+
+/// 先写入同目录临时文件、刷新并同步，再直接重命名替换目标；失败时删除临时文件且不触碰目标。
+fn write_file_atomically<F>(dest: &Path, write: F) -> Result<(), String>
+where
+    F: FnOnce(&mut BufWriter<File>) -> Result<(), String>,
+{
+    let (temp_path, temp_file) = create_temp_file(dest)?;
+    let mut writer = BufWriter::new(temp_file);
+    let encoded = write(&mut writer).and_then(|()| {
+        writer
+            .flush()
+            .map_err(|err| format!("刷新输出文件失败：{err}"))?;
+        writer
+            .get_ref()
+            .sync_all()
+            .map_err(|err| format!("同步输出文件失败：{err}"))
+    });
+    // 关闭临时文件句柄后再替换目标（Windows 上已打开文件无法被重命名覆盖）。
+    drop(writer);
+    if let Err(err) = encoded {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&temp_path, dest) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("替换输出文件失败：{err}"));
+    }
+    Ok(())
+}
+
+/// 将 `RgbaImage` 按导出配置缩放并编码写入目标文件（先写入临时文件、刷新并同步，再原子替换目标）。
 pub fn encode_image_to_path(
     rgba: &RgbaImage,
     dest: &Path,
@@ -509,63 +585,95 @@ pub fn encode_image_to_path(
         rgba.clone()
     };
 
-    let file = File::create(dest).map_err(|err| format!("创建输出文件失败：{err}"))?;
-    let mut writer = BufWriter::new(file);
-
-    match settings.format {
+    write_file_atomically(dest, |writer| match settings.format {
         ExportFormat::Jpeg => {
             let rgb = composite_over_white(&working);
             let mut enc =
-                JpegEncoder::new_with_quality(&mut writer, settings.jpeg_quality.clamp(1, 100));
+                JpegEncoder::new_with_quality(writer, settings.jpeg_quality.clamp(1, 100));
             enc.encode_image(&rgb)
-                .map_err(|err| format!("JPEG 编码失败：{err}"))?;
+                .map_err(|err| format!("JPEG 编码失败：{err}"))
         }
         ExportFormat::Webp => {
-            let enc = WebPEncoder::new_lossless(&mut writer);
+            let enc = WebPEncoder::new_lossless(writer);
             enc.encode(
                 working.as_raw(),
                 working.width(),
                 working.height(),
                 image::ExtendedColorType::Rgba8,
             )
-            .map_err(|err| format!("WebP 编码失败：{err}"))?;
+            .map_err(|err| format!("WebP 编码失败：{err}"))
         }
-        fmt => {
-            DynamicImage::ImageRgba8(working)
-                .write_to(&mut writer, fmt.image_format())
-                .map_err(|err| format!("{} 编码失败：{err}", fmt.label()))?;
-        }
-    }
-
-    Ok(())
+        fmt => DynamicImage::ImageRgba8(working)
+            .write_to(writer, fmt.image_format())
+            .map_err(|err| format!("{} 编码失败：{err}", fmt.label())),
+    })
 }
 
-/// 批量导出多张图片（阻塞调用，应在后台线程执行）。
+/// 批量导出结果：成功数量、最后写入路径与逐文件失败列表。
+#[derive(Clone, Debug)]
+pub struct BatchExportResult {
+    pub exported_count: usize,
+    pub last_path: PathBuf,
+    pub failures: Vec<(PathBuf, String)>,
+}
+
+/// 批量导出多张图片（阻塞调用，应在后台线程执行）；单个文件失败时继续处理其余图片。
 pub fn batch_export(
     targets: &[(PathBuf, Option<RgbaImage>)],
     settings: &ExportSettings,
     edited_flag: bool,
-) -> Result<(usize, PathBuf), String> {
+) -> Result<BatchExportResult, String> {
     if targets.is_empty() {
         return Err("没有可导出的图片".to_owned());
     }
     let mut last_path = PathBuf::new();
-    let mut count = 0usize;
+    let mut exported_count = 0usize;
+    let mut failures = Vec::new();
 
     for (path, preloaded_rgba) in targets {
-        let rgba = match preloaded_rgba {
-            Some(buf) => buf.clone(),
-            None => decoder::decode_file_full(path)
-                .map_err(|err| format!("读取 {} 失败：{err}", path.display()))?
-                .to_rgba_image(),
-        };
-        let dest = unique_export_path(path, settings, edited_flag);
-        encode_image_to_path(&rgba, &dest, settings)?;
-        last_path = dest;
-        count += 1;
+        match export_single_target(path, preloaded_rgba.as_ref(), settings, edited_flag) {
+            Ok(dest) => {
+                last_path = dest;
+                exported_count += 1;
+            }
+            Err(err) => failures.push((path.clone(), err)),
+        }
     }
 
-    Ok((count, last_path))
+    if exported_count == 0 {
+        return Err(format!(
+            "全部 {} 张图片导出失败：{}",
+            failures.len(),
+            failures
+                .iter()
+                .map(|(path, err)| format!("{}：{err}", path.display()))
+                .collect::<Vec<_>>()
+                .join("；")
+        ));
+    }
+
+    Ok(BatchExportResult {
+        exported_count,
+        last_path,
+        failures,
+    })
+}
+
+fn export_single_target(
+    path: &Path,
+    preloaded_rgba: Option<&RgbaImage>,
+    settings: &ExportSettings,
+    edited_flag: bool,
+) -> Result<PathBuf, String> {
+    let rgba = match preloaded_rgba {
+        Some(buf) => buf.clone(),
+        None => decoder::decode_file_full(path)
+            .map_err(|err| format!("读取 {} 失败：{err}", path.display()))?
+            .to_rgba_image(),
+    };
+    let dest = unique_export_path(path, settings, edited_flag);
+    encode_image_to_path(&rgba, &dest, settings)?;
+    Ok(dest)
 }
 
 fn composite_over_white(src: &RgbaImage) -> RgbImage {
@@ -648,6 +756,80 @@ mod tests {
     }
 
     #[test]
+    fn apply_edits_flips_before_cropping_horizontally() {
+        let mut src = RgbaImage::from_pixel(4, 2, Rgba([0, 0, 255, 255]));
+        for y in 0..2 {
+            for x in 0..2 {
+                src.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+            }
+        }
+        let edits = EditAdjustments {
+            flip_h: true,
+            crop: CropRect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.5,
+                h: 1.0,
+            },
+            ..EditAdjustments::default()
+        };
+        let out = apply_edits(&src, &edits, true);
+        assert_eq!(out.dimensions(), (2, 2));
+        // 水平翻转后蓝色位于左侧，裁剪左半部分应保留蓝色像素。
+        assert_eq!(*out.get_pixel(0, 0), Rgba([0, 0, 255, 255]));
+        assert_eq!(*out.get_pixel(1, 1), Rgba([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn apply_edits_flips_before_cropping_vertically() {
+        let mut src = RgbaImage::from_pixel(2, 4, Rgba([0, 0, 255, 255]));
+        for y in 0..2 {
+            for x in 0..2 {
+                src.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+            }
+        }
+        let edits = EditAdjustments {
+            flip_v: true,
+            crop: CropRect {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 0.5,
+            },
+            ..EditAdjustments::default()
+        };
+        let out = apply_edits(&src, &edits, true);
+        assert_eq!(out.dimensions(), (2, 2));
+        // 垂直翻转后蓝色位于上方，裁剪上半部分应保留蓝色像素。
+        assert_eq!(*out.get_pixel(0, 0), Rgba([0, 0, 255, 255]));
+        assert_eq!(*out.get_pixel(1, 1), Rgba([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn atomic_save_preserves_existing_file_on_encode_failure() {
+        let dir = std::env::temp_dir().join(format!("viewrs-atomic-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let dest = dir.join("existing.png");
+        fs::write(&dest, b"original-bytes").expect("seed dest");
+
+        let err = write_file_atomically(&dest, |writer| {
+            std::io::Write::write_all(writer, b"partial-encoded-bytes")
+                .map_err(|e| e.to_string())?;
+            Err("simulated encode failure".to_owned())
+        })
+        .expect_err("encode failure must propagate");
+        assert!(err.contains("simulated encode failure"));
+        assert_eq!(fs::read(&dest).expect("read dest"), b"original-bytes");
+        let leftovers = fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(|entry| entry.ok())
+            .count();
+        assert_eq!(leftovers, 1, "temp file must be removed on failure");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn unique_export_path_never_overwrites_existing_file() {
         let dir = std::env::temp_dir().join(format!("viewrs-export-uniq-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -667,6 +849,44 @@ mod tests {
         assert_eq!(
             p2.file_name().and_then(|s| s.to_str()),
             Some("photo_edited.png")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_export_skips_corrupt_file_and_records_failure() {
+        let dir = std::env::temp_dir().join(format!("viewrs-batch-export-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let out_dir = dir.join("out");
+        fs::create_dir_all(&out_dir).expect("mkdir out");
+
+        let first = dir.join("first.png");
+        let second = dir.join("second.png");
+        let corrupt = dir.join("corrupt.png");
+        let pixel = RgbaImage::from_pixel(8, 6, Rgba([10, 20, 30, 255]));
+        pixel.save(&first).expect("save first");
+        pixel.save(&second).expect("save second");
+        fs::write(&corrupt, b"not a valid image").expect("write corrupt");
+
+        let settings = ExportSettings {
+            format: ExportFormat::Png,
+            output_dir: Some(out_dir.clone()),
+            ..ExportSettings::default()
+        };
+        let targets = vec![(first, None), (corrupt.clone(), None), (second, None)];
+        let result =
+            batch_export(&targets, &settings, false).expect("batch export partial success");
+
+        assert_eq!(result.exported_count, 2);
+        assert_eq!(result.failures.len(), 1);
+        assert_eq!(result.failures[0].0, corrupt);
+        assert_eq!(result.last_path, out_dir.join("second.png"));
+        assert!(out_dir.join("first.png").exists());
+        assert!(out_dir.join("second.png").exists());
+        assert_eq!(
+            fs::read_dir(&out_dir).expect("read out dir").count(),
+            2,
+            "only valid images should be exported"
         );
         let _ = fs::remove_dir_all(&dir);
     }

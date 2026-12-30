@@ -274,13 +274,26 @@ impl ViewRsApp {
             let _ = this.update(cx, |app, cx| {
                 app.export_submitting = false;
                 match result {
-                    Ok((count, last_path)) => {
+                    Ok(batch) => {
                         let locale = app.locale();
-                        let name = last_path
+                        let count = batch.exported_count;
+                        let failed = batch.failures.len();
+                        let name = batch
+                            .last_path
                             .file_name()
                             .and_then(|s| s.to_str())
                             .unwrap_or_else(|| locale.pick("文件", "檔案", "file", "ファイル"));
-                        let msg = if force_source_dir {
+                        let msg = if failed > 0 {
+                            locale
+                                .pick(
+                                    "已导出 {exported} 张图片，{failed} 张失败",
+                                    "已匯出 {exported} 張圖片，{failed} 張失敗",
+                                    "Exported {exported} images, {failed} failed",
+                                    "{exported} 枚を書き出しました（{failed} 枚失敗）",
+                                )
+                                .replace("{exported}", &count.to_string())
+                                .replace("{failed}", &failed.to_string())
+                        } else if force_source_dir {
                             if count == 1 {
                                 match locale {
                                     Locale::ZhCn => format!("已保存到当前目录：{name}"),
@@ -319,7 +332,7 @@ impl ViewRsApp {
                         app.export_from_editor = false;
                         app.export_show_picker = false;
                         app.export_preview_image = None;
-                        app.show_toast(msg, false, cx);
+                        app.show_toast(msg, failed > 0, cx);
                     }
                     Err(err) => {
                         app.show_toast(err, true, cx);

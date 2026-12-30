@@ -45,6 +45,8 @@ actions!(
         Escape,
         /// 将当前图片像素复制到系统剪贴板。
         CopyImage,
+        /// 将当前图片文件路径复制到系统剪贴板（Ctrl/Cmd+Shift+C）。
+        CopyFilePath,
         /// 全选当前实况文本（OCR）识别出的全部文字（Ctrl/Cmd+A）。
         SelectAllText,
         /// 打印当前图片（调用跨平台 `src/print.rs` 原生打印）。
@@ -61,6 +63,8 @@ actions!(
         ToggleTheme,
         /// 切换底部缩略图栏显示。
         ToggleFilmstrip,
+        /// 显示 / 隐藏顶部与底部工具栏（H）。
+        ToggleToolbar,
         /// 播放 / 暂停动图（GIF / WebP）。
         ToggleAnimation,
         /// 打开导出 / 批量格式转换弹窗（Ctrl/Cmd+S）。
@@ -75,6 +79,10 @@ actions!(
         RenameFile,
         /// 切换窗口置顶（Ctrl/Cmd+T）。
         ToggleAlwaysOnTop,
+        /// 关闭当前窗口（Cmd/Ctrl+W）。
+        CloseWindow,
+        /// 退出应用（Cmd/Ctrl+Q）。
+        QuitApp,
         /// 在确认弹窗（如删除确认框）中按 Enter 确认主操作。
         ConfirmDialog,
     ]
@@ -102,10 +110,14 @@ pub fn register_keybindings(cx: &mut App) {
         // 模态弹窗（重命名/设置/打印/导出/编辑/删除确认等）仅保留 Esc 关闭及 Enter 确认（仅限删除确认框），彻底隔离画布单键与组合键。
         KeyBinding::new("escape", Escape, modal_context),
         KeyBinding::new("enter", ConfirmDialog, modal_context),
+        // 全局窗口关闭与退出应用（macOS Cmd+W / Cmd+Q，Windows/Linux Ctrl+W / Ctrl+Q）
+        KeyBinding::new(sec!("w"), CloseWindow, None),
+        KeyBinding::new(sec!("q"), QuitApp, None),
         // 打开文件 / 打开文件夹 / 复制 / 打印（兼容 macOS Cmd 与 Windows/Linux Ctrl）
         KeyBinding::new(sec!("o"), OpenFile, context),
         KeyBinding::new(sec!("shift-o"), OpenFolder, context),
         KeyBinding::new(sec!("c"), CopyImage, context),
+        KeyBinding::new(sec!("shift-c"), CopyFilePath, context),
         KeyBinding::new(sec!("a"), SelectAllText, context),
         KeyBinding::new(sec!("p"), PrintImage, context),
         // 翻图与跳转
@@ -137,18 +149,23 @@ pub fn register_keybindings(cx: &mut App) {
         // 查看、刷新、全屏、幻灯片与退出
         KeyBinding::new("f", ToggleFullscreen, context),
         KeyBinding::new("f11", ToggleFullscreen, context),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, context),
         KeyBinding::new("f5", ReloadImage, context),
         KeyBinding::new(sec!("r"), ReloadImage, context),
         KeyBinding::new("f6", ToggleSlideshow, context),
         KeyBinding::new("escape", Escape, context),
         // 文件操作、属性浮层与外观
         KeyBinding::new("delete", TrashImage, context),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-backspace", TrashImage, context),
         KeyBinding::new("i", ToggleInfo, context),
         KeyBinding::new("alt-enter", ToggleInfo, context),
         KeyBinding::new("o", RunOcr, context),
         KeyBinding::new("t", ToggleCheckerboard, context),
         KeyBinding::new("l", ToggleTheme, context),
         KeyBinding::new("g", ToggleFilmstrip, context),
+        KeyBinding::new("h", ToggleToolbar, context),
         KeyBinding::new("space", ToggleAnimation, context),
         KeyBinding::new(sec!("s"), OpenExport, context),
         KeyBinding::new(sec!("e"), OpenEditor, context),

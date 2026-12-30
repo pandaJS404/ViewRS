@@ -14,12 +14,12 @@ use super::motion::{CHROME_HIDE_MS, CHROME_REVEAL_MS, INFO_PANEL_MS};
 use super::theme::{TOP_BAR_HEIGHT, ThemeMode, ThemePalette, transition_duration_ms};
 use super::widgets::build_tooltip;
 use crate::actions::{
-    ActualSize, ConfirmDialog, CopyImage, Escape, FirstImage, FitWindow, LastImage, NextImage,
-    OpenAssociations, OpenEditor, OpenExport, OpenExternalEditor, OpenFile, OpenFolder, PrevImage,
-    PrintImage, ReloadImage, RenameFile, RotateCcw, RotateCw, RunOcr, SelectAllText,
-    ToggleAlwaysOnTop, ToggleAnimation, ToggleCheckerboard, ToggleFilmstrip, ToggleFitOrActual,
-    ToggleFramelessFit, ToggleFullscreen, ToggleInfo, ToggleSlideshow, ToggleTheme, TrashImage,
-    ZoomIn, ZoomOut,
+    ActualSize, CloseWindow, ConfirmDialog, CopyFilePath, CopyImage, Escape, FirstImage, FitWindow,
+    LastImage, NextImage, OpenAssociations, OpenEditor, OpenExport, OpenExternalEditor, OpenFile,
+    OpenFolder, PrevImage, PrintImage, QuitApp, ReloadImage, RenameFile, RotateCcw, RotateCw,
+    RunOcr, SelectAllText, ToggleAlwaysOnTop, ToggleAnimation, ToggleCheckerboard, ToggleFilmstrip,
+    ToggleFitOrActual, ToggleFramelessFit, ToggleFullscreen, ToggleInfo, ToggleSlideshow,
+    ToggleTheme, ToggleToolbar, TrashImage, ZoomIn, ZoomOut,
 };
 use crate::cache::THUMBNAIL_MAX_EDGE;
 use crate::decoder::Rotation;
@@ -403,6 +403,14 @@ impl Render for ViewRsApp {
                     this.toggle_slideshow(w, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &CloseWindow, w, _| {
+                this.save_window_state(w);
+                w.remove_window();
+            }))
+            .on_action(cx.listener(|this, _: &QuitApp, w, cx| {
+                this.save_window_state(w);
+                cx.quit();
+            }))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.handle_escape(w, cx)))
             .on_action(cx.listener(|this, _: &ConfirmDialog, _, cx| {
                 if this.show_trash_confirm {
@@ -416,6 +424,11 @@ impl Render for ViewRsApp {
                     } else {
                         this.copy_current_to_clipboard(cx);
                     }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyFilePath, _, cx| {
+                if !this.has_modal_dialog() {
+                    this.copy_current_path_to_clipboard(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {
@@ -467,6 +480,11 @@ impl Render for ViewRsApp {
                 this.theme = this.theme.toggle();
                 this.persist_settings();
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleToolbar, _, cx| {
+                if !this.has_modal_dialog() {
+                    this.toggle_toolbar(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleFilmstrip, w, cx| {
                 if this.has_modal_dialog() {
@@ -1259,7 +1277,7 @@ impl Render for ViewRsApp {
             ));
         }
 
-        if self.info_fade.is_visible() && self.metadata.is_some() {
+        if self.info_fade.is_visible() && self.metadata.is_some() && !self.has_modal_dialog() {
             canvas = canvas.child(self.render_info_overlay(palette, self.info_fade.value(), cx));
         }
 

@@ -152,38 +152,23 @@ impl ViewRsApp {
             );
             return;
         }
-        let jobs: Vec<(usize, PathBuf)> = indices
-            .into_iter()
-            .filter_map(|i| self.files.get(i).cloned().map(|p| (i, p)))
-            .collect();
         let current_idx = self.current_index;
-        let current_img = self.load_current_full_image();
-        let cache = self.cache.clone();
+        let current_turns = self.rotation_turns % 4;
+        let items: Vec<(PathBuf, u8)> = indices
+            .into_iter()
+            .filter_map(|i| {
+                let path = self.files.get(i).cloned()?;
+                let turns = if i == current_idx { current_turns } else { 0 };
+                Some((path, turns))
+            })
+            .collect();
         let settings = self.print_settings.clone();
         self.print_submitting = true;
         cx.notify();
 
-        let task = cx.background_executor().spawn(async move {
-            let mut images = Vec::with_capacity(jobs.len());
-            for (idx, path) in jobs {
-                if idx == current_idx
-                    && let Some(ref cur) = current_img
-                {
-                    images.push(Arc::clone(cur));
-                    continue;
-                }
-                match cache.get_or_decode(&path) {
-                    Ok(decoded) => images.push(decoded),
-                    Err(err) => {
-                        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("图片");
-                        return Err(print::PrintError::CommandFailed(format!(
-                            "读取「{name}」失败：{err}"
-                        )));
-                    }
-                }
-            }
-            print::print_images_with_settings(&images, &settings)
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { print::print_paths_with_settings(&items, &settings) });
 
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;

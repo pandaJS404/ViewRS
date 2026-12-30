@@ -1,5 +1,6 @@
 //! 设置中心「外观与显示」及「浏览与播放」标签页。
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, Div, FontWeight, InteractiveElement, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, rgb, svg,
@@ -1234,6 +1235,53 @@ impl ViewRsApp {
                             .overflow_hidden()
                             .flex()
                             .flex_col()
+                            .when(!cfg!(target_os = "macos"), |card| {
+                                card.child(
+                                    div()
+                                        .min_h(px(48.0))
+                                        .py_2()
+                                        .px_4()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2p5()
+                                                .child(
+                                                    svg()
+                                                        .path("icons/square.svg")
+                                                        .size(px(15.0))
+                                                        .text_color(rgb(palette.text_muted)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(palette.text_primary))
+                                                        .child(locale.pick(
+                                                            "单实例运行（重启生效）",
+                                                            "單實例執行（重啟生效）",
+                                                            "Single Instance (Restart)",
+                                                            "シングルインスタンス（再起動後）",
+                                                        )),
+                                                ),
+                                        )
+                                        .child(switch_pill(
+                                            "settings-single-instance-toggle",
+                                            self.settings.single_instance,
+                                            |this, _, cx| {
+                                                this.settings.single_instance =
+                                                    !this.settings.single_instance;
+                                                this.persist_settings();
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                                .child(cell_divider())
+                            })
                             .child(
                                 div()
                                     .min_h(px(48.0))

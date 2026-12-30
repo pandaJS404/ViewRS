@@ -394,6 +394,14 @@ impl ViewRsApp {
 
         if updater::consume_just_upgraded_version().is_some() {
             app.show_whats_new = true;
+            #[cfg(target_os = "windows")]
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(err) = crate::associations::refresh_existing_default_icons() {
+                        log::warn!("升级后静默刷新文件图标失败：{err}");
+                    }
+                })
+                .detach();
         }
         if let Some(path) = initial_path {
             app.open_path(&path, window, cx);
@@ -1678,6 +1686,37 @@ impl ViewRsApp {
             ),
             Err(err) => {
                 log::warn!("复制图片到剪贴板失败: {err}");
+                let msg = match locale {
+                    Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
+                    Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
+                    Locale::EnUs => format!("Clipboard unavailable: {err}"),
+                    Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+                };
+                self.show_toast(msg, true, cx);
+            }
+        }
+    }
+
+    fn copy_current_path_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+        let path_str = path.to_string_lossy().into_owned();
+        let locale = self.locale();
+        match Clipboard::new().and_then(|mut cb| cb.set_text(path_str)) {
+            Ok(()) => self.show_toast(
+                locale.pick(
+                    "已复制文件路径",
+                    "已複製檔案路徑",
+                    "File path copied",
+                    "ファイルパスをコピーしました",
+                ),
+                false,
+                cx,
+            ),
+            Err(err) => {
+                log::warn!("复制文件路径到剪贴板失败: {err}");
                 let msg = match locale {
                     Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
                     Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),

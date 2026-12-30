@@ -234,6 +234,13 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 tokens: &[Combo("{SEC}+C")],
             },
             ShortcutEntry {
+                label_cn: "复制文件路径",
+                label_tw: "複製檔案路徑",
+                label_en: "Copy File Path",
+                label_ja: "ファイルパスをコピー",
+                tokens: &[Combo("{SEC}+{SHIFT}+C")],
+            },
+            ShortcutEntry {
                 label_cn: "识别文字 (OCR)",
                 label_tw: "辨識文字 (OCR)",
                 label_en: "Recognize Text (OCR)",
@@ -295,6 +302,20 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_en: "Filmstrip",
                 label_ja: "サムネイル",
                 tokens: &[Literal("G")],
+            },
+            ShortcutEntry {
+                label_cn: "显示 / 隐藏工具栏",
+                label_tw: "顯示 / 隱藏工具列",
+                label_en: "Show / Hide Toolbar",
+                label_ja: "ツールバー表示切替",
+                tokens: &[Literal("H")],
+            },
+            ShortcutEntry {
+                label_cn: "关闭窗口 / 退出应用",
+                label_tw: "關閉視窗 / 退出程式",
+                label_en: "Close Window / Quit",
+                label_ja: "ウィンドウを閉じる / 終了",
+                tokens: &[Combo("{SEC}+W"), Slash, Combo("{SEC}+Q")],
             },
             ShortcutEntry {
                 label_cn: "透明底纹",

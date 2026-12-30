@@ -132,7 +132,7 @@ impl ViewRsApp {
             0.0_f32
         };
         let est_h = if has_image {
-            466.0_f32 + ocr_extra_h
+            496.0_f32 + ocr_extra_h
         } else {
             118.0_f32
         };
@@ -541,6 +541,31 @@ impl ViewRsApp {
                     Box::new(cx.listener(|this, _, w, cx| {
                         this.close_context_menu(cx);
                         this.toggle_frameless_fit(w, cx);
+                    })),
+                ))
+                .child(menu_item(
+                    "ctx-toolbar",
+                    "icons/square.svg",
+                    if self.settings.toolbar_disabled() {
+                        locale.pick(
+                            "显示工具栏",
+                            "顯示工具列",
+                            "Show Toolbar",
+                            "ツールバーを表示",
+                        )
+                    } else {
+                        locale.pick(
+                            "隐藏工具栏",
+                            "隱藏工具列",
+                            "Hide Toolbar",
+                            "ツールバーを非表示",
+                        )
+                    },
+                    "H",
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.toggle_toolbar(cx);
                     })),
                 ))
                 .child(menu_item(
