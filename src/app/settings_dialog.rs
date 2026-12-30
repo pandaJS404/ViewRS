@@ -702,7 +702,7 @@ impl ViewRsApp {
         };
 
         let mut sidebar = div()
-            .w(px(if compact { 56.0 } else { 184.0 }))
+            .w(px(if compact { 56.0 } else { 208.0 }))
             .flex_shrink_0()
             .h_full()
             .rounded_tl(px(11.0))

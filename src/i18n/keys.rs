@@ -1,6 +1,6 @@
 //! 界面静态文案键（`TextKey`）。
 //!
-//! 每个变体对应一组四语言文案，供 `Locale::t` 在编译期查表。
+//! 每个变体对应一组五语言文案，供 `Locale::t` 在编译期查表。
 
 /// 界面静态文案键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
