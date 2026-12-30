@@ -11,7 +11,7 @@ use super::ViewRsApp;
 use super::theme::ThemePalette;
 use super::widgets::{settings_cell_divider, settings_switch_pill};
 use crate::associations;
-use crate::i18n::Locale;
+use crate::i18n::TextKey;
 use crate::metadata::open_map_url;
 use crate::updater;
 
@@ -72,12 +72,7 @@ impl ViewRsApp {
                 .justify_center()
                 .text_xs()
                 .text_color(rgb(palette.text_muted))
-                .child(locale.pick(
-                    "正在读取关联状态…",
-                    "正在讀取關聯狀態…",
-                    "Checking file associations…",
-                    "関連付け状態を読み込み中…",
-                ));
+                .child(locale.t(TextKey::AssocCheckingAssociations));
         } else {
             let mut raw_items = Vec::new();
             for (idx, item) in self.assoc_items.iter().enumerate() {
@@ -169,7 +164,7 @@ impl ViewRsApp {
                     format!("{raw_defaults}/{raw_total}")
                 } else {
                     locale
-                        .pick("共 {n} 项", "共 {n} 項", "{n} exts", "{n} 形式")
+                        .t(TextKey::AssocExtCount)
                         .replace("{n}", &raw_total.to_string())
                 };
                 let status_color = if raw_defaults == raw_total {
@@ -348,12 +343,7 @@ impl ViewRsApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open_system_default_apps(cx);
                 }))
-                .child(locale.pick(
-                    "打开系统设置…",
-                    "開啟系統設定…",
-                    "System Settings…",
-                    "システム設定を開く…",
-                )),
+                .child(locale.t(TextKey::AssocSystemSettings)),
         );
         if has_raw_group {
             footer_left = footer_left.child(
@@ -374,9 +364,9 @@ impl ViewRsApp {
                         cx.notify();
                     }))
                     .child(if self.assoc_expand_raw {
-                        locale.pick("收起 RAW ▴", "收起 RAW ▴", "Hide RAW ▴", "RAW を閉じる ▴")
+                        locale.t(TextKey::AssocHideRaw)
                     } else {
-                        locale.pick("RAW 明细 ▾", "RAW 明細 ▾", "RAW details ▾", "RAW 詳細 ▾")
+                        locale.t(TextKey::AssocRawDetails)
                     }),
             );
         }
@@ -409,9 +399,9 @@ impl ViewRsApp {
                                 this.apply_associations(cx);
                             }))
                             .child(if self.assoc_applying {
-                                locale.pick("应用中…", "套用中…", "Applying…", "適用中…")
+                                locale.t(TextKey::AssocApplying)
                             } else {
-                                locale.pick("应用", "套用", "Apply", "適用")
+                                locale.t(TextKey::AssocApply)
                             }),
                     ),
             );
@@ -428,22 +418,12 @@ impl ViewRsApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(div().text_xs().text_color(rgb(palette.text_muted)).child(
-                            match locale {
-                                Locale::ZhCn => {
-                                    format!("已选 {selected_count} / {total} 项格式")
-                                }
-                                Locale::ZhTw => {
-                                    format!("已選 {selected_count} / {total} 項格式")
-                                }
-                                Locale::EnUs => {
-                                    format!("Selected {selected_count} / {total} formats")
-                                }
-                                Locale::JaJp => {
-                                    format!("{selected_count} / {total} 形式を選択中")
-                                }
-                            },
-                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.text_muted))
+                                .child(locale.fmt_selected_formats(selected_count, total)),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -451,7 +431,7 @@ impl ViewRsApp {
                                 .gap_1p5()
                                 .child(quick_btn(
                                     "assoc-common-btn",
-                                    locale.pick("常用", "常用", "Common", "よく使う"),
+                                    locale.t(TextKey::AssocCategoryCommon),
                                     |this, cx| {
                                         this.assoc_selected = associations::common_extensions();
                                         cx.notify();
@@ -459,7 +439,7 @@ impl ViewRsApp {
                                 ))
                                 .child(quick_btn(
                                     "assoc-all-btn",
-                                    locale.pick("全选", "全選", "All", "すべて"),
+                                    locale.t(TextKey::CommonSelectAll),
                                     |this, cx| {
                                         this.assoc_selected =
                                             associations::all_supported_extensions();
@@ -468,7 +448,7 @@ impl ViewRsApp {
                                 ))
                                 .child(quick_btn(
                                     "assoc-none-btn",
-                                    locale.pick("清空", "清空", "None", "解除"),
+                                    locale.t(TextKey::AssocCategoryClear),
                                     |this, cx| {
                                         this.assoc_selected.clear();
                                         cx.notify();
@@ -477,14 +457,9 @@ impl ViewRsApp {
                                 .child(quick_btn(
                                     "assoc-refresh-btn",
                                     if self.assoc_loading {
-                                        locale.pick(
-                                            "刷新中…",
-                                            "重新整理中…",
-                                            "Refreshing…",
-                                            "更新中…",
-                                        )
+                                        locale.t(TextKey::AssocRefreshing)
                                     } else {
-                                        locale.pick("刷新", "重新整理", "Refresh", "更新")
+                                        locale.t(TextKey::AssocRefresh)
                                     },
                                     |this, cx| {
                                         this.refresh_associations(cx);
@@ -498,24 +473,14 @@ impl ViewRsApp {
                         .px_1()
                         .text_xs()
                         .text_color(rgb(palette.text_muted))
-                        .child(locale.pick(
-                            "未占用格式点「应用」立即生效；已被系统占用的格式（如 JPG/PNG）需在系统设置中手动确认。",
-                            "未佔用格式點「套用」立即生效；已被系統佔用的格式（如 JPG/PNG）需在系統設定中手動確認。",
-                            "Unclaimed formats apply immediately; formats locked by the OS (e.g. JPG/PNG) require manual confirmation in System Settings.",
-                            "未関連付けの形式は「適用」で即座に反映されます。OS に固定された形式（JPG/PNG など）はシステム設定で手動確認が必要です。",
-                        )),
+                        .child(locale.t(TextKey::AssocHint)),
                 ),
         );
 
         #[cfg(target_os = "windows")]
         {
             let has_thumb_dll = associations::thumbnail_provider_dll_path().is_some();
-            let thumb_title = locale.pick(
-                "Windows 资源管理器缩略图",
-                "Windows 檔案總管縮圖",
-                "Windows Explorer Thumbnails",
-                "Windows エクスプローラーのサムネイル",
-            );
+            let thumb_title = locale.t(TextKey::AssocWindowsThumbnails);
 
             let render_group_chips = |groups: &'static [associations::ThumbFormatGroup]| {
                 let mut wrap = div().flex().flex_wrap().items_center().gap_1p5();
@@ -611,14 +576,12 @@ impl ViewRsApp {
                                         .child(thumb_title),
                                 )
                                 .when(!has_thumb_dll, |d| {
-                                    d.child(div().text_xs().text_color(rgb(0xe57373)).child(
-                                        locale.pick(
-                                            "未找到 viewrs_thumb.dll",
-                                            "找不到 viewrs_thumb.dll",
-                                            "DLL missing",
-                                            "DLL 未検出",
-                                        ),
-                                    ))
+                                    d.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0xe57373))
+                                            .child(locale.t(TextKey::AssocDllMissing)),
+                                    )
                                 }),
                         )
                         .child(
@@ -628,7 +591,7 @@ impl ViewRsApp {
                                 .gap_1p5()
                                 .child(quick_btn(
                                     "thumb-rec-btn",
-                                    locale.pick("推荐", "推薦", "Recommended", "推奨"),
+                                    locale.t(TextKey::AssocRecommended),
                                     |this, cx| {
                                         this.apply_thumbnail_extensions(
                                             associations::recommended_thumbnail_extensions(),
@@ -638,7 +601,7 @@ impl ViewRsApp {
                                 ))
                                 .child(quick_btn(
                                     "thumb-all-btn",
-                                    locale.pick("全选", "全選", "All", "すべて"),
+                                    locale.t(TextKey::CommonSelectAll),
                                     |this, cx| {
                                         this.apply_thumbnail_extensions(
                                             associations::all_thumbnail_extensions(),
@@ -648,7 +611,7 @@ impl ViewRsApp {
                                 ))
                                 .child(quick_btn(
                                     "thumb-off-btn",
-                                    locale.pick("关闭", "關閉", "Off", "オフ"),
+                                    locale.t(TextKey::SettingsOff),
                                     |this, cx| {
                                         this.apply_thumbnail_extensions(
                                             std::collections::BTreeSet::new(),
@@ -671,9 +634,12 @@ impl ViewRsApp {
                                 .flex()
                                 .flex_col()
                                 .gap_1p5()
-                                .child(div().text_xs().text_color(rgb(palette.text_muted)).child(
-                                    locale.pick("扩展格式", "擴充格式", "Extended", "拡張形式"),
-                                ))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(palette.text_muted))
+                                        .child(locale.t(TextKey::SettingsExtended)),
+                                )
                                 .child(render_group_chips(associations::THUMB_EXTENDED_GROUPS)),
                         )
                         .child(
@@ -681,9 +647,12 @@ impl ViewRsApp {
                                 .flex()
                                 .flex_col()
                                 .gap_1p5()
-                                .child(div().text_xs().text_color(rgb(palette.text_muted)).child(
-                                    locale.pick("常见格式", "常見格式", "Common", "一般形式"),
-                                ))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(palette.text_muted))
+                                        .child(locale.t(TextKey::AssocCategoryCommonFormats)),
+                                )
                                 .child(render_group_chips(associations::THUMB_COMMON_GROUPS)),
                         ),
                 );
@@ -712,24 +681,11 @@ impl ViewRsApp {
         let cell_divider = || settings_cell_divider(palette);
 
         let update_btn_label = if self.update_checking {
-            locale
-                .pick("检查中…", "檢查中…", "Checking…", "確認中…")
-                .to_owned()
+            locale.t(TextKey::UpdateChecking).to_owned()
         } else if let Some(ref u) = self.available_update {
-            format!(
-                "{} v{}",
-                locale.pick("更新", "更新", "Update", "更新"),
-                u.version
-            )
+            format!("{} v{}", locale.t(TextKey::CommonUpdate), u.version)
         } else {
-            locale
-                .pick(
-                    "检查更新",
-                    "檢查更新",
-                    "Check for Updates",
-                    "アップデートを確認",
-                )
-                .to_owned()
+            locale.t(TextKey::UpdateCheck).to_owned()
         };
 
         content = content
@@ -796,12 +752,7 @@ impl ViewRsApp {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text_muted))
-                            .child(locale.pick(
-                                "更新与重置",
-                                "更新與重設",
-                                "Updates & Reset",
-                                "更新とリセット",
-                            )),
+                            .child(locale.t(TextKey::SettingsUpdatesReset)),
                     )
                     .child(
                         div()
@@ -835,12 +786,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "自动检查更新",
-                                                        "自動檢查更新",
-                                                        "Auto-Check Updates",
-                                                        "自動でアップデートを確認",
-                                                    )),
+                                                    .child(locale.t(TextKey::UpdateAutoCheck)),
                                             ),
                                     )
                                     .child(switch_pill(
@@ -878,12 +824,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "软件更新",
-                                                        "軟體更新",
-                                                        "Software Update",
-                                                        "ソフトウェア更新",
-                                                    )),
+                                                    .child(locale.t(TextKey::UpdateSoftwareUpdate)),
                                             ),
                                     )
                                     .child(
@@ -927,23 +868,9 @@ impl ViewRsApp {
                                                 }
                                             }))
                                             .child(if self.update_downloading {
-                                                locale
-                                                    .pick(
-                                                        "更新中…",
-                                                        "更新中…",
-                                                        "Updating…",
-                                                        "更新中…",
-                                                    )
-                                                    .to_owned()
+                                                locale.t(TextKey::CommonUpdating).to_owned()
                                             } else if self.available_update.is_some() {
-                                                locale
-                                                    .pick(
-                                                        "立即更新",
-                                                        "立即更新",
-                                                        "Update Now",
-                                                        "今すぐ更新",
-                                                    )
-                                                    .to_owned()
+                                                locale.t(TextKey::UpdateNow).to_owned()
                                             } else {
                                                 update_btn_label
                                             }),
@@ -973,12 +900,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "恢复默认设置",
-                                                        "恢復預設設定",
-                                                        "Reset Settings",
-                                                        "デフォルト設定に戻す",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsReset)),
                                             ),
                                     )
                                     .child(
@@ -1000,12 +922,7 @@ impl ViewRsApp {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.reset_settings_to_default(cx);
                                             }))
-                                            .child(locale.pick(
-                                                "重置",
-                                                "重設",
-                                                "Reset",
-                                                "リセット",
-                                            )),
+                                            .child(locale.t(TextKey::CommonReset)),
                                     ),
                             )
                             .child(cell_divider())
@@ -1032,12 +949,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "问题反馈",
-                                                        "問題回報",
-                                                        "Feedback & Issues",
-                                                        "不具合報告",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsFeedback)),
                                             ),
                                     )
                                     .child(
@@ -1078,12 +990,7 @@ impl ViewRsApp {
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(palette.text_primary))
-                                            .child(locale.pick(
-                                                "觉得有帮助？欢迎点颗星支持",
-                                                "覺得有幫助？歡迎點顆星支持",
-                                                "Find ViewRS useful? Give it a star",
-                                                "役に立ったらスターで応援してください",
-                                            )),
+                                            .child(locale.t(TextKey::SettingsStarPrompt)),
                                     )
                                     .child(
                                         div()
@@ -1107,12 +1014,7 @@ impl ViewRsApp {
                                                     this.show_toast(err, true, cx);
                                                 }
                                             }))
-                                            .child(locale.pick(
-                                                "★ 去点星 ↗",
-                                                "★ 去點星 ↗",
-                                                "★ Star on GitHub ↗",
-                                                "★ スターを付ける ↗",
-                                            )),
+                                            .child(locale.t(TextKey::SettingsStarButton)),
                                     ),
                             ),
                     ),
@@ -1145,16 +1047,7 @@ impl ViewRsApp {
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(palette.text_primary))
-                                        .child(match locale {
-                                            Locale::ZhCn => format!("发现新版本 v{}", info.version),
-                                            Locale::ZhTw => format!("發現新版本 v{}", info.version),
-                                            Locale::EnUs => {
-                                                format!("New Version v{}", info.version)
-                                            }
-                                            Locale::JaJp => {
-                                                format!("新バージョン v{} が利用可能", info.version)
-                                            }
-                                        }),
+                                        .child(locale.fmt_new_version(&info.version)),
                                 )
                                 .child(div().text_xs().text_color(rgb(palette.text_muted)).child(
                                     format!("v{} → v{}", updater::CURRENT_VERSION, info.version),
@@ -1179,12 +1072,7 @@ impl ViewRsApp {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_update_release_page(cx);
                                 }))
-                                .child(locale.pick(
-                                    "发布页 ↗",
-                                    "發佈頁 ↗",
-                                    "Release ↗",
-                                    "リリース ↗",
-                                )),
+                                .child(locale.t(TextKey::SettingsReleaseLink)),
                         ),
                 );
 
@@ -1230,21 +1118,13 @@ impl ViewRsApp {
                     .map_or((0, 0, 0), |p| p.snapshot());
                 let (status_left, status_right, bar_ratio) = match stage {
                     0 => (
-                        locale
-                            .pick(
-                                "准备下载…",
-                                "準備下載…",
-                                "Preparing download…",
-                                "ダウンロード準備中…",
-                            )
-                            .to_owned(),
+                        locale.t(TextKey::UpdatePreparingDownload).to_owned(),
                         String::new(),
                         0.06_f32,
                     ),
                     1 => {
                         let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
-                        let dl_prefix =
-                            locale.pick("正在下载", "正在下載", "Downloading", "ダウンロード中");
+                        let dl_prefix = locale.t(TextKey::UpdateDownloading);
                         if total > 0 {
                             let tot_mb = total as f64 / (1024.0 * 1024.0);
                             let ratio = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
@@ -1262,26 +1142,12 @@ impl ViewRsApp {
                         }
                     }
                     2 => (
-                        locale
-                            .pick(
-                                "校验安装包…",
-                                "校驗安裝包…",
-                                "Verifying package…",
-                                "パッケージ検証中…",
-                            )
-                            .to_owned(),
+                        locale.t(TextKey::UpdateVerifying).to_owned(),
                         "100%".to_owned(),
                         1.0_f32,
                     ),
                     _ => (
-                        locale
-                            .pick(
-                                "正在启动更新…",
-                                "正在啟動更新…",
-                                "Launching installer…",
-                                "インストーラー起動中…",
-                            )
-                            .to_owned(),
+                        locale.t(TextKey::UpdateLaunching).to_owned(),
                         "100%".to_owned(),
                         1.0_f32,
                     ),
@@ -1327,12 +1193,7 @@ impl ViewRsApp {
                     div()
                         .text_xs()
                         .text_color(rgb(palette.text_muted))
-                        .child(locale.pick(
-                            "便携版请前往下载页下载 .zip 替换更新",
-                            "可攜版請前往下載頁下載 .zip 替換更新",
-                            "Portable build: download the .zip package to update",
-                            "ポータブル版はダウンロードページから .zip を取得して更新してください",
-                        )),
+                        .child(locale.t(TextKey::UpdatePortableHint)),
                 );
             } else {
                 footer = footer.justify_end();
@@ -1358,11 +1219,11 @@ impl ViewRsApp {
                             this.start_update_download(cx);
                         }))
                         .child(if self.update_downloading {
-                            locale.pick("更新中…", "更新中…", "Updating…", "更新中…")
+                            locale.t(TextKey::CommonUpdating)
                         } else if can_auto {
-                            locale.pick("立即更新", "立即更新", "Update Now", "今すぐ更新")
+                            locale.t(TextKey::UpdateNow)
                         } else {
-                            locale.pick("前往下载", "前往下載", "Download", "ダウンロード")
+                            locale.t(TextKey::CommonDownload)
                         }),
                 ),
             );

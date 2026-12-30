@@ -9,7 +9,7 @@ use gpui::{
 use super::ViewRsApp;
 use super::theme::{ThemeMode, ThemePalette};
 use super::widgets::{settings_cell_divider, settings_switch_pill};
-use crate::i18n::LanguagePref;
+use crate::i18n::{LanguagePref, TextKey};
 use crate::settings::{
     FILMSTRIP_COUNT_OPTIONS, MiddleClickAction, NAV_BUTTONS_HIDE_OPTIONS, NAV_BUTTONS_OFF,
     SLIDESHOW_INTERVAL_OPTIONS, StartupWindowMode, TOOLBAR_HIDE_OFF, TOOLBAR_HIDE_OPTIONS,
@@ -97,9 +97,9 @@ impl ViewRsApp {
         for (i, &secs) in TOOLBAR_HIDE_OPTIONS.iter().enumerate() {
             let selected = self.settings.toolbar_hide_secs == secs;
             let label = if secs == TOOLBAR_HIDE_OFF {
-                locale.pick("隐藏", "隱藏", "Hide", "非表示").to_owned()
+                locale.t(TextKey::CommonHide).to_owned()
             } else if secs == 0 {
-                locale.pick("常驻", "常駐", "Always", "常時").to_owned()
+                locale.t(TextKey::CommonAlways).to_owned()
             } else {
                 locale.secs_label(secs)
             };
@@ -142,16 +142,7 @@ impl ViewRsApp {
                             this.chrome_visible = false;
                             this.peeking_top_bar = false;
                             let loc = this.locale();
-                            this.show_toast(
-                                loc.pick(
-                                    "工具栏已隐藏 · 移至顶部边缘呼出，按 Esc 恢复",
-                                    "工具列已隱藏 · 移至頂部邊緣喚出，按 Esc 恢復",
-                                    "Toolbar hidden · Hover top edge to peek, Esc to restore",
-                                    "ツールバー非表示 · 上端ホバーで表示、Esc で復元",
-                                ),
-                                true,
-                                cx,
-                            );
+                            this.show_toast(loc.t(TextKey::SettingsToolbarHiddenToast), true, cx);
                         } else {
                             this.peeking_top_bar = false;
                             this.chrome_visible = true;
@@ -176,9 +167,9 @@ impl ViewRsApp {
         for (i, &secs) in NAV_BUTTONS_HIDE_OPTIONS.iter().enumerate() {
             let selected = self.settings.nav_buttons_hide_secs == secs;
             let label = if secs == NAV_BUTTONS_OFF {
-                locale.pick("隐藏", "隱藏", "Hide", "非表示").to_owned()
+                locale.t(TextKey::CommonHide).to_owned()
             } else if secs == 0 {
-                locale.pick("常驻", "常駐", "Always", "常時").to_owned()
+                locale.t(TextKey::CommonAlways).to_owned()
             } else {
                 locale.secs_label(secs)
             };
@@ -236,7 +227,7 @@ impl ViewRsApp {
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(palette.text_muted))
-                        .child(locale.pick("外观", "外觀", "Appearance", "外観")),
+                        .child(locale.t(TextKey::SettingsSectionAppearance)),
                 )
                 .child(
                     div()
@@ -274,9 +265,7 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(
-                                                    locale.pick("语言", "語言", "Language", "言語"),
-                                                ),
+                                                .child(locale.t(TextKey::SettingsLanguage)),
                                         ),
                                 )
                                 .child(lang_chips),
@@ -306,12 +295,7 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(locale.pick(
-                                                    "主题",
-                                                    "主題",
-                                                    "Theme",
-                                                    "テーマ",
-                                                )),
+                                                .child(locale.t(TextKey::SettingsTheme)),
                                         )
                                         .child(
                                             div()
@@ -360,12 +344,7 @@ impl ViewRsApp {
                                                     this.persist_settings();
                                                     cx.notify();
                                                 }))
-                                                .child(locale.pick(
-                                                    "深色",
-                                                    "深色",
-                                                    "Dark",
-                                                    "ダーク",
-                                                )),
+                                                .child(locale.t(TextKey::SettingsThemeDark)),
                                         )
                                         .child(
                                             div()
@@ -398,12 +377,7 @@ impl ViewRsApp {
                                                     this.persist_settings();
                                                     cx.notify();
                                                 }))
-                                                .child(locale.pick(
-                                                    "浅色",
-                                                    "淺色",
-                                                    "Light",
-                                                    "ライト",
-                                                )),
+                                                .child(locale.t(TextKey::SettingsThemeLight)),
                                         ),
                                 ),
                         )
@@ -432,12 +406,7 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(locale.pick(
-                                                    "透明底纹",
-                                                    "透明底紋",
-                                                    "Transparency Grid",
-                                                    "透明グリッド",
-                                                )),
+                                                .child(locale.t(TextKey::SettingsTransparencyGrid)),
                                         ),
                                 )
                                 .child(switch_pill(
@@ -475,12 +444,7 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(locale.pick(
-                                                    "缩略图",
-                                                    "縮圖",
-                                                    "Filmstrip",
-                                                    "サムネイル",
-                                                )),
+                                                .child(locale.t(TextKey::CommonFilmstrip)),
                                         )
                                         .child(
                                             div()
@@ -529,12 +493,7 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(locale.pick(
-                                                    "缩略图数量",
-                                                    "縮圖數量",
-                                                    "Filmstrip Count",
-                                                    "サムネイル数",
-                                                )),
+                                                .child(locale.t(TextKey::SettingsFilmstripCount)),
                                         ),
                                 )
                                 .child({
@@ -616,12 +575,7 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(locale.pick(
-                                                    "工具栏位置",
-                                                    "工具列位置",
-                                                    "Toolbar Position",
-                                                    "ツールバー位置",
-                                                )),
+                                                .child(locale.t(TextKey::SettingsToolbarPosition)),
                                         ),
                                 )
                                 .child({
@@ -702,12 +656,9 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(locale.pick(
-                                                    "工具栏显示",
-                                                    "工具列顯示",
-                                                    "Toolbar Visibility",
-                                                    "ツールバー表示",
-                                                )),
+                                                .child(
+                                                    locale.t(TextKey::SettingsToolbarVisibility),
+                                                ),
                                         ),
                                 )
                                 .child(toolbar_hide_chips),
@@ -739,12 +690,7 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(locale.pick(
-                                                    "唤醒方式",
-                                                    "喚醒方式",
-                                                    "Wake Trigger",
-                                                    "再表示トリガー",
-                                                )),
+                                                .child(locale.t(TextKey::SettingsWakeTrigger)),
                                         ),
                                 )
                                 .child({
@@ -826,12 +772,7 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(locale.pick(
-                                                    "翻页按钮",
-                                                    "翻頁按鈕",
-                                                    "Navigation Arrows",
-                                                    "ページ送りボタン",
-                                                )),
+                                                .child(locale.t(TextKey::SettingsNavigationArrows)),
                                         ),
                                 )
                                 .child(nav_chips),
@@ -863,12 +804,7 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(locale.pick(
-                                                    "启动窗口",
-                                                    "啟動視窗",
-                                                    "Startup Window",
-                                                    "起動ウィンドウ",
-                                                )),
+                                                .child(locale.t(TextKey::SettingsStartupWindow)),
                                         ),
                                 )
                                 .child({
@@ -1111,7 +1047,7 @@ impl ViewRsApp {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text_muted))
-                            .child(locale.pick("幻灯片", "投影片", "Slideshow", "スライドショー")),
+                            .child(locale.t(TextKey::SettingsSlideshow)),
                     )
                     .child(
                         div()
@@ -1145,12 +1081,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "切换间隔",
-                                                        "切換間隔",
-                                                        "Interval",
-                                                        "切替間隔",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsInterval)),
                                             )
                                             .child(
                                                 div()
@@ -1186,12 +1117,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "全屏放映",
-                                                        "全螢幕放映",
-                                                        "Fullscreen Slideshow",
-                                                        "フルスクリーン再生",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsFullscreenSlideshow)),
                                             ),
                                     )
                                     .child(switch_pill(
@@ -1218,12 +1144,7 @@ impl ViewRsApp {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text_muted))
-                            .child(locale.pick(
-                                "浏览与缩放",
-                                "瀏覽與縮放",
-                                "Browsing & Zoom",
-                                "閲覧とズーム",
-                            )),
+                            .child(locale.t(TextKey::SettingsBrowsingZoom)),
                     )
                     .child(
                         div()
@@ -1261,12 +1182,7 @@ impl ViewRsApp {
                                                         .text_xs()
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(rgb(palette.text_primary))
-                                                        .child(locale.pick(
-                                                            "单实例运行（重启生效）",
-                                                            "單實例執行（重啟生效）",
-                                                            "Single Instance (Restart)",
-                                                            "シングルインスタンス（再起動後）",
-                                                        )),
+                                                        .child(locale.t(TextKey::SettingsSingleInstance)),
                                                 ),
                                         )
                                         .child(switch_pill(
@@ -1308,12 +1224,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "排序方式",
-                                                        "排序方式",
-                                                        "Sort Order",
-                                                        "並び順",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsSortOrder)),
                                             ),
                                     )
                                     .child({
@@ -1493,12 +1404,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "循环浏览",
-                                                        "循環瀏覽",
-                                                        "Loop Navigation",
-                                                        "ループ閲覧",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsLoopNavigation)),
                                             ),
                                     )
                                     .child(switch_pill(
@@ -1537,12 +1443,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "自由拖动图片",
-                                                        "自由拖曳圖片",
-                                                        "Free Image Drag",
-                                                        "画像の自由ドラッグ",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsFreeImageDrag)),
                                             ),
                                     )
                                     .child(switch_pill(
@@ -1592,12 +1493,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "鼠标滚轮",
-                                                        "滑鼠滾輪",
-                                                        "Mouse Wheel",
-                                                        "マウスホイール",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsMouseWheel)),
                                             ),
                                     )
                                     .child({
@@ -1681,12 +1577,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "鼠标中键",
-                                                        "滑鼠中鍵",
-                                                        "Middle Click",
-                                                        "マウス中クリック",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsMiddleClick)),
                                             ),
                                     )
                                     .child({
@@ -1768,12 +1659,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "缩放幅度",
-                                                        "縮放幅度",
-                                                        "Zoom Step",
-                                                        "ズーム刻み",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsZoomStep)),
                                             ),
                                     )
                                     .child(zoom_chips),
@@ -1803,12 +1689,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "切换动画",
-                                                        "切換動畫",
-                                                        "Transition",
-                                                        "切替アニメ",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsTransition)),
                                             ),
                                     )
                                     .child(trans_chips),
@@ -1826,7 +1707,7 @@ impl ViewRsApp {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text_muted))
-                            .child(locale.pick("动图", "動圖", "Animation", "アニメーション")),
+                            .child(locale.t(TextKey::SettingsAnimation)),
                     )
                     .child(
                         div()
@@ -1860,12 +1741,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "自动播放",
-                                                        "自動播放",
-                                                        "Auto-Play",
-                                                        "自動再生",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsAutoPlay)),
                                             ),
                                     )
                                     .child(switch_pill(
@@ -1892,7 +1768,7 @@ impl ViewRsApp {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text_muted))
-                            .child(locale.pick("编辑", "編輯", "Editor", "編集")),
+                            .child(locale.t(TextKey::SettingsEditor)),
                     )
                     .child(
                         div()
@@ -1926,12 +1802,7 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.pick(
-                                                        "直接覆盖原图",
-                                                        "直接覆蓋原圖",
-                                                        "Overwrite Original",
-                                                        "元画像を上書き保存",
-                                                    )),
+                                                    .child(locale.t(TextKey::SettingsOverwriteOriginal)),
                                             ),
                                     )
                                     .child(switch_pill(
@@ -1973,23 +1844,13 @@ impl ViewRsApp {
                                                             .text_xs()
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(palette.text_primary))
-                                                            .child(locale.pick(
-                                                                "连续识图",
-                                                                "連續辨識文字",
-                                                                "Continuous OCR",
-                                                                "連続 OCR",
-                                                            )),
+                                                            .child(locale.t(TextKey::SettingsContinuousOcr)),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_xs()
                                                             .text_color(rgb(palette.text_muted))
-                                                            .child(locale.pick(
-                                                                "关闭时切图退出，方向键选字",
-                                                                "關閉時切圖退出，方向鍵選字",
-                                                                "Off: exit on switch, arrows select text",
-                                                                "オフ：画像切替で終了、矢印キーで選択",
-                                                            )),
+                                                            .child(locale.t(TextKey::SettingsContinuousOcrOffHint)),
                                                     ),
                                             ),
                                     )

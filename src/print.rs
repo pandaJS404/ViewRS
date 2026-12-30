@@ -15,7 +15,7 @@ use image::{ImageFormat, Rgba, RgbaImage, imageops};
 use thiserror::Error;
 
 use crate::decoder::Rotation;
-use crate::i18n::Locale;
+use crate::i18n::{Locale, TextKey};
 
 static TEMP_PRINT_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -124,9 +124,9 @@ impl PrintOrientation {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Auto => locale.pick("自动", "自動", "Auto", "自動"),
-            Self::Portrait => locale.pick("纵向", "直向", "Portrait", "縦"),
-            Self::Landscape => locale.pick("横向", "橫向", "Landscape", "横"),
+            Self::Auto => locale.t(TextKey::CommonAuto),
+            Self::Portrait => locale.t(TextKey::PrintPortrait),
+            Self::Landscape => locale.t(TextKey::PrintLandscape),
         }
     }
 
@@ -166,8 +166,8 @@ impl PrintFit {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Contain => locale.pick("完整适应", "完整適應", "Fit Page", "全体収める"),
-            Self::Cover => locale.pick("铺满页面", "填滿頁面", "Fill Page", "ページに満たす"),
+            Self::Contain => locale.t(TextKey::PrintFitPage),
+            Self::Cover => locale.t(TextKey::PrintFillPage),
         }
     }
 
@@ -210,9 +210,9 @@ impl PrintMargin {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Normal => locale.pick("正常", "標準", "Normal", "標準"),
-            Self::Narrow => locale.pick("窄", "窄", "Narrow", "狭い"),
-            Self::None => locale.pick("无", "無", "None", "なし"),
+            Self::Normal => locale.t(TextKey::PrintMarginNormal),
+            Self::Narrow => locale.t(TextKey::PrintMarginNarrow),
+            Self::None => locale.t(TextKey::CommonNone),
         }
     }
 
@@ -267,9 +267,9 @@ impl PrintColorMode {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Auto => locale.pick("自动", "自動", "Auto", "自動"),
-            Self::Color => locale.pick("彩色", "彩色", "Color", "カラー"),
-            Self::Grayscale => locale.pick("黑白", "黑白", "B&W", "白黒"),
+            Self::Auto => locale.t(TextKey::CommonAuto),
+            Self::Color => locale.t(TextKey::PrintColorModeColor),
+            Self::Grayscale => locale.t(TextKey::PrintColorModeMono),
         }
     }
 
@@ -314,9 +314,9 @@ impl PrintDuplex {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Simplex => locale.pick("单面", "單面", "1-sided", "片面"),
-            Self::LongEdge => locale.pick("长边", "長邊", "Long edge", "長辺"),
-            Self::ShortEdge => locale.pick("短边", "短邊", "Short edge", "短辺"),
+            Self::Simplex => locale.t(TextKey::PrintDuplexOneSided),
+            Self::LongEdge => locale.t(TextKey::PrintDuplexLongEdge),
+            Self::ShortEdge => locale.t(TextKey::PrintDuplexShortEdge),
         }
     }
 

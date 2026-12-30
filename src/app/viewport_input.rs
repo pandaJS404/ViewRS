@@ -12,6 +12,7 @@ use super::ViewRsApp;
 use super::motion::{CHROME_WAKE_DEADZONE_PX, ZoomAnimState};
 use super::theme::TOP_BAR_HEIGHT;
 use crate::decoder::{self, Rotation};
+use crate::i18n::TextKey;
 use crate::settings::{MiddleClickAction, WheelAction};
 use crate::viewer::{FitMode, Viewport};
 
@@ -185,16 +186,7 @@ impl ViewRsApp {
         );
         self.maybe_upgrade_proxy_to_full(window, cx);
         let locale = self.locale();
-        self.show_toast(
-            locale.pick(
-                "无边框贴图 · Esc 退出",
-                "無邊框貼圖 · Esc 退出",
-                "Frameless Fit · Esc to exit",
-                "枠なしフィット · Esc で終了",
-            ),
-            true,
-            cx,
-        );
+        self.show_toast(locale.t(TextKey::ViewerFramelessHint), true, cx);
         cx.notify();
     }
 
@@ -233,16 +225,7 @@ impl ViewRsApp {
         }
         if show_hint {
             let locale = self.locale();
-            self.show_toast(
-                locale.pick(
-                    "已退出贴图模式",
-                    "已退出貼圖模式",
-                    "Exited frameless mode",
-                    "枠なしモードを終了しました",
-                ),
-                false,
-                cx,
-            );
+            self.show_toast(locale.t(TextKey::ViewerExitedFrameless), false, cx);
         }
         cx.notify();
     }
@@ -498,16 +481,7 @@ impl ViewRsApp {
                     .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
                 self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
                 let locale = self.locale();
-                self.show_toast(
-                    locale.pick(
-                        "适应窗口",
-                        "適應視窗",
-                        "Fit to Window",
-                        "ウィンドウに合わせる",
-                    ),
-                    false,
-                    cx,
-                );
+                self.show_toast(locale.t(TextKey::CommonFitToWindow), false, cx);
                 cx.notify();
                 return;
             }
@@ -522,16 +496,7 @@ impl ViewRsApp {
         self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
         self.maybe_upgrade_proxy_to_full(window, cx);
         let locale = self.locale();
-        self.show_toast(
-            locale.pick(
-                "实际尺寸 1:1",
-                "實際尺寸 1:1",
-                "Actual Size 1:1",
-                "等倍 1:1",
-            ),
-            false,
-            cx,
-        );
+        self.show_toast(locale.t(TextKey::CommonActualSize), false, cx);
         cx.notify();
     }
 
@@ -685,31 +650,13 @@ impl ViewRsApp {
             self.chrome_visible = true;
             self.peeking_top_bar = false;
             self.persist_settings();
-            self.show_toast(
-                locale.pick(
-                    "工具栏已显示",
-                    "工具列已顯示",
-                    "Toolbar shown",
-                    "ツールバーを表示しました",
-                ),
-                false,
-                cx,
-            );
+            self.show_toast(locale.t(TextKey::ViewerToolbarShown), false, cx);
         } else {
             self.settings.toolbar_hide_secs = crate::settings::TOOLBAR_HIDE_OFF;
             self.chrome_visible = false;
             self.peeking_top_bar = false;
             self.persist_settings();
-            self.show_toast(
-                locale.pick(
-                    "工具栏已隐藏（按 H 恢复）",
-                    "工具列已隱藏（按 H 恢復）",
-                    "Toolbar hidden (press H to show)",
-                    "ツールバーを非表示にしました (H で復元)",
-                ),
-                false,
-                cx,
-            );
+            self.show_toast(locale.t(TextKey::ViewerToolbarHidden), false, cx);
         }
         cx.notify();
     }
@@ -857,19 +804,9 @@ impl ViewRsApp {
                 Ok(()) => {
                     let locale = app.locale();
                     let msg = if target {
-                        locale.pick(
-                            "窗口已置顶",
-                            "視窗已置頂",
-                            "Always on top enabled",
-                            "常に手前に表示します",
-                        )
+                        locale.t(TextKey::ViewerAlwaysOnTopOn)
                     } else {
-                        locale.pick(
-                            "已取消置顶",
-                            "已取消置頂",
-                            "Always on top disabled",
-                            "常に手前に表示を解除しました",
-                        )
+                        locale.t(TextKey::ViewerAlwaysOnTopOff)
                     };
                     app.show_toast(msg, false, cx);
                 }

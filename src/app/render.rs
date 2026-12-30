@@ -23,6 +23,7 @@ use crate::actions::{
 };
 use crate::cache::THUMBNAIL_MAX_EDGE;
 use crate::decoder::Rotation;
+use crate::i18n::TextKey;
 use crate::settings::{ToolbarPosition, TransitionMode};
 use crate::updater;
 use crate::viewer::{Viewport, ZOOM_STEP};
@@ -46,12 +47,7 @@ impl ViewRsApp {
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(palette.text_primary))
-                    .child(locale.pick(
-                        "拖放图片或文件夹到此处",
-                        "拖放圖片或資料夾到此處",
-                        "Drop an image or folder here",
-                        "画像またはフォルダをここにドロップ",
-                    )),
+                    .child(locale.t(TextKey::ViewerDropHint)),
             )
             .child({
                 let primary_fg = match self.theme {
@@ -79,12 +75,7 @@ impl ViewRsApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(primary_fg))
                             .on_click(cx.listener(|this, _, w, cx| this.open_file_dialog(w, cx)))
-                            .child(locale.pick(
-                                "打开图片…",
-                                "開啟圖片…",
-                                "Open Image…",
-                                "画像を開く…",
-                            )),
+                            .child(locale.t(TextKey::CommonOpenImageEllipsis)),
                     )
                     .child(
                         div()
@@ -104,12 +95,7 @@ impl ViewRsApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text_primary))
                             .on_click(cx.listener(|this, _, w, cx| this.open_folder_dialog(w, cx)))
-                            .child(locale.pick(
-                                "打开文件夹…",
-                                "開啟資料夾…",
-                                "Open Folder…",
-                                "フォルダを開く…",
-                            )),
+                            .child(locale.t(TextKey::CommonOpenFolderEllipsis)),
                     )
             })
             .child(
@@ -131,7 +117,7 @@ impl ViewRsApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_assoc_dialog(cx);
                             }))
-                            .child(locale.pick("设置", "設定", "Settings", "設定")),
+                            .child(locale.t(TextKey::CommonSettings)),
                     ),
             )
     }
@@ -1067,15 +1053,7 @@ impl Render for ViewRsApp {
                     .child(
                         div()
                             .id("stage-prev-btn")
-                            .tooltip(build_tooltip(
-                                locale.pick(
-                                    "上一张（←）",
-                                    "上一張（←）",
-                                    "Previous (←)",
-                                    "前の画像 (←)",
-                                ),
-                                theme,
-                            ))
+                            .tooltip(build_tooltip(locale.t(TextKey::CommonPrevious), theme))
                             .on_hover(cx.listener(|this, hovered, _, cx| {
                                 this.set_nav_hovered(*hovered, cx);
                             }))
@@ -1105,15 +1083,7 @@ impl Render for ViewRsApp {
                     .child(
                         div()
                             .id("stage-next-btn")
-                            .tooltip(build_tooltip(
-                                locale.pick(
-                                    "下一张（→）",
-                                    "下一張（→）",
-                                    "Next (→)",
-                                    "次の画像 (→)",
-                                ),
-                                theme,
-                            ))
+                            .tooltip(build_tooltip(locale.t(TextKey::CommonNext), theme))
                             .on_hover(cx.listener(|this, hovered, _, cx| {
                                 this.set_nav_hovered(*hovered, cx);
                             }))
@@ -1156,16 +1126,10 @@ impl Render for ViewRsApp {
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let err_msg = self.load_error.clone().unwrap_or_else(|| {
-                locale
-                    .pick(
-                        "无法读取该图片",
-                        "無法讀取該圖片",
-                        "Unable to load image",
-                        "画像を読み込めません",
-                    )
-                    .to_owned()
-            });
+            let err_msg = self
+                .load_error
+                .clone()
+                .unwrap_or_else(|| locale.t(TextKey::ViewerLoadFailed).to_owned());
             let mut err_stage = div()
                 .relative()
                 .size_full()
@@ -1198,15 +1162,7 @@ impl Render for ViewRsApp {
                     .child(
                         div()
                             .id("stage-prev-btn")
-                            .tooltip(build_tooltip(
-                                locale.pick(
-                                    "上一张（←）",
-                                    "上一張（←）",
-                                    "Previous (←)",
-                                    "前の画像 (←)",
-                                ),
-                                theme,
-                            ))
+                            .tooltip(build_tooltip(locale.t(TextKey::CommonPrevious), theme))
                             .on_hover(cx.listener(|this, hovered, _, cx| {
                                 this.set_nav_hovered(*hovered, cx);
                             }))
@@ -1236,15 +1192,7 @@ impl Render for ViewRsApp {
                     .child(
                         div()
                             .id("stage-next-btn")
-                            .tooltip(build_tooltip(
-                                locale.pick(
-                                    "下一张（→）",
-                                    "下一張（→）",
-                                    "Next (→)",
-                                    "次の画像 (→)",
-                                ),
-                                theme,
-                            ))
+                            .tooltip(build_tooltip(locale.t(TextKey::CommonNext), theme))
                             .on_hover(cx.listener(|this, hovered, _, cx| {
                                 this.set_nav_hovered(*hovered, cx);
                             }))

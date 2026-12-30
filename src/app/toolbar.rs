@@ -20,7 +20,7 @@ use super::widgets::{
     build_tooltip, info_row, toolbar_divider, toolbar_icon_button, truncate_chars,
 };
 use crate::decoder::Rotation;
-use crate::i18n::Locale;
+use crate::i18n::TextKey;
 use crate::metadata::open_map_url;
 use crate::settings::ToolbarPosition;
 use crate::viewer::{FitMode, ZOOM_STEP};
@@ -230,19 +230,9 @@ impl ViewRsApp {
             "icons/play.svg"
         };
         let play_tip = if self.slideshow_active {
-            locale.pick(
-                "暂停播放（F6）",
-                "暫停播放（F6）",
-                "Pause Slideshow (F6)",
-                "スライドショー一時停止 (F6)",
-            )
+            locale.t(TextKey::ToolbarPauseSlideshowF6)
         } else {
-            locale.pick(
-                "幻灯片（F6）",
-                "投影片（F6）",
-                "Slideshow (F6)",
-                "スライドショー (F6)",
-            )
+            locale.t(TextKey::ToolbarSlideshowF6)
         };
         let full_icon = if is_fullscreen {
             "icons/minimize.svg"
@@ -250,112 +240,42 @@ impl ViewRsApp {
             "icons/maximize.svg"
         };
         let full_tip = if is_fullscreen {
-            locale.pick(
-                "退出全屏（F11）",
-                "退出全螢幕（F11）",
-                "Exit Fullscreen (F11)",
-                "フルスクリーン終了 (F11)",
-            )
+            locale.t(TextKey::ToolbarExitFullscreenF11)
         } else {
-            locale.pick(
-                "全屏（F11）",
-                "全螢幕（F11）",
-                "Fullscreen (F11)",
-                "フルスクリーン (F11)",
-            )
+            locale.t(TextKey::ToolbarFullscreenF11)
         };
         #[cfg(target_os = "macos")]
-        let open_tip = locale.pick(
-            "打开图片（⌘O）",
-            "開啟圖片（⌘O）",
-            "Open Image (⌘O)",
-            "画像を開く (⌘O)",
-        );
+        let open_tip = locale.t(TextKey::ToolbarOpenImageMac);
         #[cfg(not(target_os = "macos"))]
-        let open_tip = locale.pick(
-            "打开图片（Ctrl+O）",
-            "開啟圖片（Ctrl+O）",
-            "Open Image (Ctrl+O)",
-            "画像を開く (Ctrl+O)",
-        );
+        let open_tip = locale.t(TextKey::ToolbarOpenImageWin);
         #[cfg(target_os = "macos")]
-        let open_dir_tip = locale.pick(
-            "打开文件夹（⇧⌘O）",
-            "開啟資料夾（⇧⌘O）",
-            "Open Folder (⇧⌘O)",
-            "フォルダを開く (⇧⌘O)",
-        );
+        let open_dir_tip = locale.t(TextKey::ToolbarOpenFolderMac);
         #[cfg(not(target_os = "macos"))]
-        let open_dir_tip = locale.pick(
-            "打开文件夹（Ctrl+Shift+O）",
-            "開啟資料夾（Ctrl+Shift+O）",
-            "Open Folder (Ctrl+Shift+O)",
-            "フォルダを開く (Ctrl+Shift+O)",
-        );
+        let open_dir_tip = locale.t(TextKey::ToolbarOpenFolderWin);
         #[cfg(target_os = "macos")]
-        let copy_tip = locale.pick(
-            "复制图片（⌘C）",
-            "複製圖片（⌘C）",
-            "Copy Image (⌘C)",
-            "画像をコピー (⌘C)",
-        );
+        let copy_tip = locale.t(TextKey::ToolbarCopyImageMac);
         #[cfg(not(target_os = "macos"))]
-        let copy_tip = locale.pick(
-            "复制图片（Ctrl+C）",
-            "複製圖片（Ctrl+C）",
-            "Copy Image (Ctrl+C)",
-            "画像をコピー (Ctrl+C)",
-        );
+        let copy_tip = locale.t(TextKey::ToolbarCopyImageWin);
         #[cfg(target_os = "macos")]
-        let print_tip = locale.pick("打印（⌘P）", "列印（⌘P）", "Print (⌘P)", "印刷 (⌘P)");
+        let print_tip = locale.t(TextKey::ToolbarPrintMac);
         #[cfg(not(target_os = "macos"))]
-        let print_tip = locale.pick(
-            "打印（Ctrl+P）",
-            "列印（Ctrl+P）",
-            "Print (Ctrl+P)",
-            "印刷 (Ctrl+P)",
-        );
+        let print_tip = locale.t(TextKey::ToolbarPrintWin);
         #[cfg(target_os = "macos")]
-        let edit_tip = locale.pick("编辑（⌘E）", "編輯（⌘E）", "Edit (⌘E)", "編集 (⌘E)");
+        let edit_tip = locale.t(TextKey::ToolbarEditMac);
         #[cfg(not(target_os = "macos"))]
-        let edit_tip = locale.pick(
-            "编辑（Ctrl+E）",
-            "編輯（Ctrl+E）",
-            "Edit (Ctrl+E)",
-            "編集 (Ctrl+E)",
-        );
+        let edit_tip = locale.t(TextKey::ToolbarEditWin);
         #[cfg(target_os = "macos")]
-        let export_tip = locale.pick(
-            "转换格式（⌘S）",
-            "轉換格式（⌘S）",
-            "Convert / Export (⌘S)",
-            "形式変換 / 書き出し (⌘S)",
-        );
+        let export_tip = locale.t(TextKey::ToolbarConvertExportMac);
         #[cfg(not(target_os = "macos"))]
-        let export_tip = locale.pick(
-            "转换格式（Ctrl+S）",
-            "轉換格式（Ctrl+S）",
-            "Convert / Export (Ctrl+S)",
-            "形式変換 / 書き出し (Ctrl+S)",
-        );
+        let export_tip = locale.t(TextKey::ToolbarConvertExportWin);
         #[cfg(target_os = "macos")]
-        let assoc_tip = locale.pick("设置（⌘,）", "設定（⌘,）", "Settings (⌘,)", "設定 (⌘,)");
+        let assoc_tip = locale.t(TextKey::ToolbarSettingsMac);
         #[cfg(not(target_os = "macos"))]
-        let assoc_tip = locale.pick(
-            "设置（Ctrl+,）",
-            "設定（Ctrl+,）",
-            "Settings (Ctrl+,)",
-            "設定 (Ctrl+,)",
-        );
+        let assoc_tip = locale.t(TextKey::ToolbarSettingsWin);
         #[cfg(target_os = "macos")]
-        let trash_tip = locale.pick("删除（⌫）", "刪除（⌫）", "Delete (⌫)", "削除 (⌫)");
+        let trash_tip = locale.t(TextKey::ToolbarDeleteMac);
         #[cfg(not(target_os = "macos"))]
-        let trash_tip = locale.pick(
-            "删除（Delete）",
-            "刪除（Delete）",
-            "Delete (Delete)",
-            "削除 (Delete)",
-        );
+        let trash_tip = locale.t(TextKey::ToolbarDeleteWin);
 
         let theme = self.theme;
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
@@ -402,12 +322,7 @@ impl ViewRsApp {
             .child(toolbar_icon_button(
                 "rot-ccw",
                 "icons/rotate-ccw.svg",
-                locale.pick(
-                    "逆时针旋转（Shift+R）",
-                    "逆時針旋轉（Shift+R）",
-                    "Rotate Left (Shift+R)",
-                    "左に90°回転 (Shift+R)",
-                ),
+                locale.t(TextKey::ToolbarRotateLeft),
                 theme,
                 palette,
                 false,
@@ -418,12 +333,7 @@ impl ViewRsApp {
             .child(toolbar_icon_button(
                 "rot-cw",
                 "icons/rotate-cw.svg",
-                locale.pick(
-                    "顺时针旋转（R）",
-                    "順時針旋轉（R）",
-                    "Rotate Right (R)",
-                    "右に90°回転 (R)",
-                ),
+                locale.t(TextKey::ToolbarRotateRight),
                 theme,
                 palette,
                 false,
@@ -434,12 +344,7 @@ impl ViewRsApp {
             .child(toolbar_icon_button(
                 "fit",
                 "icons/actual-size.svg",
-                locale.pick(
-                    "切换视图：适应 / 1:1 / 贴图（1 / 2 / 3）",
-                    "切換檢視：適應 / 1:1 / 貼圖（1 / 2 / 3）",
-                    "Cycle View: Fit / 1:1 / Frameless (1 / 2 / 3)",
-                    "表示切替：フィット / 1:1 / 枠なし (1 / 2 / 3)",
-                ),
+                locale.t(TextKey::ToolbarCycleView),
                 theme,
                 palette,
                 self.frameless_fit_mode || self.viewport.mode() == FitMode::ActualSize,
@@ -450,7 +355,7 @@ impl ViewRsApp {
             .child(toolbar_icon_button(
                 "info",
                 "icons/info.svg",
-                locale.pick("信息（I）", "資訊（I）", "Image Info (I)", "画像情報 (I)"),
+                locale.t(TextKey::ToolbarImageInfo),
                 theme,
                 palette,
                 self.show_info,
@@ -536,12 +441,7 @@ impl ViewRsApp {
             bar = bar.child(toolbar_icon_button(
                 "pin",
                 "icons/pin.svg",
-                locale.pick(
-                    "窗口置顶（Ctrl+T）",
-                    "視窗置頂（Ctrl+T）",
-                    "Always on Top (Ctrl+T)",
-                    "常に手前に表示 (Ctrl+T)",
-                ),
+                locale.t(TextKey::ToolbarAlwaysOnTop),
                 theme,
                 palette,
                 self.always_on_top,
@@ -583,12 +483,7 @@ impl ViewRsApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                (
-                    name,
-                    locale
-                        .pick("加载中…", "載入中…", "Loading…", "読み込み中…")
-                        .to_owned(),
-                )
+                (name, locale.t(TextKey::CommonLoading).to_owned())
             })
         } else {
             self.metadata.as_ref().map(|m| {
@@ -634,21 +529,12 @@ impl ViewRsApp {
             .overflow_hidden();
 
         if let Some(ref update) = self.available_update {
-            let label = format!(
-                "{} v{}",
-                locale.pick("更新", "更新", "Update", "更新"),
-                update.version
-            );
+            let label = format!("{} v{}", locale.t(TextKey::CommonUpdate), update.version);
             actions = actions.child(
                 div()
                     .id("top-bar-update-btn")
                     .tooltip(build_tooltip(
-                        locale.pick(
-                            "发现新版本，点击查看",
-                            "發現新版本，點擊查看",
-                            "Update available — click to view",
-                            "新しいバージョンがあります",
-                        ),
+                        locale.t(TextKey::ToolbarUpdateAvailable),
                         theme,
                     ))
                     .h(px(24.0))
@@ -697,7 +583,7 @@ impl ViewRsApp {
                     .child(window_control_button(
                         "win-min",
                         "icons/minus.svg",
-                        locale.pick("最小化", "最小化", "Minimize", "最小化"),
+                        locale.t(TextKey::ToolbarMinimize),
                         theme,
                         WindowControlArea::Min,
                         palette,
@@ -707,12 +593,7 @@ impl ViewRsApp {
                     .child(window_control_button(
                         "win-max",
                         "icons/square.svg",
-                        locale.pick(
-                            "最大化 / 还原",
-                            "最大化 / 還原",
-                            "Maximize / Restore",
-                            "最大化 / 元に戻す",
-                        ),
+                        locale.t(TextKey::ToolbarMaximizeRestore),
                         theme,
                         WindowControlArea::Max,
                         palette,
@@ -722,7 +603,7 @@ impl ViewRsApp {
                     .child(window_control_button(
                         "win-close",
                         "icons/x.svg",
-                        locale.pick("关闭", "關閉", "Close", "閉じる"),
+                        locale.t(TextKey::CommonClose),
                         theme,
                         WindowControlArea::Close,
                         palette,
@@ -817,15 +698,7 @@ impl ViewRsApp {
                         left = left.child(
                             div()
                                 .id("titlebar-filename")
-                                .tooltip(build_tooltip(
-                                    locale.pick(
-                                        "重命名（F2 / 双击）",
-                                        "重新命名（F2 / 雙擊）",
-                                        "Rename (F2 / Double-Click)",
-                                        "名前変更 (F2 / ダブルクリック)",
-                                    ),
-                                    theme,
-                                ))
+                                .tooltip(build_tooltip(locale.t(TextKey::ToolbarRename), theme))
                                 .min_w_0()
                                 .px_1p5()
                                 .py(px(3.0))
@@ -917,28 +790,15 @@ impl ViewRsApp {
             "icons/pause.svg"
         };
         let pause_tip = if self.slideshow_paused {
-            locale.pick(
-                "继续幻灯片（Space）",
-                "繼續投影片（Space）",
-                "Resume Slideshow (Space)",
-                "再開 (Space)",
-            )
+            locale.t(TextKey::ToolbarResumeSlideshow)
         } else {
-            locale.pick(
-                "暂停幻灯片（Space）",
-                "暫停投影片（Space）",
-                "Pause Slideshow (Space)",
-                "一時停止 (Space)",
-            )
+            locale.t(TextKey::ToolbarPauseSlideshow)
         };
         let total = self.files.len().max(1);
         let cur = (self.current_index + 1).min(total);
         let secs = self.settings.slideshow_interval_secs;
         let status_text = if self.slideshow_paused {
-            format!(
-                "{cur} / {total} · {}",
-                locale.pick("已暂停", "已暫停", "Paused", "一時停止")
-            )
+            format!("{cur} / {total} · {}", locale.t(TextKey::ToolbarPaused))
         } else {
             format!("{cur} / {total} · {secs}s")
         };
@@ -989,7 +849,7 @@ impl ViewRsApp {
                 hud_btn(
                     "slideshow-prev-btn",
                     "icons/chevron-left.svg",
-                    locale.pick("上一张（←）", "上一張（←）", "Previous (←)", "前の画像 (←)"),
+                    locale.t(TextKey::CommonPrevious),
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1011,7 +871,7 @@ impl ViewRsApp {
                 hud_btn(
                     "slideshow-next-btn",
                     "icons/chevron-right.svg",
-                    locale.pick("下一张（→）", "下一張（→）", "Next (→)", "次の画像 (→)"),
+                    locale.t(TextKey::CommonNext),
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1032,12 +892,7 @@ impl ViewRsApp {
                 hud_btn(
                     "slideshow-exit-btn",
                     "icons/x.svg",
-                    locale.pick(
-                        "退出幻灯片（Esc / F6）",
-                        "退出投影片（Esc / F6）",
-                        "Exit Slideshow (Esc / F6)",
-                        "スライドショー終了 (Esc / F6)",
-                    ),
+                    locale.t(TextKey::ToolbarExitSlideshow),
                     false,
                 )
                 .on_click(cx.listener(|this, _, w, cx| {
@@ -1077,14 +932,11 @@ impl ViewRsApp {
 
         let status_label = if self.slideshow_active {
             if tools_at_bottom {
-                format!(
-                    "{} · {current}/{total}",
-                    locale.pick("播放", "播放", "Playing", "再生中")
-                )
+                format!("{} · {current}/{total}", locale.t(TextKey::ToolbarPlaying))
             } else {
                 format!(
                     "{} · {current} / {total}",
-                    locale.pick("幻灯片", "投影片", "Slideshow", "スライド")
+                    locale.t(TextKey::ToolbarSlideshow)
                 )
             }
         } else {
@@ -1104,12 +956,7 @@ impl ViewRsApp {
                 div()
                     .id("filmstrip-toggle")
                     .tooltip(build_tooltip(
-                        locale.pick(
-                            "缩略图（G）",
-                            "縮圖（G）",
-                            "Filmstrip (G)",
-                            "サムネイル (G)",
-                        ),
+                        locale.t(TextKey::ToolbarFilmstrip),
                         self.theme,
                     ))
                     .w(px(28.0))
@@ -1212,19 +1059,9 @@ impl ViewRsApp {
                 "icons/play.svg"
             };
             let tip = if self.anim_playing {
-                locale.pick(
-                    "暂停动图（Space）",
-                    "暫停動圖（Space）",
-                    "Pause Animation (Space)",
-                    "アニメーション一時停止 (Space)",
-                )
+                locale.t(TextKey::ToolbarPauseAnimation)
             } else {
-                locale.pick(
-                    "播放动图（Space）",
-                    "播放動圖（Space）",
-                    "Play Animation (Space)",
-                    "アニメーション再生 (Space)",
-                )
+                locale.t(TextKey::ToolbarPlayAnimation)
             };
             left_group = left_group.child(
                 div()
@@ -1318,19 +1155,9 @@ impl ViewRsApp {
         if has_files {
             let ocr_active = self.show_ocr_panel;
             let ocr_tip = if ocr_active {
-                locale.pick(
-                    "退出文字识别（O）",
-                    "退出文字辨識（O）",
-                    "Exit Live Text (O)",
-                    "文字認識を終了 (O)",
-                )
+                locale.t(TextKey::ToolbarExitLiveText)
             } else {
-                locale.pick(
-                    "识别文字（O）",
-                    "辨識文字（O）",
-                    "Recognize Text (O)",
-                    "文字認識 (O)",
-                )
+                locale.t(TextKey::ToolbarRecognizeText)
             };
             let mut ocr_btn = div()
                 .id("bottom-ocr-btn")
@@ -1374,10 +1201,7 @@ impl ViewRsApp {
                 zoom_bar = zoom_bar.child(
                     div()
                         .id("zoom-out-btn")
-                        .tooltip(build_tooltip(
-                            locale.pick("缩小（-）", "縮小（-）", "Zoom Out (-)", "縮小 (-)"),
-                            self.theme,
-                        ))
+                        .tooltip(build_tooltip(locale.t(TextKey::ToolbarZoomOut), self.theme))
                         .w(px(28.0))
                         .h(px(28.0))
                         .flex_shrink_0()
@@ -1404,12 +1228,7 @@ impl ViewRsApp {
                 div()
                     .id("zoom-toggle-btn")
                     .tooltip(build_tooltip(
-                        locale.pick(
-                            "切换视图：适应 / 1:1 / 贴图（1 / 2 / 3）",
-                            "切換檢視：適應 / 1:1 / 貼圖（1 / 2 / 3）",
-                            "Cycle View: Fit / 1:1 / Frameless (1 / 2 / 3)",
-                            "表示切替：フィット / 1:1 / 枠なし (1 / 2 / 3)",
-                        ),
+                        locale.t(TextKey::ToolbarCycleView),
                         self.theme,
                     ))
                     .h(px(28.0))
@@ -1434,10 +1253,7 @@ impl ViewRsApp {
                 zoom_bar = zoom_bar.child(
                     div()
                         .id("zoom-in-btn")
-                        .tooltip(build_tooltip(
-                            locale.pick("放大（+）", "放大（+）", "Zoom In (+)", "拡大 (+)"),
-                            self.theme,
-                        ))
+                        .tooltip(build_tooltip(locale.t(TextKey::ToolbarZoomIn), self.theme))
                         .w(px(28.0))
                         .h(px(28.0))
                         .flex_shrink_0()
@@ -1763,12 +1579,7 @@ impl ViewRsApp {
                     && !(actual.eq_ignore_ascii_case("TIFF")
                         && meta.format_label.eq_ignore_ascii_case("TIF")) =>
             {
-                match locale {
-                    Locale::ZhCn => format!("{actual}（扩展名 {}）", meta.format_label),
-                    Locale::ZhTw => format!("{actual}（副檔名 {}）", meta.format_label),
-                    Locale::EnUs => format!("{actual} (ext: {})", meta.format_label),
-                    Locale::JaJp => format!("{actual}（拡張子 {}）", meta.format_label),
-                }
+                locale.fmt_format_with_extension(actual, &meta.format_label)
             }
             Some(actual) => actual.to_owned(),
             None => meta.format_label.clone(),
@@ -1801,12 +1612,11 @@ impl ViewRsApp {
                     .items_center()
                     .justify_between()
                     .mb_1()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(locale.pick(
-                        "图片信息",
-                        "圖片資訊",
-                        "Image Info",
-                        "画像情報",
-                    )))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(locale.t(TextKey::CommonImageInfo)),
+                    )
                     .child(
                         div()
                             .id("info-close-btn")
@@ -1831,37 +1641,33 @@ impl ViewRsApp {
                     ),
             )
             .child(info_row(
-                locale.pick("文件名", "檔案名稱", "File", "ファイル名"),
+                locale.t(TextKey::InfoFile),
                 &meta.file_name,
                 palette,
             ))
             .child(info_row(
-                locale.pick("尺寸", "尺寸", "Dimensions", "サイズ"),
+                locale.t(TextKey::InfoDimensions),
                 &format!("{} × {} px", meta.width, meta.height),
                 palette,
             ))
             .child(info_row(
-                locale.pick("体积", "大小", "Size", "容量"),
+                locale.t(TextKey::InfoSize),
                 &meta.file_size,
                 palette,
             ))
             .child(info_row(
-                locale.pick("格式", "格式", "Format", "形式"),
+                locale.t(TextKey::CommonFormat),
                 &format_display,
                 palette,
             ));
 
         if let Some(ref color_info) = meta.color_info {
-            panel = panel.child(info_row(
-                locale.pick("色彩", "色彩", "Color", "カラー"),
-                color_info,
-                palette,
-            ));
+            panel = panel.child(info_row(locale.t(TextKey::PrintColor), color_info, palette));
         }
 
         if let Some(ref modified_at) = meta.modified_at {
             panel = panel.child(info_row(
-                locale.pick("修改时间", "修改時間", "Modified", "更新日時"),
+                locale.t(TextKey::InfoModified),
                 modified_at,
                 palette,
             ));
@@ -1870,56 +1676,31 @@ impl ViewRsApp {
         if let Some(image) = self.current_image.as_ref()
             && image.is_animated()
         {
-            let frames_val = match locale {
-                Locale::ZhCn => format!("{} 帧", image.frame_count()),
-                Locale::ZhTw => format!("{} 幀", image.frame_count()),
-                Locale::EnUs => format!("{} frames", image.frame_count()),
-                Locale::JaJp => format!("{} フレーム", image.frame_count()),
-            };
+            let frames_val = locale.fmt_frames(image.frame_count());
             panel = panel.child(info_row(
-                locale.pick("帧数", "幀數", "Frames", "フレーム数"),
+                locale.t(TextKey::InfoFrames),
                 &frames_val,
                 palette,
             ));
         }
 
         if let Some(ref camera) = meta.camera {
-            panel = panel.child(info_row(
-                locale.pick("相机", "相機", "Camera", "カメラ"),
-                camera,
-                palette,
-            ));
+            panel = panel.child(info_row(locale.t(TextKey::InfoCamera), camera, palette));
         }
         if let Some(ref lens) = meta.lens {
-            panel = panel.child(info_row(
-                locale.pick("镜头", "鏡頭", "Lens", "レンズ"),
-                lens,
-                palette,
-            ));
+            panel = panel.child(info_row(locale.t(TextKey::InfoLens), lens, palette));
         }
         if let Some(ref aperture) = meta.aperture {
-            panel = panel.child(info_row(
-                locale.pick("光圈", "光圈", "Aperture", "絞り"),
-                aperture,
-                palette,
-            ));
+            panel = panel.child(info_row(locale.t(TextKey::InfoAperture), aperture, palette));
         }
         if let Some(ref shutter) = meta.shutter_speed {
-            panel = panel.child(info_row(
-                locale.pick("快门", "快門", "Shutter", "シャッター"),
-                shutter,
-                palette,
-            ));
+            panel = panel.child(info_row(locale.t(TextKey::InfoShutter), shutter, palette));
         }
         if let Some(ref iso) = meta.iso {
             panel = panel.child(info_row("ISO", iso, palette));
         }
         if let Some(ref taken_at) = meta.taken_at {
-            panel = panel.child(info_row(
-                locale.pick("拍摄时间", "拍攝時間", "Taken", "撮影日時"),
-                taken_at,
-                palette,
-            ));
+            panel = panel.child(info_row(locale.t(TextKey::InfoTaken), taken_at, palette));
         }
 
         let has_more_details = meta.color_space.is_some()
@@ -1934,14 +1715,9 @@ impl ViewRsApp {
 
         if has_more_details {
             let toggle_label = if self.info_show_more {
-                locale.pick(
-                    "收起详情 ▴",
-                    "收合詳情 ▴",
-                    "Hide details ▴",
-                    "詳細を閉じる ▴",
-                )
+                locale.t(TextKey::InfoHideDetails)
             } else {
-                locale.pick("更多详情 ▾", "更多詳情 ▾", "More details ▾", "詳細を表示 ▾")
+                locale.t(TextKey::InfoMoreDetails)
             };
             panel = panel.child(
                 div()
@@ -1961,67 +1737,36 @@ impl ViewRsApp {
 
             if self.info_show_more {
                 if let Some(ref cs) = meta.color_space {
-                    panel = panel.child(info_row(
-                        locale.pick("色彩空间", "色彩空間", "Color Space", "色空間"),
-                        cs,
-                        palette,
-                    ));
+                    panel = panel.child(info_row(locale.t(TextKey::InfoColorSpace), cs, palette));
                 }
                 if let Some(ref fl) = meta.focal_length {
-                    panel = panel.child(info_row(
-                        locale.pick("焦距", "焦距", "Focal Length", "焦点距離"),
-                        fl,
-                        palette,
-                    ));
+                    panel = panel.child(info_row(locale.t(TextKey::InfoFocalLength), fl, palette));
                 }
                 if let Some(ref eb) = meta.exposure_bias {
-                    panel = panel.child(info_row(
-                        locale.pick("曝光补偿", "曝光補償", "Exp. Bias", "露出補正"),
-                        eb,
-                        palette,
-                    ));
+                    panel = panel.child(info_row(locale.t(TextKey::InfoExposureBias), eb, palette));
                 }
                 if let Some(ref wb) = meta.white_balance {
-                    panel = panel.child(info_row(
-                        locale.pick("白平衡", "白平衡", "White Balance", "ホワイトバランス"),
-                        wb,
-                        palette,
-                    ));
+                    panel = panel.child(info_row(locale.t(TextKey::InfoWhiteBalance), wb, palette));
                 }
                 if let Some(ref fls) = meta.flash {
-                    panel = panel.child(info_row(
-                        locale.pick("闪光灯", "閃光燈", "Flash", "フラッシュ"),
-                        fls,
-                        palette,
-                    ));
+                    panel = panel.child(info_row(locale.t(TextKey::InfoFlash), fls, palette));
                 }
                 if let Some(ref mm) = meta.metering_mode {
-                    panel = panel.child(info_row(
-                        locale.pick("测光模式", "測光模式", "Metering", "測光モード"),
-                        mm,
-                        palette,
-                    ));
+                    panel = panel.child(info_row(locale.t(TextKey::InfoMetering), mm, palette));
                 }
                 if let Some(ref dpi) = meta.dpi {
-                    panel = panel.child(info_row(
-                        locale.pick("分辨率", "解析度", "DPI", "解像度"),
-                        dpi,
-                        palette,
-                    ));
+                    panel = panel.child(info_row(locale.t(TextKey::InfoDpi), dpi, palette));
                 }
                 if let Some(ref orientation) = meta.orientation {
                     panel = panel.child(info_row(
-                        locale.pick("方向", "方向", "Orientation", "向き"),
+                        locale.t(TextKey::PrintOrientation),
                         orientation,
                         palette,
                     ));
                 }
                 if let Some(ref software) = meta.software {
-                    panel = panel.child(info_row(
-                        locale.pick("软件", "軟體", "Software", "ソフトウェア"),
-                        software,
-                        palette,
-                    ));
+                    panel =
+                        panel.child(info_row(locale.t(TextKey::InfoSoftware), software, palette));
                 }
             }
         }
@@ -2031,20 +1776,15 @@ impl ViewRsApp {
             let map_url = gps.map_url();
             panel = panel
                 .child(div().h(px(1.0)).my_1().bg(rgb(palette.border_color)))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(locale.pick(
-                    "GPS 位置",
-                    "GPS 位置",
-                    "GPS Location",
-                    "GPS 位置情報",
-                )))
-                .child(info_row(
-                    locale.pick("坐标", "座標", "Coords", "座標"),
-                    &coords,
-                    palette,
-                ));
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(locale.t(TextKey::InfoGpsLocation)),
+                )
+                .child(info_row(locale.t(TextKey::InfoCoords), &coords, palette));
             if let Some(alt) = gps.altitude_m {
                 panel = panel.child(info_row(
-                    locale.pick("海拔", "海拔", "Altitude", "標高"),
+                    locale.t(TextKey::InfoAltitude),
                     &format!("{alt:.1} m"),
                     palette,
                 ));
@@ -2066,26 +1806,12 @@ impl ViewRsApp {
                         cx.listener(move |this, _, _, cx| match open_map_url(&map_url) {
                             Ok(()) => {
                                 let loc = this.locale();
-                                this.show_toast(
-                                    loc.pick(
-                                        "已在浏览器打开地图",
-                                        "已在瀏覽器開啟地圖",
-                                        "Opened map in browser",
-                                        "ブラウザで地図を開きました",
-                                    ),
-                                    false,
-                                    cx,
-                                );
+                                this.show_toast(loc.t(TextKey::InfoOpenedMap), false, cx);
                             }
                             Err(err) => this.show_toast(err, true, cx),
                         }),
                     )
-                    .child(locale.pick(
-                        "在地图中打开 ↗",
-                        "在地圖中開啟 ↗",
-                        "Open in Maps ↗",
-                        "地図で開く ↗",
-                    )),
+                    .child(locale.t(TextKey::InfoOpenInMaps)),
             );
         }
 
@@ -2098,12 +1824,11 @@ impl ViewRsApp {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(locale.pick(
-                            "AI 生成信息",
-                            "AI 生成資訊",
-                            "AI Generation",
-                            "AI 生成情報",
-                        )))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(locale.t(TextKey::InfoAiGeneration)),
+                        )
                         .child(
                             div()
                                 .px_2()
@@ -2128,12 +1853,9 @@ impl ViewRsApp {
                                 .items_center()
                                 .justify_between()
                                 .child(
-                                    div().text_color(rgb(palette.text_muted)).child(locale.pick(
-                                        "提示词",
-                                        "提示詞",
-                                        "Prompt",
-                                        "プロンプト",
-                                    )),
+                                    div()
+                                        .text_color(rgb(palette.text_muted))
+                                        .child(locale.t(TextKey::InfoPrompt)),
                                 )
                                 .child(
                                     div()
@@ -2152,31 +1874,17 @@ impl ViewRsApp {
                                                 .and_then(|mut cb| cb.set_text(full_prompt.clone()))
                                             {
                                                 Ok(()) => this.show_toast(
-                                                    loc.pick(
-                                                        "已复制提示词",
-                                                        "已複製提示詞",
-                                                        "Prompt copied",
-                                                        "プロンプトをコピーしました",
-                                                    ),
+                                                    loc.t(TextKey::InfoPromptCopied),
                                                     false,
                                                     cx,
                                                 ),
                                                 Err(err) => {
-                                                    let msg = match loc {
-                                                        Locale::ZhCn => format!("复制失败：{err}"),
-                                                        Locale::ZhTw => format!("複製失敗：{err}"),
-                                                        Locale::EnUs => {
-                                                            format!("Copy failed: {err}")
-                                                        }
-                                                        Locale::JaJp => {
-                                                            format!("コピー失敗：{err}")
-                                                        }
-                                                    };
+                                                    let msg = loc.fmt_copy_failed(&err);
                                                     this.show_toast(msg, true, cx);
                                                 }
                                             }
                                         }))
-                                        .child(locale.pick("复制", "複製", "Copy", "コピー")),
+                                        .child(locale.t(TextKey::CommonCopy)),
                                 ),
                         )
                         .child(
@@ -2198,12 +1906,11 @@ impl ViewRsApp {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_color(rgb(palette.text_muted)).child(locale.pick(
-                            "反向提示词",
-                            "反向提示詞",
-                            "Negative Prompt",
-                            "ネガティブプロンプト",
-                        )))
+                        .child(
+                            div()
+                                .text_color(rgb(palette.text_muted))
+                                .child(locale.t(TextKey::InfoNegativePrompt)),
+                        )
                         .child(
                             div()
                                 .p_2()
@@ -2219,53 +1926,19 @@ impl ViewRsApp {
             if !ai.details.is_empty() {
                 for (kind, value) in &ai.details {
                     let label = match kind {
-                        crate::metadata::AiFieldKind::Model => {
-                            locale.pick("模型", "模型", "Model", "モデル")
-                        }
-                        crate::metadata::AiFieldKind::Type => {
-                            locale.pick("类型", "類型", "Type", "種類")
-                        }
-                        crate::metadata::AiFieldKind::Service => {
-                            locale.pick("服务", "服務", "Service", "サービス")
-                        }
-                        crate::metadata::AiFieldKind::Time => {
-                            locale.pick("时间", "時間", "Time", "日時")
-                        }
+                        crate::metadata::AiFieldKind::Model => locale.t(TextKey::InfoModel),
+                        crate::metadata::AiFieldKind::Type => locale.t(TextKey::InfoType),
+                        crate::metadata::AiFieldKind::Service => locale.t(TextKey::InfoService),
+                        crate::metadata::AiFieldKind::Time => locale.t(TextKey::InfoTime),
                     };
                     let display_value = match kind {
                         crate::metadata::AiFieldKind::Type => match value.as_str() {
-                            "AI 生成媒体" => locale
-                                .pick(
-                                    "AI 生成媒体",
-                                    "AI 生成媒體",
-                                    "AI-generated",
-                                    "AI 生成メディア",
-                                )
-                                .to_owned(),
-                            "AI 合成媒体" => locale
-                                .pick(
-                                    "AI 合成媒体",
-                                    "AI 合成媒體",
-                                    "AI composite",
-                                    "AI 合成メディア",
-                                )
-                                .to_owned(),
-                            "AI 增强媒体" => locale
-                                .pick(
-                                    "AI 增强媒体",
-                                    "AI 增強媒體",
-                                    "AI-enhanced",
-                                    "AI 補正メディア",
-                                )
-                                .to_owned(),
-                            "算法生成媒体" => locale
-                                .pick(
-                                    "算法生成媒体",
-                                    "演算法生成媒體",
-                                    "Algorithmic media",
-                                    "アルゴリズム生成",
-                                )
-                                .to_owned(),
+                            "AI 生成媒体" => locale.t(TextKey::InfoAiGenerated).to_owned(),
+                            "AI 合成媒体" => locale.t(TextKey::InfoAiComposite).to_owned(),
+                            "AI 增强媒体" => locale.t(TextKey::InfoAiEnhanced).to_owned(),
+                            "算法生成媒体" => {
+                                locale.t(TextKey::InfoAlgorithmicMedia).to_owned()
+                            }
                             _ => value.clone(),
                         },
                         _ => value.clone(),
@@ -2298,12 +1971,11 @@ impl ViewRsApp {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_color(rgb(palette.text_muted)).child(locale.pick(
-                            "参数",
-                            "參數",
-                            "Parameters",
-                            "パラメータ",
-                        )))
+                        .child(
+                            div()
+                                .text_color(rgb(palette.text_muted))
+                                .child(locale.t(TextKey::InfoParameters)),
+                        )
                         .child(
                             div()
                                 .text_color(rgb(palette.text_primary))
