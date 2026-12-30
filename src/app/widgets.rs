@@ -309,6 +309,40 @@ pub(super) fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Linux 走客户端装饰（CSD）后没有原生标题栏，`WindowControlArea::Drag`
+/// （仅 Windows 的 `HTCAPTION` 命中测试实现）在 Linux 后端是空实现。
+///
+/// 这里只记录按压起点与双击，真正的窗口拖动由根视图的 `on_mouse_move`
+/// 在指针移出阈值后发起：`_NET_WM_MOVERESIZE` 会让窗口管理器抓取指针，
+/// 若在按下瞬间就发起拖动，第二次按压会被 WM 吞掉，双击最大化 / 还原将失效。
+#[cfg(target_os = "linux")]
+pub(super) fn attach_titlebar_drag<E: InteractiveElement>(
+    element: E,
+    cx: &mut Context<ViewRsApp>,
+) -> E {
+    element.on_mouse_down(
+        gpui::MouseButton::Left,
+        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+            // 拖拽区覆盖在画布与工具栏之上，必须截断事件，避免误触底下的查看器。
+            cx.stop_propagation();
+            if event.click_count >= 2 {
+                this.linux_titlebar_press = None;
+                // 与 Windows 标题栏一致：双击在最大化 / 还原之间切换。
+                window.zoom_window();
+            } else {
+                this.linux_titlebar_press = Some(event.position);
+            }
+        }),
+    )
+}
+
+/// 非 Linux 平台继续依赖系统原生拖拽（Windows `HTCAPTION` / macOS 透明标题栏），
+/// 保持原有行为完全不变。
+#[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
+pub(super) fn attach_titlebar_drag<E>(element: E, _cx: &mut Context<ViewRsApp>) -> E {
+    element
+}
+
 #[cfg(not(target_os = "macos"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn window_control_button(

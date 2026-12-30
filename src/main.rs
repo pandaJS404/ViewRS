@@ -27,6 +27,8 @@ use std::env;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+#[cfg(target_os = "linux")]
+use gpui::WindowDecorations;
 use gpui::{
     App, AppContext, AsyncApp, Bounds, DisplayId, QuitMode, TitlebarOptions, WindowBounds,
     WindowHandle, WindowOptions, point, px, size,
@@ -359,6 +361,11 @@ fn main() {
             display_id,
             app_id: Some("viewrs".to_owned()),
             window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
+            // Linux（X11 / Wayland）没有 `titlebar.appears_transparent` 这条路径，
+            // 必须显式请求客户端装饰（CSD），否则窗口管理器会在应用自绘顶栏外面再套一层原生标题栏。
+            // 无合成器时 gpui 会自动回退到服务端装饰。
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(WindowDecorations::Client),
             titlebar: Some(TitlebarOptions {
                 title: Some("ViewRS".into()),
                 appears_transparent: true,

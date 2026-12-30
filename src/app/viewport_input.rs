@@ -15,6 +15,10 @@ use crate::decoder::{self, Rotation};
 use crate::settings::{MiddleClickAction, WheelAction};
 use crate::viewer::{FitMode, Viewport};
 
+/// 顶栏按压后触发窗口拖动的位移阈值（逻辑像素），低于此值视为单击 / 双击。
+#[cfg(target_os = "linux")]
+const LINUX_TITLEBAR_DRAG_THRESHOLD: f32 = 3.0;
+
 impl ViewRsApp {
     /// 当用户主动放大 / 切换 1:1 且物理渲染尺寸超过 `2048px` 显示代理纹理时，
     /// 在后台异步解码高清原图（上限 16384px / 36MP）并原地无缝替换；
@@ -997,12 +1001,38 @@ impl ViewRsApp {
         }
     }
 
+    /// Linux（CSD）没有原生标题栏，顶栏按压后位移超过阈值才向窗口管理器发起拖动。
+    ///
+    /// 不能直接在按下时调用 `start_window_move`：`_NET_WM_MOVERESIZE` 会让 WM 抓取指针，
+    /// 双击的第二下按压就到不了应用，「双击标题栏最大化 / 还原」会失效。
+    #[cfg(target_os = "linux")]
+    fn handle_linux_titlebar_drag(&mut self, event: &MouseMoveEvent, window: &mut Window) {
+        let Some(start) = self.linux_titlebar_press else {
+            return;
+        };
+        if event.pressed_button != Some(gpui::MouseButton::Left) {
+            self.linux_titlebar_press = None;
+            return;
+        }
+        let dx = f32::from(event.position.x - start.x);
+        let dy = f32::from(event.position.y - start.y);
+        if dx * dx + dy * dy < LINUX_TITLEBAR_DRAG_THRESHOLD * LINUX_TITLEBAR_DRAG_THRESHOLD {
+            return;
+        }
+        self.linux_titlebar_press = None;
+        if !window.is_maximized() {
+            window.start_window_move();
+        }
+    }
+
     pub(super) fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
-        _window: &mut Window,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "linux")]
+        self.handle_linux_titlebar_drag(event, window);
         let was_hidden = !self.chrome_visible;
         let mut peek_changed = false;
         let mouse_y = f32::from(event.position.y);
@@ -1105,6 +1135,10 @@ impl ViewRsApp {
     ) {
         self.is_dragging = false;
         self.last_mouse_pos = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.linux_titlebar_press = None;
+        }
     }
 }
 

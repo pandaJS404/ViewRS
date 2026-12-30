@@ -13,6 +13,8 @@ use gpui::{
 use super::ViewRsApp;
 use super::theme::{TOP_BAR_HEIGHT, ThemePalette};
 #[cfg(not(target_os = "macos"))]
+use super::widgets::attach_titlebar_drag;
+#[cfg(not(target_os = "macos"))]
 use super::widgets::window_control_button;
 use super::widgets::{
     build_tooltip, info_row, toolbar_divider, toolbar_icon_button, truncate_chars,
@@ -772,7 +774,7 @@ impl ViewRsApp {
 
         #[cfg(not(target_os = "macos"))]
         {
-            top_bar = top_bar.child(
+            top_bar = top_bar.child(attach_titlebar_drag(
                 div()
                     .id("app-logo")
                     .tooltip(build_tooltip("ViewRS", theme))
@@ -784,7 +786,8 @@ impl ViewRsApp {
                     .justify_center()
                     .window_control_area(WindowControlArea::Drag)
                     .child(img("app-icon.png").w(px(20.0)).h(px(20.0)).flex_shrink_0()),
-            );
+                cx,
+            ));
         }
 
         top_bar
@@ -801,14 +804,15 @@ impl ViewRsApp {
                     if show_top_filename {
                         #[cfg(not(target_os = "macos"))]
                         {
-                            left = left.child(
+                            left = left.child(attach_titlebar_drag(
                                 div()
                                     .h_full()
                                     .flex()
                                     .items_center()
                                     .window_control_area(WindowControlArea::Drag)
                                     .child(toolbar_divider(palette)),
-                            );
+                                cx,
+                            ));
                         }
                         left = left.child(
                             div()
@@ -851,7 +855,9 @@ impl ViewRsApp {
                                 .flex_shrink_0()
                                 .window_control_area(WindowControlArea::Drag)
                                 .child(meta_summary);
-                            #[cfg(not(target_os = "windows"))]
+                            #[cfg(target_os = "linux")]
+                            let meta_el = attach_titlebar_drag(meta_el, cx);
+                            #[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
                             let meta_el =
                                 meta_el.on_mouse_down(MouseButton::Left, |event, window, _cx| {
                                     if event.click_count >= 2 {
@@ -883,7 +889,9 @@ impl ViewRsApp {
                     .h_full()
                     .min_w(px(12.0))
                     .window_control_area(WindowControlArea::Drag);
-                #[cfg(not(target_os = "windows"))]
+                #[cfg(target_os = "linux")]
+                let drag = attach_titlebar_drag(drag, cx);
+                #[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
                 let drag = drag.on_mouse_down(MouseButton::Left, |event, window, _cx| {
                     if event.click_count >= 2 {
                         window.titlebar_double_click();

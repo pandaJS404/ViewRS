@@ -138,6 +138,10 @@ pub struct ViewRsApp {
     last_activity: Instant,
     is_dragging: bool,
     last_mouse_pos: Option<Point<Pixels>>,
+    /// Linux 无原生标题栏（CSD），顶栏按压后先记录起点，移动超过阈值才发起窗口拖动，
+    /// 这样双击检测不会被 `_NET_WM_MOVERESIZE` 的指针抓取吞掉。
+    #[cfg(target_os = "linux")]
+    linux_titlebar_press: Option<Point<Pixels>>,
     window_size: (f32, f32),
     viewport_size: (f32, f32),
     toast: Option<String>,
@@ -328,6 +332,8 @@ impl ViewRsApp {
             last_activity: Instant::now(),
             is_dragging: false,
             last_mouse_pos: None,
+            #[cfg(target_os = "linux")]
+            linux_titlebar_press: None,
             window_size: viewport_size,
             viewport_size,
             toast: None,

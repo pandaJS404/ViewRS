@@ -1384,6 +1384,75 @@ impl Render for ViewRsApp {
             }
         }
 
+        // Linux 走客户端装饰（CSD）后窗口管理器不再提供边框缩放手柄，
+        // 这里在窗口四周补一圈透明热区；最大化 / 全屏时跳过，避免与 WM 状态冲突。
+        #[cfg(target_os = "linux")]
+        if !is_fullscreen && !window.is_maximized() {
+            for handle in linux_resize_handles() {
+                canvas = canvas.child(handle);
+            }
+        }
+
         canvas
     }
+}
+
+/// Linux 客户端装饰（CSD）自绘的窗口边缘缩放热区：四边 4px、四角 8px。
+///
+/// 热区追加在根视图最末尾（最上层），只覆盖窗口最外圈，不影响内容交互；
+/// 按下时直接请求窗口管理器发起缩放（X11 `_NET_WM_MOVERESIZE` / Wayland `xdg_toplevel.resize`）。
+#[cfg(target_os = "linux")]
+fn linux_resize_handles() -> Vec<gpui::Div> {
+    use gpui::{CursorStyle, ResizeEdge};
+
+    const EDGE: f32 = 4.0;
+    const CORNER: f32 = 8.0;
+
+    let handle = |edge: ResizeEdge, cursor: CursorStyle| -> gpui::Div {
+        div()
+            .absolute()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                window.start_window_resize(edge);
+            })
+    };
+
+    vec![
+        handle(ResizeEdge::Top, CursorStyle::ResizeUpDown)
+            .top_0()
+            .left(px(CORNER))
+            .right(px(CORNER))
+            .h(px(EDGE)),
+        handle(ResizeEdge::Bottom, CursorStyle::ResizeUpDown)
+            .bottom_0()
+            .left(px(CORNER))
+            .right(px(CORNER))
+            .h(px(EDGE)),
+        handle(ResizeEdge::Left, CursorStyle::ResizeLeftRight)
+            .left_0()
+            .top(px(CORNER))
+            .bottom(px(CORNER))
+            .w(px(EDGE)),
+        handle(ResizeEdge::Right, CursorStyle::ResizeLeftRight)
+            .right_0()
+            .top(px(CORNER))
+            .bottom(px(CORNER))
+            .w(px(EDGE)),
+        handle(ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight)
+            .top_0()
+            .left_0()
+            .size(px(CORNER)),
+        handle(ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft)
+            .top_0()
+            .right_0()
+            .size(px(CORNER)),
+        handle(ResizeEdge::BottomLeft, CursorStyle::ResizeUpLeftDownRight)
+            .bottom_0()
+            .left_0()
+            .size(px(CORNER)),
+        handle(ResizeEdge::BottomRight, CursorStyle::ResizeUpRightDownLeft)
+            .bottom_0()
+            .right_0()
+            .size(px(CORNER)),
+    ]
 }
