@@ -39,7 +39,9 @@ impl ViewRsApp {
             const DOWNGRADE_MIN_BYTES: usize = 32 * 1024 * 1024;
             if self.zoom_anim.is_none()
                 && image.animation.is_none()
-                && (image.estimated_bytes() > DOWNGRADE_MIN_BYTES || image.strips.is_some())
+                && (image.estimated_bytes() > DOWNGRADE_MIN_BYTES
+                    || image.strips.is_some()
+                    || image.tile_grid.is_some())
             {
                 let cached_proxy = self.upgraded_from_proxy.as_ref().cloned().or_else(|| {
                     self.files
@@ -52,6 +54,7 @@ impl ViewRsApp {
                     if in_fit_mode || rendered_phys_longest <= proxy_longest * 0.95 {
                         self.upgraded_from_proxy = None;
                         self.clear_active_strip_tiles(cx);
+                        self.clear_sharp_viewport_tile(cx);
                         let old = self.current_image.replace(proxy);
                         self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
                         cx.notify();
