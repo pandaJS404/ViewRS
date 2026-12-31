@@ -6,9 +6,9 @@ use std::path::Path;
 use arboard::Clipboard;
 use gpui::{
     Bounds, Context, ElementInputHandler, EntityInputHandler, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
-    StatefulInteractiveElement, Styled, UTF16Selection, Window, canvas as gpui_canvas, div, px,
-    rgb, svg,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, ShapedLine, SharedString,
+    StatefulInteractiveElement, Styled, TextAlign, UTF16Selection, Window, canvas as gpui_canvas,
+    div, fill, point, px, rgb, size, svg,
 };
 
 use super::theme::{ThemeMode, ThemePalette};
@@ -128,6 +128,9 @@ impl ViewRsApp {
         self.rename_ext = ext;
         self.rename_marked_range = None;
         self.rename_error = None;
+        self.rename_selecting = false;
+        self.rename_text_bounds.set(None);
+        *self.rename_shaped_line.borrow_mut() = None;
         self.show_rename_dialog = true;
         window.focus(&self.rename_focus, cx);
         cx.notify();
@@ -137,8 +140,32 @@ impl ViewRsApp {
         self.show_rename_dialog = false;
         self.rename_marked_range = None;
         self.rename_error = None;
+        self.rename_selecting = false;
+        self.rename_text_bounds.set(None);
+        *self.rename_shaped_line.borrow_mut() = None;
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    /// 根据窗口鼠标 X 坐标计算 `rename_stem` 中的合法 UTF-8 字节下标（使用上一帧实际排版的 `ShapedLine` 精确命中）。
+    fn rename_index_for_x(&self, x: Pixels) -> usize {
+        let len = self.rename_stem.len();
+        if len == 0 {
+            return 0;
+        }
+        let Some(bounds) = self.rename_text_bounds.get() else {
+            return len;
+        };
+        let rel_x = x - bounds.left();
+        if rel_x <= px(0.0) {
+            return 0;
+        }
+        let line_opt = self.rename_shaped_line.borrow();
+        let Some(line) = line_opt.as_ref() else {
+            return len;
+        };
+        let raw_idx = line.closest_index_for_x(rel_x).min(len);
+        clamp_to_char_boundary(&self.rename_stem, raw_idx)
     }
 
     pub(super) fn confirm_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -575,62 +602,18 @@ impl ViewRsApp {
             ThemeMode::Light => gpui::rgba(0x00000055),
         };
         let focus = self.rename_focus.clone();
+        let focus_for_paint = self.rename_focus.clone();
         let entity = cx.entity();
         let cursor = self.rename_cursor.min(self.rename_stem.len());
         let sel = self.rename_selection();
+        let text_for_paint: SharedString = self.rename_stem.clone().into();
+        let text_bounds_slot = std::rc::Rc::clone(&self.rename_text_bounds);
+        let shaped_line_slot = std::rc::Rc::clone(&self.rename_shaped_line);
 
-        let text_display = if !sel.is_empty() {
-            let before = self.rename_stem[..sel.start].to_owned();
-            let selected = self.rename_stem[sel.clone()].to_owned();
-            let after = self.rename_stem[sel.end..].to_owned();
-            let mut row = div().flex().items_center().min_w_0();
-            if !before.is_empty() {
-                row = row.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(palette.text_primary))
-                        .child(before),
-                );
-            }
-            row = row.child(
-                div()
-                    .px(px(1.5))
-                    .rounded(px(3.0))
-                    .bg(rgb(palette.active_bg))
-                    .text_xs()
-                    .text_color(rgb(palette.accent))
-                    .child(selected),
-            );
-            if !after.is_empty() {
-                row = row.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(palette.text_primary))
-                        .child(after),
-                );
-            }
-            row
-        } else {
-            let before = self.rename_stem[..cursor].to_owned();
-            let after = self.rename_stem[cursor..].to_owned();
-            div()
-                .flex()
-                .items_center()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(palette.text_primary))
-                        .child(before),
-                )
-                .child(div().w(px(1.5)).h(px(15.0)).bg(rgb(palette.accent)))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(palette.text_primary))
-                        .child(after),
-                )
-        };
+        let text_color = rgb(palette.text_primary).into();
+        let sel_bg = rgb(palette.active_bg);
+        let sel_fg = rgb(palette.accent).into();
+        let caret_color = rgb(palette.accent);
 
         let input_box = div()
             .id("rename-input-box")
@@ -648,22 +631,119 @@ impl ViewRsApp {
             .flex()
             .items_center()
             .overflow_hidden()
+            .text_xs()
+            .text_color(rgb(palette.text_primary))
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, w, cx| {
-                    let len = this.rename_stem.len();
-                    this.rename_cursor = len;
-                    this.rename_anchor = len;
+                cx.listener(|this, event: &gpui::MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    let idx = this.rename_index_for_x(event.position.x);
+                    if event.click_count >= 3 {
+                        this.rename_anchor = 0;
+                        this.rename_cursor = this.rename_stem.len();
+                        this.rename_selecting = false;
+                    } else if event.click_count == 2 {
+                        let start = prev_word_boundary(&this.rename_stem, idx);
+                        let end = next_word_boundary(&this.rename_stem, idx);
+                        this.rename_anchor = start;
+                        this.rename_cursor = end;
+                        this.rename_selecting = false;
+                    } else if event.modifiers.shift {
+                        this.rename_cursor = idx;
+                        this.rename_selecting = true;
+                    } else {
+                        this.rename_anchor = idx;
+                        this.rename_cursor = idx;
+                        this.rename_selecting = true;
+                    }
                     w.focus(&this.rename_focus, cx);
                     cx.notify();
                 }),
             )
-            .child(text_display)
             .child(
                 gpui_canvas(
                     |_, _, _| {},
                     move |bounds, _, window, cx| {
+                        text_bounds_slot.set(Some(bounds));
+                        let style = window.text_style();
+                        let font_size = style.font_size.to_pixels(window.rem_size());
+                        let line_height = (font_size * 1.35).max(px(16.0));
+                        let text_len = text_for_paint.len();
+                        let mut runs = Vec::new();
+                        if text_len > 0 {
+                            let s0 = sel.start.min(text_len);
+                            let s1 = sel.end.min(text_len);
+                            if s0 < s1 {
+                                if s0 > 0 {
+                                    let mut r = style.to_run(s0);
+                                    r.color = text_color;
+                                    runs.push(r);
+                                }
+                                let mut r_sel = style.to_run(s1 - s0);
+                                r_sel.color = sel_fg;
+                                runs.push(r_sel);
+                                if s1 < text_len {
+                                    let mut r = style.to_run(text_len - s1);
+                                    r.color = text_color;
+                                    runs.push(r);
+                                }
+                            } else {
+                                let mut r = style.to_run(text_len);
+                                r.color = text_color;
+                                runs.push(r);
+                            }
+                        }
+                        let shaped: ShapedLine = if text_len > 0 {
+                            window.text_system().shape_line(
+                                text_for_paint.clone(),
+                                font_size,
+                                &runs,
+                                None,
+                            )
+                        } else {
+                            ShapedLine::default()
+                        };
+                        let origin = point(
+                            bounds.left(),
+                            bounds.top() + (bounds.size.height - line_height) * 0.5,
+                        );
+                        if !sel.is_empty() && text_len > 0 {
+                            let x0 = shaped.x_for_index(sel.start.min(text_len));
+                            let x1 = shaped.x_for_index(sel.end.min(text_len));
+                            let sel_bounds = Bounds::new(
+                                point(origin.x + x0, origin.y - px(1.0)),
+                                size((x1 - x0).max(px(1.0)), line_height + px(2.0)),
+                            );
+                            window.paint_quad(fill(sel_bounds, sel_bg));
+                        }
+                        if text_len > 0 {
+                            let _ = shaped.paint(
+                                origin,
+                                line_height,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
+                        if sel.is_empty() && focus_for_paint.is_focused(window) {
+                            let cx_px = if text_len > 0 {
+                                shaped.x_for_index(cursor.min(text_len))
+                            } else {
+                                px(0.0)
+                            };
+                            let caret_h = line_height.min(px(16.0));
+                            let caret_bounds = Bounds::new(
+                                point(
+                                    origin.x + cx_px,
+                                    bounds.top() + (bounds.size.height - caret_h) * 0.5,
+                                ),
+                                size(px(1.5), caret_h),
+                            );
+                            window.paint_quad(fill(caret_bounds, caret_color));
+                        }
+                        *shaped_line_slot.borrow_mut() = Some(shaped);
                         window.handle_input(
                             &focus,
                             ElementInputHandler::new(bounds, entity.clone()),
@@ -671,8 +751,7 @@ impl ViewRsApp {
                         );
                     },
                 )
-                .absolute()
-                .inset_0(),
+                .size_full(),
             );
 
         let mut panel = div()
@@ -804,8 +883,39 @@ impl ViewRsApp {
             .items_center()
             .justify_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if !this.rename_selecting {
+                    return;
+                }
+                if !event.dragging() {
+                    this.rename_selecting = false;
+                    return;
+                }
+                let idx = this.rename_index_for_x(event.position.x);
+                if idx != this.rename_cursor {
+                    this.rename_cursor = idx;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.rename_selecting {
+                        this.rename_selecting = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(panel)
     }
+}
+
+fn clamp_to_char_boundary(s: &str, byte_idx: usize) -> usize {
+    let mut idx = byte_idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
 }
 
 fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
@@ -1013,11 +1123,12 @@ impl EntityInputHandler for ViewRsApp {
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
+        point: Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.rename_stem.encode_utf16().count())
+        let byte_idx = self.rename_index_for_x(point.x);
+        Some(utf8_to_utf16_offset(&self.rename_stem, byte_idx))
     }
 }
 
