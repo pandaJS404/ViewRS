@@ -283,6 +283,10 @@ impl ImageMetadata {
             self.ai = parse_aigc_bytes_metadata(provenance_head)
                 .or_else(|| tail.as_deref().and_then(parse_aigc_bytes_metadata));
         }
+        if self.ai.is_none() {
+            self.ai = parse_xmp_iptc_ai_metadata(provenance_head)
+                .or_else(|| tail.as_deref().and_then(parse_xmp_iptc_ai_metadata));
+        }
     }
 
     /// 从文件路径与解码结果构建完整元数据。
@@ -727,22 +731,10 @@ fn parse_c2pa_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
     } else if let Some(ref desc) = description {
         details.push((AiFieldKind::Model, desc.clone()));
     }
-    if let Some(ds) = digital_source.as_deref() {
-        let lower = ds.to_ascii_lowercase();
-        let label = if lower.contains("compositewithtrainedalgorithmicmedia") {
-            Some("AI 合成媒体")
-        } else if lower.contains("trainedalgorithmicmedia") {
-            Some("AI 生成媒体")
-        } else if lower.contains("algorithmicallyenhanced") {
-            Some("AI 增强媒体")
-        } else if lower.contains("algorithmicmedia") {
-            Some("算法生成媒体")
-        } else {
-            None
-        };
-        if let Some(l) = label {
-            details.push((AiFieldKind::Type, l.to_owned()));
-        }
+    if let Some(ds) = digital_source.as_deref()
+        && let Some(label) = digital_source_type_label(ds)
+    {
+        details.push((AiFieldKind::Type, label.to_owned()));
     }
     if let Some(gen_name) = claim_gen.as_deref()
         && agent_label.as_deref() != Some(gen_name)
@@ -755,6 +747,238 @@ fn parse_c2pa_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
 
     Some(AiMetadata {
         source: "C2PA".to_owned(),
+        prompt: None,
+        negative_prompt: None,
+        params: None,
+        details,
+    })
+}
+
+/// 将 IPTC `DigitalSourceType` URI/枚举值映射为与 UI 本地化一致的内部类型标签。
+fn digital_source_type_label(ds: &str) -> Option<&'static str> {
+    let lower = ds.to_ascii_lowercase();
+    if lower.contains("compositewithtrainedalgorithmicmedia")
+        || lower.contains("compositewithalgorithmicmedia")
+    {
+        Some("AI 合成媒体")
+    } else if lower.contains("trainedalgorithmicmedia") {
+        Some("AI 生成媒体")
+    } else if lower.contains("algorithmicallyenhanced") {
+        Some("AI 增强媒体")
+    } else if lower.contains("algorithmicmedia") {
+        Some("算法生成媒体")
+    } else {
+        None
+    }
+}
+
+fn is_google_ai_credit(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("made with google ai")
+        || lower.contains("edited with google ai")
+        || lower.contains("google generative ai")
+}
+
+/// 在限定字节范围内定位 XMP XML 片段（`<x:xmpmeta` 或 `<rdf:RDF`），避免对整块二进制做无谓解码。
+fn extract_xmp_packet_str(bytes: &[u8]) -> Option<String> {
+    const MAX_XMP_PACKET_BYTES: usize = 256 * 1024;
+    let (start, end_tag): (usize, &[u8]) = if let Some(i) = find_bytes(bytes, b"<x:xmpmeta") {
+        (i, b"</x:xmpmeta>")
+    } else {
+        let i = find_bytes(bytes, b"<rdf:RDF")?;
+        (i, b"</rdf:RDF>")
+    };
+    let window_end = bytes.len().min(start + MAX_XMP_PACKET_BYTES);
+    let window = &bytes[start..window_end];
+    let slice = match find_bytes(window, end_tag) {
+        Some(rel_end) => &window[..rel_end + end_tag.len()],
+        None => window,
+    };
+    Some(String::from_utf8_lossy(slice).into_owned())
+}
+
+/// 从 XMP XML 片段中提取指定属性/元素的值，兼容三种常见 RDF/XML 写法：
+/// 1. 属性写法：`photoshop:Credit="Made with Google AI"`
+/// 2. `rdf:resource` 写法：`<Iptc4xmpExt:DigitalSourceType rdf:resource="..."/>`
+/// 3. 元素文本写法：`<photoshop:Credit>Made with Google AI</photoshop:Credit>`
+fn extract_xmp_property(xmp: &str, name_suffix: &str) -> Option<String> {
+    let mut search_from = 0usize;
+    while let Some(rel) = xmp[search_from..].find(name_suffix) {
+        let match_start = search_from + rel;
+        let after_name = match_start + name_suffix.len();
+        search_from = after_name;
+
+        let Some(next_byte) = xmp.as_bytes().get(after_name).copied() else {
+            break;
+        };
+        if !matches!(next_byte, b'=' | b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n') {
+            continue;
+        }
+
+        let rest = xmp[after_name..].trim_start();
+        // 1) 属性写法：`prop="value"` 或 `prop='value'`
+        if let Some(after_eq) = rest.strip_prefix('=') {
+            let val_part = after_eq.trim_start();
+            if let Some(val) = parse_xml_quoted_value(val_part) {
+                return Some(val);
+            }
+            continue;
+        }
+
+        // 2) 元素写法：确认该匹配位于开始标签 `<...>` 中，而不是结束标签 `</...>`
+        let before = &xmp[..match_start];
+        let Some(lt_pos) = before.rfind('<') else {
+            continue;
+        };
+        let between = &before[lt_pos + 1..];
+        if between.starts_with('/') || between.contains('>') {
+            continue;
+        }
+        let Some(gt_rel) = xmp[after_name..].find('>') else {
+            continue;
+        };
+        let tag_tail = &xmp[after_name..after_name + gt_rel];
+        // 2a) `rdf:resource="..."`
+        if let Some(res_idx) = tag_tail.find("rdf:resource") {
+            let after_res = tag_tail[res_idx + "rdf:resource".len()..].trim_start();
+            if let Some(after_eq) = after_res.strip_prefix('=')
+                && let Some(val) = parse_xml_quoted_value(after_eq.trim_start())
+            {
+                return Some(val);
+            }
+        }
+        if tag_tail.trim_end().ends_with('/') {
+            continue;
+        }
+        // 2b) 元素文本内容 `<prop>value</prop>`
+        let content_start = after_name + gt_rel + 1;
+        let Some(close_rel) = xmp[content_start..].find("</") else {
+            continue;
+        };
+        let inner = &xmp[content_start..content_start + close_rel];
+        if inner.contains('<') {
+            continue;
+        }
+        let cleaned = unescape_xml(inner).trim().to_owned();
+        if !cleaned.is_empty() && !cleaned.chars().any(char::is_control) {
+            return Some(cleaned);
+        }
+    }
+    None
+}
+
+fn parse_xml_quoted_value(s: &str) -> Option<String> {
+    let quote = s.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let inner = &s[1..];
+    let end = inner.find(quote)?;
+    let cleaned = unescape_xml(&inner[..end]).trim().to_owned();
+    (!cleaned.is_empty() && !cleaned.chars().any(char::is_control)).then_some(cleaned)
+}
+
+/// 扫描二进制 IPTC-IIM Credit（Dataset 2:110，标记 `0x1c 0x02 0x6e` + 2 字节大端长度），
+/// 仅命中已知 Google AI 署名文本时返回，避免随机图像字节误匹配。
+fn extract_iptc_iim_google_ai_credit(bytes: &[u8]) -> Option<String> {
+    const TAG: &[u8; 3] = &[0x1c, 0x02, 0x6e];
+    let mut offset = 0usize;
+    while let Some(rel) = find_bytes(&bytes[offset..], TAG) {
+        let pos = offset + rel;
+        offset = pos + TAG.len();
+        if pos + 5 > bytes.len() {
+            break;
+        }
+        let len = u16::from_be_bytes([bytes[pos + 3], bytes[pos + 4]]) as usize;
+        if len == 0 || len > 256 || pos + 5 + len > bytes.len() {
+            continue;
+        }
+        if let Ok(raw) = std::str::from_utf8(&bytes[pos + 5..pos + 5 + len]) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty()
+                && !trimmed.chars().any(char::is_control)
+                && is_google_ai_credit(trimmed)
+            {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// XMP / IPTC AI 溯源兜底解析（当图片剥离了 C2PA JUMBF 但保留了 IPTC `DigitalSourceType` 或
+/// `photoshop:Credit="Made with Google AI"` / IPTC-IIM Credit 时触发）。
+fn parse_xmp_iptc_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
+    let xmp = extract_xmp_packet_str(bytes);
+    let digital_source = xmp
+        .as_deref()
+        .and_then(|s| extract_xmp_property(s, ":DigitalSourceType"));
+    let type_label = digital_source
+        .as_deref()
+        .and_then(digital_source_type_label);
+
+    let xmp_credit = xmp
+        .as_deref()
+        .and_then(|s| extract_xmp_property(s, "photoshop:Credit"));
+    let iptc_credit = if xmp_credit.is_none() {
+        extract_iptc_iim_google_ai_credit(bytes)
+    } else {
+        None
+    };
+    let credit = xmp_credit.or(iptc_credit);
+    let google_ai = credit.as_deref().is_some_and(is_google_ai_credit);
+
+    if type_label.is_none() && !google_ai {
+        return None;
+    }
+
+    let creator_tool = xmp
+        .as_deref()
+        .and_then(|s| extract_xmp_property(s, "xmp:CreatorTool"));
+    let create_date = xmp.as_deref().and_then(|s| {
+        extract_xmp_property(s, "xmp:CreateDate")
+            .or_else(|| extract_xmp_property(s, "photoshop:DateCreated"))
+    });
+
+    let mut details = Vec::new();
+    let effective_type = type_label.or_else(|| {
+        if google_ai {
+            let is_edited = credit
+                .as_deref()
+                .is_some_and(|c| c.to_ascii_lowercase().contains("edited with google ai"));
+            Some(if is_edited {
+                "AI 增强媒体"
+            } else {
+                "AI 生成媒体"
+            })
+        } else {
+            None
+        }
+    });
+    if let Some(t) = effective_type {
+        details.push((AiFieldKind::Type, t.to_owned()));
+    }
+    if let Some(ref c) = credit {
+        details.push((AiFieldKind::Service, c.clone()));
+    } else if let Some(ref tool) = creator_tool {
+        details.push((AiFieldKind::Service, tool.clone()));
+    }
+    if let Some(ref dt) = create_date {
+        details.push((AiFieldKind::Time, format_c2pa_timestamp(dt)));
+    }
+
+    let source = if google_ai
+        || creator_tool.as_deref().is_some_and(|t| {
+            let l = t.to_ascii_lowercase();
+            l.contains("google") || l.contains("imagen") || l.contains("gemini")
+        }) {
+        "Google AI"
+    } else {
+        "XMP / IPTC"
+    };
+
+    Some(AiMetadata {
+        source: source.to_owned(),
         prompt: None,
         negative_prompt: None,
         params: None,
@@ -2123,6 +2347,71 @@ mod tests {
                 (AiFieldKind::Service, "doubao".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn parses_xmp_and_iptc_ai_metadata_fallback() {
+        // 1) Google AI XMP 属性写法（C2PA 被剥离，仅剩 XMP）
+        let google_xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description
+                    xmlns:iptcExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+                    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+                    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                    iptcExt:DigitalSourceType="http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"
+                    photoshop:Credit="Made with Google AI"
+                    xmp:CreateDate="2026-05-07T08:30:00Z"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#;
+        let ai = parse_xmp_iptc_ai_metadata(google_xmp).expect("parse Google AI XMP");
+        assert_eq!(ai.source, "Google AI");
+        assert_eq!(
+            ai.details,
+            vec![
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "Made with Google AI".to_owned()),
+                (AiFieldKind::Time, "2026-05-07 08:30".to_owned()),
+            ]
+        );
+
+        // 2) 通用 IPTC DigitalSourceType `rdf:resource` 写法
+        let firefly_xmp = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+                <Iptc4xmpExt:DigitalSourceType rdf:resource="http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia"/>
+                <xmp:CreatorTool>Adobe Firefly</xmp:CreatorTool>
+            </rdf:Description>
+        </rdf:RDF>"#;
+        let ai2 = parse_xmp_iptc_ai_metadata(firefly_xmp).expect("parse IPTC rdf:resource XMP");
+        assert_eq!(ai2.source, "XMP / IPTC");
+        assert_eq!(
+            ai2.details,
+            vec![
+                (AiFieldKind::Type, "AI 合成媒体".to_owned()),
+                (AiFieldKind::Service, "Adobe Firefly".to_owned()),
+            ]
+        );
+
+        // 3) 二进制 IPTC-IIM 2:110 Credit（无 XMP、无 C2PA）
+        let credit = b"Made with Google AI";
+        let mut iptc_blob = vec![0x00, 0x1c, 0x02, 0x6e];
+        iptc_blob.extend_from_slice(&(credit.len() as u16).to_be_bytes());
+        iptc_blob.extend_from_slice(credit);
+        let ai3 = parse_xmp_iptc_ai_metadata(&iptc_blob).expect("parse IPTC-IIM Credit");
+        assert_eq!(ai3.source, "Google AI");
+        assert_eq!(
+            ai3.details,
+            vec![
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "Made with Google AI".to_owned()),
+            ]
+        );
+
+        // 4) 普通相机照片的 IPTC digitalCapture 不应误报为 AI
+        let camera_xmp = br#"<x:xmpmeta><rdf:RDF><rdf:Description
+            iptcExt:DigitalSourceType="http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture"
+            photoshop:Credit="Reuters"
+            xmp:CreatorTool="Adobe Lightroom"/></rdf:RDF></x:xmpmeta>"#;
+        assert!(parse_xmp_iptc_ai_metadata(camera_xmp).is_none());
     }
 
     #[test]
