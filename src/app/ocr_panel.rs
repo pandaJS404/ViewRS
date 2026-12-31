@@ -18,7 +18,7 @@ use gpui::{
 
 use super::ViewRsApp;
 use super::theme::{ThemeMode, ThemePalette};
-use crate::i18n::Locale;
+use crate::i18n::TextKey;
 use crate::ocr::{self, OcrLineBox};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -246,16 +246,7 @@ impl ViewRsApp {
         self.mark_active();
         if self.current_image.is_none() {
             let locale = self.locale();
-            self.show_toast(
-                locale.pick(
-                    "请先打开一张图片",
-                    "請先開啟一張圖片",
-                    "Open an image first",
-                    "先に画像を開いてください",
-                ),
-                false,
-                cx,
-            );
+            self.show_toast(locale.t(TextKey::OcrOpenImageFirst), false, cx);
             return;
         }
         if self.show_ocr_panel {
@@ -600,16 +591,7 @@ impl ViewRsApp {
                     Ok(output) if output.lines.is_empty() => {
                         app.ocr_lines.clear();
                         app.show_ocr_panel = false;
-                        app.show_toast(
-                            locale.pick(
-                                "未识别到文字",
-                                "未辨識到文字",
-                                "No text detected",
-                                "文字が見つかりません",
-                            ),
-                            false,
-                            cx,
-                        );
+                        app.show_toast(locale.t(TextKey::OcrNoTextDetected), false, cx);
                     }
                     Ok(output) => {
                         app.ocr_lines = output.lines;
@@ -635,12 +617,7 @@ impl ViewRsApp {
             Ok(()) => self.show_toast(toast_msg, false, cx),
             Err(err) => {
                 log::warn!("复制 OCR 文本到剪贴板失败: {err}");
-                let msg = match locale {
-                    Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
-                    Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
-                    Locale::EnUs => format!("Clipboard unavailable: {err}"),
-                    Locale::JaJp => format!("クリップボードを利用できません：{err}"),
-                };
+                let msg = locale.fmt_clipboard_unavailable(&err);
                 self.show_toast(msg, true, cx);
             }
         }
@@ -651,12 +628,7 @@ impl ViewRsApp {
         let locale = self.locale();
         if let Some(selected) = self.selected_ocr_text() {
             let preview: String = selected.chars().take(48).collect();
-            let msg = match locale {
-                Locale::ZhCn => format!("已复制：{preview}"),
-                Locale::ZhTw => format!("已複製：{preview}"),
-                Locale::EnUs => format!("Copied: {preview}"),
-                Locale::JaJp => format!("コピーしました：{preview}"),
-            };
+            let msg = locale.fmt_copied_preview(&preview);
             self.copy_text_to_clipboard(&selected, msg, cx);
             return;
         }
@@ -667,12 +639,7 @@ impl ViewRsApp {
         let all: Vec<String> = self.ocr_lines.iter().map(|l| l.text.clone()).collect();
         let text = ocr::join_ocr_lines(&all, self.ocr_single_line_copy);
         let count = all.len();
-        let msg = match locale {
-            Locale::ZhCn => format!("已复制全部 {count} 行文字"),
-            Locale::ZhTw => format!("已複製全部 {count} 行文字"),
-            Locale::EnUs => format!("Copied all {count} lines"),
-            Locale::JaJp => format!("全 {count} 行をコピーしました"),
-        };
+        let msg = locale.fmt_copied_all_lines(count);
         self.copy_text_to_clipboard(&text, msg, cx);
     }
 
@@ -963,7 +930,7 @@ impl ViewRsApp {
                             .size(px(11.0))
                             .text_color(rgb(primary_fg)),
                     )
-                    .child(locale.pick("复制", "複製", "Copy", "コピー")),
+                    .child(locale.t(TextKey::CommonCopy)),
             );
         }
 
@@ -996,12 +963,7 @@ impl ViewRsApp {
                 div()
                     .text_xs()
                     .text_color(rgb(palette.text_primary))
-                    .child(locale.pick(
-                        "正在识别文字…",
-                        "正在辨識文字…",
-                        "Recognizing text…",
-                        "文字認識中…",
-                    )),
+                    .child(locale.t(TextKey::OcrRecognizing)),
             )
             .child(
                 div()

@@ -12,7 +12,7 @@ use super::ViewRsApp;
 use super::theme::{SettingsTab, ThemeMode, ThemePalette};
 use super::widgets::build_tooltip;
 use crate::associations;
-use crate::i18n::Locale;
+use crate::i18n::TextKey;
 use crate::metadata::open_map_url;
 use crate::settings::{self, AppSettings, SortField};
 use crate::updater;
@@ -88,18 +88,7 @@ impl ViewRsApp {
                         app.clear_toast(cx);
                     }
                     Ok(None) => {
-                        let msg = match app.locale() {
-                            Locale::ZhCn => {
-                                format!("当前已是最新版本（v{}）", updater::CURRENT_VERSION)
-                            }
-                            Locale::ZhTw => {
-                                format!("目前已是最新版本（v{}）", updater::CURRENT_VERSION)
-                            }
-                            Locale::EnUs => format!("Up to date (v{})", updater::CURRENT_VERSION),
-                            Locale::JaJp => {
-                                format!("最新バージョンです（v{}）", updater::CURRENT_VERSION)
-                            }
-                        };
+                        let msg = app.locale().fmt_up_to_date(updater::CURRENT_VERSION);
                         app.show_toast(msg, false, cx);
                     }
                     Err(err) => {
@@ -120,16 +109,7 @@ impl ViewRsApp {
             .map_or(updater::RELEASES_PAGE, |u| u.release_url.as_str());
         let locale = self.locale();
         match open_map_url(url) {
-            Ok(()) => self.show_toast(
-                locale.pick(
-                    "已在浏览器打开下载页",
-                    "已在瀏覽器開啟下載頁",
-                    "Opened release page in browser",
-                    "ブラウザでダウンロードページを開きました",
-                ),
-                false,
-                cx,
-            ),
+            Ok(()) => self.show_toast(locale.t(TextKey::UpdateOpenedReleasePage), false, cx),
             Err(err) => self.show_toast(err, true, cx),
         }
     }
@@ -241,16 +221,7 @@ impl ViewRsApp {
         self.show_filmstrip = self.settings.show_filmstrip;
         settings::save_settings(&self.settings);
         let locale = self.locale();
-        self.show_toast(
-            locale.pick(
-                "已恢复默认设置",
-                "已恢復預設設定",
-                "Settings reset to defaults",
-                "デフォルト設定に戻しました",
-            ),
-            false,
-            cx,
-        );
+        self.show_toast(locale.t(TextKey::SettingsResetDone), false, cx);
         cx.notify();
     }
 
@@ -494,16 +465,7 @@ impl ViewRsApp {
         }
         let loc = self.locale();
         if !next.is_empty() && associations::thumbnail_provider_dll_path().is_none() {
-            self.show_toast(
-                loc.pick(
-                    "未找到 viewrs_thumb.dll",
-                    "找不到 viewrs_thumb.dll",
-                    "viewrs_thumb.dll not found",
-                    "viewrs_thumb.dll が見つかりません",
-                ),
-                true,
-                cx,
-            );
+            self.show_toast(loc.t(TextKey::SettingsThumbDllNotFound), true, cx);
             return;
         }
         let prev = self.thumb_enabled_exts.clone();
@@ -522,19 +484,9 @@ impl ViewRsApp {
                     Ok(()) => {
                         let loc = app.locale();
                         let msg = if app.thumb_enabled_exts.is_empty() {
-                            loc.pick(
-                                "已关闭资源管理器缩略图",
-                                "已關閉檔案總管縮圖",
-                                "Explorer thumbnails disabled",
-                                "エクスプローラーのサムネイルを無効化しました",
-                            )
+                            loc.t(TextKey::SettingsThumbnailsDisabled)
                         } else {
-                            loc.pick(
-                                "缩略图设置已更新",
-                                "縮圖設定已更新",
-                                "Thumbnail settings updated",
-                                "サムネイル設定を更新しました",
-                            )
+                            loc.t(TextKey::SettingsThumbnailsUpdated)
                         };
                         app.show_toast(msg, false, cx);
                     }
@@ -582,66 +534,14 @@ impl ViewRsApp {
                         }
                         let locale = app.locale();
                         let msg = if report.registered_count == 0 {
-                            match locale {
-                                Locale::ZhCn => {
-                                    format!("已取消 {} 项格式关联", report.unregistered_count)
-                                }
-                                Locale::ZhTw => {
-                                    format!("已取消 {} 項格式關聯", report.unregistered_count)
-                                }
-                                Locale::EnUs => {
-                                    format!(
-                                        "Removed {} file associations",
-                                        report.unregistered_count
-                                    )
-                                }
-                                Locale::JaJp => {
-                                    format!(
-                                        "{} 件の関連付けを解除しました",
-                                        report.unregistered_count
-                                    )
-                                }
-                            }
+                            locale.fmt_unregistered_associations(report.unregistered_count)
                         } else if report.needs_os_confirm_count > 0 {
-                            match locale {
-                                Locale::ZhCn => format!(
-                                    "已生效 {} 项，另有 {} 项需在系统设置中确认",
-                                    report.immediate_default_count, report.needs_os_confirm_count
-                                ),
-                                Locale::ZhTw => format!(
-                                    "已生效 {} 項，另有 {} 項需在系統設定中確認",
-                                    report.immediate_default_count, report.needs_os_confirm_count
-                                ),
-                                Locale::EnUs => format!(
-                                    "Applied {}, {} more need confirmation in System Settings",
-                                    report.immediate_default_count, report.needs_os_confirm_count
-                                ),
-                                Locale::JaJp => format!(
-                                    "{} 件を適用しました。残り {} 件はシステム設定で確認してください",
-                                    report.immediate_default_count, report.needs_os_confirm_count
-                                ),
-                            }
+                            locale.fmt_associations_applied(
+                                report.immediate_default_count,
+                                report.needs_os_confirm_count,
+                            )
                         } else {
-                            match locale {
-                                Locale::ZhCn => {
-                                    format!("已将 {} 项设为默认打开", report.immediate_default_count)
-                                }
-                                Locale::ZhTw => {
-                                    format!("已將 {} 項設為預設開啟", report.immediate_default_count)
-                                }
-                                Locale::EnUs => {
-                                    format!(
-                                        "Set as default for {} formats",
-                                        report.immediate_default_count
-                                    )
-                                }
-                                Locale::JaJp => {
-                                    format!(
-                                        "{} 件を既定のアプリに設定しました",
-                                        report.immediate_default_count
-                                    )
-                                }
-                            }
+                            locale.fmt_associations_set_default(report.immediate_default_count)
                         };
                         app.show_toast(msg, false, cx);
                     }
@@ -686,21 +586,11 @@ impl ViewRsApp {
         let compact = self.viewport_size.0 > 0.0 && self.viewport_size.0 < 760.0;
 
         let tab_label = |tab: SettingsTab| match tab {
-            SettingsTab::Appearance => {
-                locale.pick("外观与显示", "外觀與顯示", "Appearance", "外観と表示")
-            }
-            SettingsTab::Browsing => {
-                locale.pick("浏览与播放", "瀏覽與播放", "Browsing", "閲覧と再生")
-            }
-            SettingsTab::Associations => {
-                locale.pick("默认应用", "預設應用程式", "Default Apps", "既定のアプリ")
-            }
-            SettingsTab::Shortcuts => {
-                locale.pick("快捷键", "快速鍵", "Shortcuts", "ショートカット")
-            }
-            SettingsTab::About => {
-                locale.pick("关于与更新", "關於與更新", "About", "バージョン情報")
-            }
+            SettingsTab::Appearance => locale.t(TextKey::SettingsTabAppearance),
+            SettingsTab::Browsing => locale.t(TextKey::SettingsTabBrowsing),
+            SettingsTab::Associations => locale.t(TextKey::SettingsTabDefaultApps),
+            SettingsTab::Shortcuts => locale.t(TextKey::SettingsTabShortcuts),
+            SettingsTab::About => locale.t(TextKey::SettingsTabAbout),
         };
 
         let nav_item = |id: &'static str,
@@ -808,7 +698,7 @@ impl ViewRsApp {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text_primary))
-                        .child(locale.pick("设置", "設定", "Settings", "設定")),
+                        .child(locale.t(TextKey::CommonSettings)),
                 )
         };
 
@@ -1069,17 +959,7 @@ impl ViewRsApp {
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text_primary))
-                            .child(match locale {
-                                Locale::ZhCn | Locale::ZhTw => {
-                                    format!("已更新至 v{}", updater::CURRENT_VERSION)
-                                }
-                                Locale::EnUs => {
-                                    format!("Updated to v{}", updater::CURRENT_VERSION)
-                                }
-                                Locale::JaJp => {
-                                    format!("v{} に更新されました", updater::CURRENT_VERSION)
-                                }
-                            }),
+                            .child(locale.fmt_updated_to(updater::CURRENT_VERSION)),
                     )
                     .child(
                         div()
@@ -1125,7 +1005,7 @@ impl ViewRsApp {
                             this.show_whats_new = false;
                             cx.notify();
                         }))
-                        .child(locale.pick("知道了", "知道了", "Got it", "閉じる")),
+                        .child(locale.t(TextKey::CommonGotIt)),
                 ),
             );
 
