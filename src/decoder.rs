@@ -5,7 +5,7 @@
 
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -352,6 +352,169 @@ impl ImageStrips {
     }
 }
 
+/// D4 二面体群变换（先按需水平翻转，再顺时针旋转 `rot_cw * 90°`），
+/// 用于在零磁盘重载的前提下同步跟踪超大未压缩 TIFF 的 EXIF 初始方向、用户旋转与镜像翻转。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct D4Transform {
+    flip_h: bool,
+    rot_cw: u8,
+}
+
+impl D4Transform {
+    #[inline]
+    fn from_exif(orientation: u16) -> Self {
+        match orientation {
+            2 => Self {
+                flip_h: true,
+                rot_cw: 0,
+            },
+            3 => Self {
+                flip_h: false,
+                rot_cw: 2,
+            },
+            4 => Self {
+                flip_h: true,
+                rot_cw: 2,
+            },
+            5 => Self {
+                flip_h: true,
+                rot_cw: 3,
+            },
+            6 => Self {
+                flip_h: false,
+                rot_cw: 1,
+            },
+            7 => Self {
+                flip_h: true,
+                rot_cw: 1,
+            },
+            8 => Self {
+                flip_h: false,
+                rot_cw: 3,
+            },
+            _ => Self {
+                flip_h: false,
+                rot_cw: 0,
+            },
+        }
+    }
+
+    #[inline]
+    fn then_rotate(self, dir: Rotation) -> Self {
+        let delta = match dir {
+            Rotation::Cw90 => 1,
+            Rotation::Ccw90 => 3,
+        };
+        Self {
+            flip_h: self.flip_h,
+            rot_cw: (self.rot_cw + delta) % 4,
+        }
+    }
+
+    #[inline]
+    fn then_flip(self, horizontal: bool) -> Self {
+        if horizontal {
+            Self {
+                flip_h: !self.flip_h,
+                rot_cw: (4 - (self.rot_cw % 4)) % 4,
+            }
+        } else {
+            Self {
+                flip_h: !self.flip_h,
+                rot_cw: (6 - (self.rot_cw % 4)) % 4,
+            }
+        }
+    }
+
+    #[inline]
+    fn swaps_dims(self) -> bool {
+        self.rot_cw % 2 == 1
+    }
+
+    /// 将显示空间归一化坐标 `(du, dv)` 逆映射到磁盘原始像素空间 `(ru, rv)`。
+    #[inline]
+    fn inverse_uv(self, du: f64, dv: f64) -> (f64, f64) {
+        let (x, y) = match self.rot_cw % 4 {
+            1 => (dv, 1.0 - du),
+            2 => (1.0 - du, 1.0 - dv),
+            3 => (1.0 - dv, du),
+            _ => (du, dv),
+        };
+        if self.flip_h { (1.0 - x, y) } else { (x, y) }
+    }
+
+    /// 将局部补丁原始像素坐标 `(x, y) ∈ [0, w] × [0, h]` 正映射到变换后的补丁坐标。
+    #[inline]
+    fn forward_point(self, x: f64, y: f64, w: f64, h: f64) -> (f64, f64) {
+        let fx = if self.flip_h { w - x } else { x };
+        let fy = y;
+        match self.rot_cw % 4 {
+            1 => (h - fy, fx),
+            2 => (w - fx, h - fy),
+            3 => (fy, w - fx),
+            _ => (fx, fy),
+        }
+    }
+
+    /// 对 BGRA8 像素块执行正向 D4 变换（恒等变换零拷贝直接返回）。
+    fn apply_to_bgra(self, src: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+        let r = self.rot_cw % 4;
+        if !self.flip_h && r == 0 {
+            return (src, w, h);
+        }
+        let (out_w, out_h) = if self.swaps_dims() { (h, w) } else { (w, h) };
+        let wu = w as usize;
+        let hu = h as usize;
+        let owu = out_w as usize;
+        let mut dst = vec![0u8; owu.saturating_mul(out_h as usize).saturating_mul(4)];
+        for sy in 0..hu {
+            let src_row = sy * wu;
+            for sx in 0..wu {
+                let fx = if self.flip_h { wu - 1 - sx } else { sx };
+                let fy = sy;
+                let (dx, dy) = match r {
+                    1 => (hu - 1 - fy, fx),
+                    2 => (wu - 1 - fx, hu - 1 - fy),
+                    3 => (fy, wu - 1 - fx),
+                    _ => (fx, fy),
+                };
+                let s_off = (src_row + sx) * 4;
+                let d_off = (dy * owu + dx) * 4;
+                dst[d_off..d_off + 4].copy_from_slice(&src[s_off..s_off + 4]);
+            }
+        }
+        (dst, out_w, out_h)
+    }
+}
+
+/// 超大未压缩 TIFF 的轻量磁盘随机寻址源（仅存条带偏移，零像素常驻内存），
+/// 供放大视口按需直读原图局部无损像素，避免被 16384px 底图缩放拖糊。
+#[derive(Clone, Debug)]
+pub struct DiskTiffSource {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+    samples_per_pixel: u16,
+    photometric: u16,
+    rows_per_strip: u32,
+    strip_offsets: Vec<u64>,
+    transform: D4Transform,
+}
+
+impl DiskTiffSource {
+    fn rotated(&self, dir: Rotation) -> Self {
+        let mut next = self.clone();
+        next.transform = next.transform.then_rotate(dir);
+        next
+    }
+
+    fn flipped(&self, horizontal: bool) -> Self {
+        let mut next = self.clone();
+        next.transform = next.transform.then_flip(horizontal);
+        next
+    }
+}
+
 /// 解码完成且可直接交给 GPUI 使用的单缓冲图片对象（仅常驻单份预乘 BGRA8）。
 #[derive(Clone, Debug)]
 pub struct DecodedImage {
@@ -373,6 +536,8 @@ pub struct DecodedImage {
     pub animation: Option<Arc<AnimationData>>,
     /// 若为单边超过 GPU `16384px` 上限的超长图，存储高清分段切片序列（渲染时按视口裁剪挂载）。
     pub strips: Option<Arc<ImageStrips>>,
+    /// 若为超大未压缩 TIFF，挂载轻量磁盘随机寻址源，缩放时按当前视口直读原图局部像素。
+    pub disk_tiff: Option<Arc<DiskTiffSource>>,
 }
 
 impl DecodedImage {
@@ -392,6 +557,7 @@ impl DecodedImage {
             format_label,
             animation: None,
             strips: None,
+            disk_tiff: None,
         }
     }
 
@@ -418,6 +584,7 @@ impl DecodedImage {
             format_label,
             animation: None,
             strips: None,
+            disk_tiff: None,
         }
     }
 
@@ -439,7 +606,14 @@ impl DecodedImage {
             format_label,
             animation,
             strips: None,
+            disk_tiff: None,
         })
+    }
+
+    /// 是否挂载了支持磁盘按需高清视口直读的超大未压缩 TIFF 源。
+    #[must_use]
+    pub fn has_disk_tiff(&self) -> bool {
+        self.disk_tiff.is_some()
     }
 
     /// 按需将内部预乘 BGRA8 还原为 RGBA8（仅在复制剪贴板、打印等低频操作时调用）。
@@ -476,12 +650,17 @@ impl DecodedImage {
                     format_label: self.format_label.clone(),
                     animation: Some(Arc::new(rotated_anim)),
                     strips: None,
+                    disk_tiff: None,
                 };
             }
         }
         let (render_image, width, height) =
             rotate_render_image(&self.render_image, self.width, self.height, direction);
         let strips = self.strips.as_ref().map(|s| Arc::new(s.rotated(direction)));
+        let disk_tiff = self
+            .disk_tiff
+            .as_ref()
+            .map(|d| Arc::new(d.rotated(direction)));
         Self {
             render_image,
             width,
@@ -492,6 +671,7 @@ impl DecodedImage {
             format_label: self.format_label.clone(),
             animation: None,
             strips,
+            disk_tiff,
         }
     }
 
@@ -511,6 +691,7 @@ impl DecodedImage {
                     format_label: self.format_label.clone(),
                     animation: Some(Arc::new(flipped_anim)),
                     strips: None,
+                    disk_tiff: None,
                 };
             }
         }
@@ -520,6 +701,10 @@ impl DecodedImage {
             .strips
             .as_ref()
             .map(|s| Arc::new(s.flipped(horizontal)));
+        let disk_tiff = self
+            .disk_tiff
+            .as_ref()
+            .map(|d| Arc::new(d.flipped(horizontal)));
         Self {
             render_image,
             width: self.width,
@@ -530,6 +715,7 @@ impl DecodedImage {
             format_label: self.format_label.clone(),
             animation: None,
             strips,
+            disk_tiff,
         }
     }
 
@@ -952,12 +1138,13 @@ fn parse_uncompressed_tiff_header(file: &mut File, file_len: u64) -> Option<Unco
     })
 }
 
-/// 零整文件读入地按行跳读并水平区域均值下采样超大未压缩 TIFF（如 132778×5000、1.9 GB 古籍长卷）。
+/// 零整文件读入地按行跳读并水平区域均值下采样超大未压缩 TIFF（如 132778×5000、1.9 GB 古籍长卷），
+/// 同时返回轻量 `DiskTiffSource` 以便在放大查看时按当前视口直读原图局部无损像素。
 fn try_decode_huge_uncompressed_tiff(
     path: &Path,
     limit: u32,
     force: bool,
-) -> Option<(RgbImage, u32, u32, u16)> {
+) -> Option<(RgbImage, u32, u32, u16, DiskTiffSource)> {
     let mut file = File::open(path).ok()?;
     let file_len = file.metadata().ok()?.len();
     if !force && file_len < HUGE_TIFF_STREAM_FILE_BYTES {
@@ -1036,7 +1223,20 @@ fn try_decode_huge_uncompressed_tiff(
     }
 
     let img = RgbImage::from_raw(dst_w, dst_h, out_rgb)?;
-    Some((img, info.width, info.height, info.orientation))
+    let orig_w = info.width;
+    let orig_h = info.height;
+    let orientation = info.orientation;
+    let disk_source = DiskTiffSource {
+        path: path.to_path_buf(),
+        width: orig_w,
+        height: orig_h,
+        samples_per_pixel: info.samples_per_pixel,
+        photometric: info.photometric,
+        rows_per_strip: info.rows_per_strip,
+        strip_offsets: info.strip_offsets,
+        transform: D4Transform::from_exif(orientation),
+    };
+    Some((img, orig_w, orig_h, orientation, disk_source))
 }
 
 /// 放宽超高分辨率原图（如航拍/地图/超长条漫与网页长截图）的解码内存与尺寸限制：
@@ -1259,7 +1459,7 @@ fn decode_raster(
     if is_tiff_ext
         && let Some(limit) = proxy_max_edge
         && file_len >= HUGE_TIFF_STREAM_FILE_BYTES
-        && let Some((scaled_rgb, orig_raw_w, orig_raw_h, orientation)) =
+        && let Some((scaled_rgb, orig_raw_w, orig_raw_h, orientation, disk_source)) =
             try_decode_huge_uncompressed_tiff(path, limit, false)
     {
         let format_label = if ext == "tif" {
@@ -1267,14 +1467,16 @@ fn decode_raster(
         } else {
             "TIFF".to_owned()
         };
-        return Ok(finalize_scaled_rgb(
+        let mut decoded = finalize_scaled_rgb(
             scaled_rgb,
             orig_raw_w,
             orig_raw_h,
             limit,
             orientation,
             format_label,
-        ));
+        );
+        decoded.disk_tiff = Some(Arc::new(disk_source));
+        return Ok(decoded);
     }
 
     // 2) 其余超巨型文件（>256 MiB 且无法走流式未压缩 TIFF 下采样）：
@@ -1465,6 +1667,7 @@ fn decode_raster_bytes(
                 format_label,
                 animation: None,
                 strips: Some(Arc::new(strips)),
+                disk_tiff: None,
             });
         }
 
@@ -1494,6 +1697,7 @@ fn decode_raster_bytes(
             format_label,
             animation: None,
             strips: None,
+            disk_tiff: None,
         });
     }
 
@@ -1524,6 +1728,7 @@ fn decode_raster_bytes(
             format_label,
             animation: None,
             strips: Some(Arc::new(strips)),
+            disk_tiff: None,
         });
     }
 
@@ -1553,6 +1758,7 @@ fn decode_raster_bytes(
         format_label,
         animation: None,
         strips: None,
+        disk_tiff: None,
     })
 }
 
@@ -1593,6 +1799,7 @@ fn finalize_scaled_rgb(
         format_label,
         animation: None,
         strips: None,
+        disk_tiff: None,
     }
 }
 
@@ -1776,6 +1983,7 @@ fn decode_svg(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, 
         format_label: "SVG".to_owned(),
         animation: None,
         strips: None,
+        disk_tiff: None,
     })
 }
 
@@ -1965,6 +2173,7 @@ fn decode_avif_windows_wic_inner(
         format_label: "AVIF".to_owned(),
         animation: None,
         strips: None,
+        disk_tiff: None,
     })
 }
 
@@ -2145,6 +2354,13 @@ pub fn render_sharp_viewport_bgra(
     let dst_w = dst_w.clamp(1, 4096);
     let dst_h = dst_h.clamp(1, 4096);
 
+    if let Some(ref disk_tiff) = image.disk_tiff
+        && let Some(tile) =
+            render_sharp_viewport_from_disk_tiff(disk_tiff, (u0, v0, u1, v1), dst_w, dst_h)
+    {
+        return Some(tile);
+    }
+
     if let Some(ref strips) = image.strips {
         return render_sharp_viewport_from_strips(strips, (u0, v0, u1, v1), dst_w, dst_h);
     }
@@ -2161,6 +2377,323 @@ pub fn render_sharp_viewport_bgra(
         (v1 - v0) * f64::from(h),
     );
     catmull_rom_crop_bgra(src_bytes, w, h, crop, dst_w, dst_h)
+}
+
+/// 将单行未压缩 TIFF 原始字节片转为预乘 BGRA8 写入 `dst_row`（长度 `pixel_count * 4`）。
+#[inline]
+fn write_tiff_slice_as_bgra(src_slice: &[u8], dst_row: &mut [u8], photometric: u16, spp: usize) {
+    let invert_gray = photometric == 0;
+    let count = dst_row.len() / 4;
+    match (photometric, spp) {
+        (2, 3) => {
+            for i in 0..count {
+                let s = i * 3;
+                let d = i * 4;
+                dst_row[d] = src_slice[s + 2];
+                dst_row[d + 1] = src_slice[s + 1];
+                dst_row[d + 2] = src_slice[s];
+                dst_row[d + 3] = 255;
+            }
+        }
+        (2, 4) => {
+            for i in 0..count {
+                let s = i * 4;
+                let d = i * 4;
+                let a = u16::from(src_slice[s + 3]);
+                dst_row[d] = ((u16::from(src_slice[s + 2]) * a + 127) / 255) as u8;
+                dst_row[d + 1] = ((u16::from(src_slice[s + 1]) * a + 127) / 255) as u8;
+                dst_row[d + 2] = ((u16::from(src_slice[s]) * a + 127) / 255) as u8;
+                dst_row[d + 3] = a as u8;
+            }
+        }
+        _ => {
+            for i in 0..count {
+                let v = src_slice[i * spp];
+                let g = if invert_gray { 255 - v } else { v };
+                let d = i * 4;
+                dst_row[d] = g;
+                dst_row[d + 1] = g;
+                dst_row[d + 2] = g;
+                dst_row[d + 3] = 255;
+            }
+        }
+    }
+}
+
+/// 按当前视口范围直接从磁盘随机寻址读取超大未压缩 TIFF 的原图局部像素，
+/// 在 1:1 / 高倍放大时走精确 `CatmullRom` 重采样，在中倍放大时走无锯齿区域均值下采样，
+/// 彻底消除 `132778×5000` 等巨型卷轴受 16384px 底图缩放导致的模糊。
+fn render_sharp_viewport_from_disk_tiff(
+    source: &DiskTiffSource,
+    uv: (f64, f64, f64, f64),
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<Arc<RenderImage>> {
+    let (u0, v0, u1, v1) = uv;
+    let src_w = source.width;
+    let src_h = source.height;
+    let spp = usize::from(source.samples_per_pixel);
+    if src_w == 0 || src_h == 0 || spp == 0 {
+        return None;
+    }
+    let row_stride = u64::from(src_w).checked_mul(spp as u64)?;
+    let rps = u64::from(source.rows_per_strip.max(1));
+
+    // 将显示空间 4 角逆映射到磁盘原始像素归一化矩形。
+    let corners = [
+        source.transform.inverse_uv(u0, v0),
+        source.transform.inverse_uv(u1, v0),
+        source.transform.inverse_uv(u0, v1),
+        source.transform.inverse_uv(u1, v1),
+    ];
+    let ru0 = corners
+        .iter()
+        .map(|c| c.0)
+        .fold(1.0_f64, f64::min)
+        .clamp(0.0, 1.0);
+    let ru1 = corners
+        .iter()
+        .map(|c| c.0)
+        .fold(0.0_f64, f64::max)
+        .clamp(ru0, 1.0);
+    let rv0 = corners
+        .iter()
+        .map(|c| c.1)
+        .fold(1.0_f64, f64::min)
+        .clamp(0.0, 1.0);
+    let rv1 = corners
+        .iter()
+        .map(|c| c.1)
+        .fold(0.0_f64, f64::max)
+        .clamp(rv0, 1.0);
+
+    let fx0 = ru0 * f64::from(src_w);
+    let fx1 = ru1 * f64::from(src_w);
+    let fy0 = rv0 * f64::from(src_h);
+    let fy1 = rv1 * f64::from(src_h);
+    let crop_w = (fx1 - fx0).max(1.0);
+    let crop_h = (fy1 - fy0).max(1.0);
+
+    let (raw_dst_w, raw_dst_h) = if source.transform.swaps_dims() {
+        (dst_h, dst_w)
+    } else {
+        (dst_w, dst_h)
+    };
+
+    let mut file = File::open(&source.path).ok()?;
+
+    // 高倍放大 / 1:1（可见原图宽/高不超过目标屏幕像素 2×）：整块直读原始像素 + CatmullRom 精裁。
+    if crop_w <= f64::from(raw_dst_w) * 2.0 && crop_h <= f64::from(raw_dst_h) * 2.0 {
+        const PAD: i64 = 3;
+        let rx0 = (fx0.floor() as i64 - PAD).clamp(0, i64::from(src_w - 1)) as u32;
+        let rx1 = (fx1.ceil() as i64 + PAD).clamp(i64::from(rx0) + 1, i64::from(src_w)) as u32;
+        let ry0 = (fy0.floor() as i64 - PAD).clamp(0, i64::from(src_h - 1)) as u32;
+        let ry1 = (fy1.ceil() as i64 + PAD).clamp(i64::from(ry0) + 1, i64::from(src_h)) as u32;
+        let pw = rx1 - rx0;
+        let ph = ry1 - ry0;
+        let patch_bytes = (pw as usize).checked_mul(ph as usize)?.checked_mul(4)?;
+        if patch_bytes > 64 * 1024 * 1024 {
+            return None;
+        }
+        let slice_bytes = (pw as usize).checked_mul(spp)?;
+        let mut row_slice = vec![0u8; slice_bytes];
+        let mut raw_bgra = vec![0u8; patch_bytes];
+        let x_byte_off = u64::from(rx0).checked_mul(spp as u64)?;
+
+        for row_idx in 0..ph {
+            let sy = u64::from(ry0 + row_idx);
+            let strip_idx = usize::try_from(sy / rps).ok()?;
+            let row_in_strip = sy % rps;
+            let strip_off = *source.strip_offsets.get(strip_idx)?;
+            let byte_off = strip_off
+                .checked_add(row_in_strip.checked_mul(row_stride)?)?
+                .checked_add(x_byte_off)?;
+            file.seek(SeekFrom::Start(byte_off)).ok()?;
+            file.read_exact(&mut row_slice).ok()?;
+            let dst_base = (row_idx as usize) * (pw as usize) * 4;
+            write_tiff_slice_as_bgra(
+                &row_slice,
+                &mut raw_bgra[dst_base..dst_base + (pw as usize) * 4],
+                source.photometric,
+                spp,
+            );
+        }
+
+        let (disp_bgra, dpw, dph) = source.transform.apply_to_bgra(raw_bgra, pw, ph);
+        let lx0 = fx0 - f64::from(rx0);
+        let lx1 = fx1 - f64::from(rx0);
+        let ly0 = fy0 - f64::from(ry0);
+        let ly1 = fy1 - f64::from(ry0);
+        let p_corners = [
+            source
+                .transform
+                .forward_point(lx0, ly0, f64::from(pw), f64::from(ph)),
+            source
+                .transform
+                .forward_point(lx1, ly0, f64::from(pw), f64::from(ph)),
+            source
+                .transform
+                .forward_point(lx0, ly1, f64::from(pw), f64::from(ph)),
+            source
+                .transform
+                .forward_point(lx1, ly1, f64::from(pw), f64::from(ph)),
+        ];
+        let dfx0 = p_corners.iter().map(|c| c.0).fold(f64::from(dpw), f64::min);
+        let dfx1 = p_corners.iter().map(|c| c.0).fold(0.0_f64, f64::max);
+        let dfy0 = p_corners.iter().map(|c| c.1).fold(f64::from(dph), f64::min);
+        let dfy1 = p_corners.iter().map(|c| c.1).fold(0.0_f64, f64::max);
+        return catmull_rom_crop_bgra(
+            &disp_bgra,
+            dpw,
+            dph,
+            (dfx0, dfy0, (dfx1 - dfx0).max(1e-3), (dfy1 - dfy0).max(1e-3)),
+            dst_w,
+            dst_h,
+        );
+    }
+
+    // 中倍放大（如 15%–50%，仍显著高于 16384px 底图分辨率）：
+    // 仅读取视口水平区间 [rx0..rx1) 的采样行并做水平区域均值 + 2 行垂直抗锯齿下采样，
+    // 单次 I/O 仅数 MB~数十 MB、内存仅 ~8–16 MB，既清晰又无摩尔纹。
+    let rx0 = (fx0.floor() as i64).clamp(0, i64::from(src_w - 1)) as u32;
+    let rx1 = (fx1.ceil() as i64).clamp(i64::from(rx0) + 1, i64::from(src_w)) as u32;
+    let span_w = rx1 - rx0;
+    let slice_bytes = (span_w as usize).checked_mul(spp)?;
+    if slice_bytes > 16 * 1024 * 1024 {
+        return None;
+    }
+    let out_bytes = (raw_dst_w as usize)
+        .checked_mul(raw_dst_h as usize)?
+        .checked_mul(4)?;
+    if out_bytes > 64 * 1024 * 1024 {
+        return None;
+    }
+
+    let mut row_a = vec![0u8; slice_bytes];
+    let mut row_b = vec![0u8; slice_bytes];
+    let mut raw_bgra = vec![0u8; out_bytes];
+    let x_byte_off = u64::from(rx0).checked_mul(spp as u64)?;
+    let invert_gray = source.photometric == 0;
+    let dw_f = f64::from(raw_dst_w.max(1));
+    let dh_f = f64::from(raw_dst_h.max(1));
+    let two_rows = crop_h >= dh_f * 1.75;
+
+    let read_slice = |file: &mut File, sy: u32, buf: &mut [u8]| -> Option<()> {
+        let sy64 = u64::from(sy.min(src_h - 1));
+        let strip_idx = usize::try_from(sy64 / rps).ok()?;
+        let row_in_strip = sy64 % rps;
+        let strip_off = *source.strip_offsets.get(strip_idx)?;
+        let byte_off = strip_off
+            .checked_add(row_in_strip.checked_mul(row_stride)?)?
+            .checked_add(x_byte_off)?;
+        file.seek(SeekFrom::Start(byte_off)).ok()?;
+        file.read_exact(buf).ok()?;
+        Some(())
+    };
+
+    for dy in 0..raw_dst_h {
+        let y_start = fy0 + (f64::from(dy) / dh_f) * crop_h;
+        let y_end = fy0 + (f64::from(dy + 1) / dh_f) * crop_h;
+        let sy_a = if two_rows {
+            (y_start + (y_end - y_start) * 0.25)
+                .floor()
+                .clamp(0.0, f64::from(src_h - 1)) as u32
+        } else {
+            ((y_start + y_end) * 0.5)
+                .floor()
+                .clamp(0.0, f64::from(src_h - 1)) as u32
+        };
+        read_slice(&mut file, sy_a, &mut row_a)?;
+        let use_b = if two_rows {
+            let sy_b = (y_start + (y_end - y_start) * 0.75)
+                .floor()
+                .clamp(0.0, f64::from(src_h - 1)) as u32;
+            if sy_b != sy_a {
+                read_slice(&mut file, sy_b, &mut row_b)?;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        let dst_row_base = (dy as usize) * (raw_dst_w as usize) * 4;
+        for dx in 0..raw_dst_w {
+            let sx0_f = fx0 + (f64::from(dx) / dw_f) * crop_w - f64::from(rx0);
+            let sx1_f = fx0 + (f64::from(dx + 1) / dw_f) * crop_w - f64::from(rx0);
+            let sx0 = (sx0_f.floor() as i64).clamp(0, i64::from(span_w - 1)) as usize;
+            let sx1 = (sx1_f.ceil() as i64).clamp(sx0 as i64 + 1, i64::from(span_w)) as usize;
+            let count = (sx1 - sx0) as u64 * if use_b { 2 } else { 1 };
+            let d = dst_row_base + (dx as usize) * 4;
+
+            match (source.photometric, spp) {
+                (2, 3) => {
+                    let (mut sr, mut sg, mut sb) = (0u64, 0u64, 0u64);
+                    for sx in sx0..sx1 {
+                        let base = sx * 3;
+                        sr += u64::from(row_a[base]);
+                        sg += u64::from(row_a[base + 1]);
+                        sb += u64::from(row_a[base + 2]);
+                        if use_b {
+                            sr += u64::from(row_b[base]);
+                            sg += u64::from(row_b[base + 1]);
+                            sb += u64::from(row_b[base + 2]);
+                        }
+                    }
+                    raw_bgra[d] = (sb / count) as u8;
+                    raw_bgra[d + 1] = (sg / count) as u8;
+                    raw_bgra[d + 2] = (sr / count) as u8;
+                    raw_bgra[d + 3] = 255;
+                }
+                (2, 4) => {
+                    let (mut sr, mut sg, mut sb, mut sa) = (0u64, 0u64, 0u64, 0u64);
+                    for sx in sx0..sx1 {
+                        let base = sx * 4;
+                        let a = u64::from(row_a[base + 3]);
+                        sr += u64::from(row_a[base]) * a;
+                        sg += u64::from(row_a[base + 1]) * a;
+                        sb += u64::from(row_a[base + 2]) * a;
+                        sa += a;
+                        if use_b {
+                            let ab = u64::from(row_b[base + 3]);
+                            sr += u64::from(row_b[base]) * ab;
+                            sg += u64::from(row_b[base + 1]) * ab;
+                            sb += u64::from(row_b[base + 2]) * ab;
+                            sa += ab;
+                        }
+                    }
+                    let denom = count * 255;
+                    raw_bgra[d] = (sb / denom) as u8;
+                    raw_bgra[d + 1] = (sg / denom) as u8;
+                    raw_bgra[d + 2] = (sr / denom) as u8;
+                    raw_bgra[d + 3] = (sa / count) as u8;
+                }
+                _ => {
+                    let mut sg = 0u64;
+                    for sx in sx0..sx1 {
+                        let va = row_a[sx * spp];
+                        sg += u64::from(if invert_gray { 255 - va } else { va });
+                        if use_b {
+                            let vb = row_b[sx * spp];
+                            sg += u64::from(if invert_gray { 255 - vb } else { vb });
+                        }
+                    }
+                    let g = (sg / count) as u8;
+                    raw_bgra[d] = g;
+                    raw_bgra[d + 1] = g;
+                    raw_bgra[d + 2] = g;
+                    raw_bgra[d + 3] = 255;
+                }
+            }
+        }
+    }
+
+    let (disp_bgra, out_w, out_h) = source
+        .transform
+        .apply_to_bgra(raw_bgra, raw_dst_w, raw_dst_h);
+    let img = RgbaImage::from_raw(out_w, out_h, disp_bgra)?;
+    Some(Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
 }
 
 fn render_sharp_viewport_from_strips(
@@ -3073,15 +3606,40 @@ mod tests {
         src.save_with_format(&path, ImageFormat::Tiff)
             .expect("write uncompressed tiff");
 
-        let (scaled, orig_w, orig_h, orient) =
+        let (scaled, orig_w, orig_h, orient, disk_source) =
             try_decode_huge_uncompressed_tiff(&path, 16, true).expect("stream tiff");
-        let _ = fs::remove_dir_all(&dir);
 
         assert_eq!((orig_w, orig_h, orient), (64, 16, 1));
         assert_eq!((scaled.width(), scaled.height()), (16, 4));
         // 左半幅保持红色调，右半幅保持蓝色调
         assert!(scaled.get_pixel(2, 2)[0] > 180);
         assert!(scaled.get_pixel(13, 2)[2] > 200);
+
+        // 验证磁盘随机寻址高清视口渲染（含顺时针 90° 旋转与水平翻转）
+        let mut decoded = finalize_scaled_rgb(scaled, orig_w, orig_h, 16, orient, "TIF".to_owned());
+        decoded.disk_tiff = Some(Arc::new(disk_source));
+
+        let left_tile = render_sharp_viewport_bgra(&decoded, (0.0, 0.0, 0.5, 1.0), 32, 16)
+            .expect("disk tiff left viewport should render");
+        let left_rgba = bgra_pa_to_rgba(&left_tile, 32, 16);
+        assert!(left_rgba.get_pixel(8, 8)[0] > 180);
+        assert!(left_rgba.get_pixel(8, 8)[2] < 40);
+
+        let flipped = decoded.flipped(true);
+        let flipped_left = render_sharp_viewport_bgra(&flipped, (0.0, 0.0, 0.5, 1.0), 32, 16)
+            .expect("flipped disk tiff left viewport should render");
+        let flipped_rgba = bgra_pa_to_rgba(&flipped_left, 32, 16);
+        // 水平翻转后左半幅变为原右半幅（蓝色）
+        assert!(flipped_rgba.get_pixel(8, 8)[2] > 200);
+
+        let rotated = decoded.rotated(Rotation::Cw90);
+        let rot_top = render_sharp_viewport_bgra(&rotated, (0.0, 0.0, 1.0, 0.5), 16, 32)
+            .expect("rotated disk tiff top viewport should render");
+        let rot_rgba = bgra_pa_to_rgba(&rot_top, 16, 32);
+        // 顺时针旋转 90° 后原左半幅（红色）移至上半幅
+        assert!(rot_rgba.get_pixel(8, 8)[0] > 180);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3197,6 +3755,7 @@ mod tests {
             format_label: "PNG".to_owned(),
             animation: None,
             strips: Some(Arc::new(strips)),
+            disk_tiff: None,
         };
         let sharp_strip = render_sharp_viewport_bgra(&stripped, (0.0, 0.25, 1.0, 0.75), 24, 30)
             .expect("stripped CatmullRom viewport should succeed");
