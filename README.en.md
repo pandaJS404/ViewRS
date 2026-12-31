@@ -121,6 +121,8 @@
 
 ## Features
 
+- **Default Image Zoom**: In Settings → Browsing & Playback, choose Fit Window (default), 1:1, or Last Choice. Opened images and manual navigation start centered; Last Choice remembers fit mode or a manual zoom level across restarts. Slideshow and frameless modes continue to fit the window.
+
 - **Folder-Aware Opening**: Opening or dropping a single image or folder scans all supported images in natural order (e.g., `img2.png < img10.png`).
 - **Edge-to-Edge Fit & Strict Centering**: Fits images cleanly without wasted margins; zooming back out after panning strictly re-centers to `(0, 0)` per axis.
 - **HiDPI True 1:1 Zoom, Ultra-Long Strip Tiling & Sharpening**: Cursor-anchored scroll zoom (`0.5%`–`1000%`), left-drag panning, double-click Fit ↔ 1:1 toggle, and CW/CCW `90°` rotation. On Windows 125%/150%/200% and macOS Retina displays, `1:1` maps strictly to physical screen pixels; zooming past `105%` engages a background SIMD `CatmullRom` viewport sharpening pass. Ultra-long vertical/horizontal images (up to `262,144px` per edge) automatically slice into compressed strips with instant off-screen GPU eviction.

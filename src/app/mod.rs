@@ -44,9 +44,9 @@ use crate::metadata::ImageMetadata;
 use crate::ocr::{OcrLanguage, OcrLineBox};
 use crate::print;
 use crate::scanner;
-use crate::settings::{AppSettings, ToolbarWakeMode, TransitionMode};
+use crate::settings::{AppSettings, ImageOpenZoom, ToolbarWakeMode, TransitionMode};
 use crate::updater::{self, UpdateInfo};
-use crate::viewer::Viewport;
+use crate::viewer::{FitMode, Viewport};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SharpViewportKey {
@@ -799,9 +799,29 @@ impl ViewRsApp {
         }
         if reset_viewport {
             self.zoom_anim = None;
-            let (img_w, img_h) = self.image_logical_size(&decoded);
-            self.viewport
-                .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
+            let remembered = self.settings.remembered_zoom_milli;
+            let open_zoom = self.settings.image_open_zoom;
+            if self.slideshow_active
+                || self.frameless_fit_mode
+                || open_zoom == ImageOpenZoom::FitWindow
+                || (open_zoom == ImageOpenZoom::Remember && remembered == 0)
+            {
+                let (img_w, img_h) = self.image_logical_size(&decoded);
+                self.viewport
+                    .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
+            } else {
+                let zoom = if open_zoom == ImageOpenZoom::Remember {
+                    remembered as f32 / 1000.0
+                } else {
+                    1.0
+                };
+                let mode = if (zoom - 1.0).abs() < f32::EPSILON {
+                    FitMode::ActualSize
+                } else {
+                    FitMode::Manual
+                };
+                self.viewport.set_zoom_pan_mode(zoom, 0.0, 0.0, mode);
+            }
         }
         self.current_file_sig = Self::read_file_sig(&path);
         if self.show_filmstrip && !self.thumbs.contains(&path) {
@@ -1033,6 +1053,7 @@ impl ViewRsApp {
         transition_dir: Option<i8>,
         cx: &mut Context<Self>,
     ) {
+        self.remember_image_zoom();
         self.load_generation = self.load_generation.wrapping_add(1);
         self.full_res_loading_gen = None;
         self.load_error = None;
@@ -1372,6 +1393,7 @@ impl ViewRsApp {
     }
 
     fn start_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_image_zoom();
         self.last_activity = Instant::now();
         let locale = self.locale();
         if self.files.len() <= 1 {
