@@ -1038,7 +1038,8 @@ impl ViewRsApp {
             open_zoom_chips = open_zoom_chips.child(
                 div()
                     .id(("settings-open-zoom", i))
-                    .h(px(26.0))
+                    .min_h(px(26.0))
+                    .py_0p5()
                     .px_2p5()
                     .rounded_md()
                     .cursor_pointer()
