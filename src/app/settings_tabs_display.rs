@@ -11,9 +11,10 @@ use super::theme::{ThemeMode, ThemePalette};
 use super::widgets::{settings_cell_divider, settings_switch_pill};
 use crate::i18n::{LanguagePref, TextKey};
 use crate::settings::{
-    FILMSTRIP_COUNT_OPTIONS, MiddleClickAction, NAV_BUTTONS_HIDE_OPTIONS, NAV_BUTTONS_OFF,
-    SLIDESHOW_INTERVAL_OPTIONS, StartupWindowMode, TOOLBAR_HIDE_OFF, TOOLBAR_HIDE_OPTIONS,
-    ToolbarPosition, ToolbarWakeMode, TransitionMode, WHEEL_ZOOM_OPTIONS, WheelAction,
+    FILMSTRIP_COUNT_OPTIONS, ImageOpenZoom, MiddleClickAction, NAV_BUTTONS_HIDE_OPTIONS,
+    NAV_BUTTONS_OFF, SLIDESHOW_INTERVAL_OPTIONS, StartupWindowMode, TOOLBAR_HIDE_OFF,
+    TOOLBAR_HIDE_OPTIONS, ToolbarPosition, ToolbarWakeMode, TransitionMode, WHEEL_ZOOM_OPTIONS,
+    WheelAction,
 };
 
 impl ViewRsApp {
@@ -1025,6 +1026,57 @@ impl ViewRsApp {
             );
         }
 
+        // Initial image zoom chips
+        let mut open_zoom_chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_1p5();
+        for (i, &mode) in ImageOpenZoom::ALL.iter().enumerate() {
+            let selected = self.settings.image_open_zoom == mode;
+            open_zoom_chips = open_zoom_chips.child(
+                div()
+                    .id(("settings-open-zoom", i))
+                    .h(px(26.0))
+                    .px_2p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgb(if selected {
+                        palette.active_bg
+                    } else {
+                        palette.canvas_bg
+                    }))
+                    .border_1()
+                    .border_color(rgb(if selected {
+                        palette.accent
+                    } else {
+                        palette.border_color
+                    }))
+                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(if selected {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(rgb(if selected {
+                        palette.accent
+                    } else {
+                        palette.text_primary
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.image_open_zoom = mode;
+                        this.persist_settings();
+                        cx.notify();
+                    }))
+                    .child(mode.label(locale)),
+            );
+        }
+
         // Wheel zoom step chips
         let mut zoom_chips = div()
             .flex()
@@ -1727,6 +1779,36 @@ impl ViewRsApp {
                                         }
                                         mid_chips
                                     }),
+                            )
+                            .child(cell_divider())
+                            .child(
+                                div()
+                                    .min_h(px(48.0))
+                                    .py_2()
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2p5()
+                                            .child(
+                                                svg()
+                                                    .path("icons/plus.svg")
+                                                    .size(px(15.0))
+                                                    .text_color(rgb(palette.text_muted)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .child(locale.t(TextKey::SettingsImageOpenZoom)),
+                                            ),
+                                    )
+                                    .child(open_zoom_chips),
                             )
                             .child(cell_divider())
                             .child(

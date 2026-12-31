@@ -120,6 +120,7 @@ impl ViewRsApp {
     }
 
     fn enter_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_image_zoom();
         self.mark_active();
         self.display_scale_factor = window.scale_factor().max(1.0);
         let Some(image) = self.current_image.as_ref() else {

@@ -184,6 +184,28 @@ impl ViewRsApp {
         .detach();
     }
 
+    /// 记住常规浏览的目标缩放，避免记录动画中间帧或特殊显示模式。
+    pub(super) fn remember_image_zoom(&mut self) {
+        if self.current_image.is_none() || self.slideshow_active || self.frameless_fit_mode {
+            return;
+        }
+        let (zoom, mode) = self
+            .zoom_anim
+            .as_ref()
+            .map_or((self.viewport.zoom(), self.viewport.mode()), |anim| {
+                (anim.to_zoom, anim.to_mode)
+            });
+        let remembered = if mode == crate::viewer::FitMode::FitWindow {
+            0
+        } else {
+            (zoom * 1000.0).round().clamp(5.0, 10000.0) as u32
+        };
+        if self.settings.remembered_zoom_milli != remembered {
+            self.settings.remembered_zoom_milli = remembered;
+            settings::save_settings(&self.settings);
+        }
+    }
+
     pub(super) fn persist_settings(&mut self) {
         self.settings.dark_theme = self.theme == ThemeMode::Dark;
         self.settings.show_checkerboard = self.show_checkerboard;
@@ -193,6 +215,7 @@ impl ViewRsApp {
 
     /// 记录当前窗口位置、尺寸与最大化状态到 `settings.ini`（无边框贴图与全屏下不覆盖常规窗口记忆）。
     pub(super) fn save_window_state(&mut self, window: &gpui::Window) {
+        self.remember_image_zoom();
         if self.frameless_fit_mode || window.is_fullscreen() {
             return;
         }
