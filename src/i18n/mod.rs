@@ -613,6 +613,18 @@ impl Locale {
         }
     }
 
+    /// 设为壁纸失败提示。
+    #[must_use]
+    pub fn fmt_wallpaper_failed(self, err: &str) -> String {
+        match self {
+            Self::ZhCn => format!("设置壁纸失败：{err}"),
+            Self::ZhTw => format!("設定桌布失敗：{err}"),
+            Self::JaJp => format!("壁紙の設定に失敗しました：{err}"),
+            Self::RuRu => format!("Не удалось установить обои: {err}"),
+            _ => format!("Failed to set wallpaper: {err}"),
+        }
+    }
+
     /// 动图帧数展示文本。
     #[must_use]
     pub fn fmt_frames(self, count: usize) -> String {

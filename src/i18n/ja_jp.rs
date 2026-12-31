@@ -414,6 +414,14 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsTextSizeSmall => Some("小"),
         TextKey::SettingsTextSizeMedium => Some("中"),
         TextKey::SettingsTextSizeLarge => Some("大"),
+        TextKey::MenuSetWallpaper => Some("壁紙に設定"),
+        TextKey::MenuSetDesktopWallpaper => Some("デスクトップの壁紙"),
+        TextKey::MenuSetLockScreenWallpaper => Some("ロック画面の壁紙"),
+        TextKey::WallpaperDesktopSet => Some("デスクトップの壁紙に設定しました"),
+        TextKey::WallpaperLockScreenSet => Some("ロック画面の壁紙に設定しました"),
+        TextKey::WallpaperLockScreenUnsupported => {
+            Some("このOSではロック画面の壁紙設定に対応していません")
+        }
         _ => None,
     }
 }

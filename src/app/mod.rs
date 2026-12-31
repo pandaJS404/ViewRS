@@ -222,6 +222,7 @@ pub struct ViewRsApp {
     always_on_top: bool,
     wheel_flip_accum: f32,
     context_menu_pos: Option<Point<Pixels>>,
+    context_menu_wallpaper_open: bool,
     current_file_sig: Option<(PathBuf, u64, Option<SystemTime>)>,
     last_window_active: bool,
 }
@@ -421,6 +422,7 @@ impl ViewRsApp {
             always_on_top: false,
             wheel_flip_accum: 0.0,
             context_menu_pos: None,
+            context_menu_wallpaper_open: false,
             current_file_sig: None,
             last_window_active: true,
         };

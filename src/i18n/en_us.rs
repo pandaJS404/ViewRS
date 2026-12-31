@@ -404,5 +404,13 @@ pub const fn lookup(key: TextKey) -> &'static str {
         TextKey::SettingsTextSizeSmall => "Small",
         TextKey::SettingsTextSizeMedium => "Medium",
         TextKey::SettingsTextSizeLarge => "Large",
+        TextKey::MenuSetWallpaper => "Set as Wallpaper",
+        TextKey::MenuSetDesktopWallpaper => "Desktop Wallpaper",
+        TextKey::MenuSetLockScreenWallpaper => "Lock Screen Wallpaper",
+        TextKey::WallpaperDesktopSet => "Desktop wallpaper updated",
+        TextKey::WallpaperLockScreenSet => "Lock screen wallpaper updated",
+        TextKey::WallpaperLockScreenUnsupported => {
+            "Setting lock screen wallpaper is not supported on this OS"
+        }
     }
 }

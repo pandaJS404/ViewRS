@@ -467,6 +467,12 @@ pub enum TextKey {
     SettingsTextSizeSmall,
     SettingsTextSizeMedium,
     SettingsTextSizeLarge,
+    MenuSetWallpaper,
+    MenuSetDesktopWallpaper,
+    MenuSetLockScreenWallpaper,
+    WallpaperDesktopSet,
+    WallpaperLockScreenSet,
+    WallpaperLockScreenUnsupported,
 }
 
 /// 全部文案键，供测试校验各语言覆盖率与去重。
@@ -866,4 +872,10 @@ pub const ALL: &[TextKey] = &[
     TextKey::SettingsTextSizeSmall,
     TextKey::SettingsTextSizeMedium,
     TextKey::SettingsTextSizeLarge,
+    TextKey::MenuSetWallpaper,
+    TextKey::MenuSetDesktopWallpaper,
+    TextKey::MenuSetLockScreenWallpaper,
+    TextKey::WallpaperDesktopSet,
+    TextKey::WallpaperLockScreenSet,
+    TextKey::WallpaperLockScreenUnsupported,
 ];

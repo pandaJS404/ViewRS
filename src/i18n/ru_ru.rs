@@ -420,6 +420,14 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsTextSizeSmall => Some("Мелкий"),
         TextKey::SettingsTextSizeMedium => Some("Средний"),
         TextKey::SettingsTextSizeLarge => Some("Крупный"),
+        TextKey::MenuSetWallpaper => Some("Установить как обои"),
+        TextKey::MenuSetDesktopWallpaper => Some("Обои рабочего стола"),
+        TextKey::MenuSetLockScreenWallpaper => Some("Экран блокировки"),
+        TextKey::WallpaperDesktopSet => Some("Обои рабочего стола обновлены"),
+        TextKey::WallpaperLockScreenSet => Some("Экран блокировки обновлён"),
+        TextKey::WallpaperLockScreenUnsupported => {
+            Some("Установка экрана блокировки не поддерживается в этой ОС")
+        }
         _ => None,
     }
 }

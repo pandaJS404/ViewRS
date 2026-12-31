@@ -406,6 +406,12 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsTextSizeSmall => Some("小"),
         TextKey::SettingsTextSizeMedium => Some("中"),
         TextKey::SettingsTextSizeLarge => Some("大"),
+        TextKey::MenuSetWallpaper => Some("設為桌布"),
+        TextKey::MenuSetDesktopWallpaper => Some("桌面桌布"),
+        TextKey::MenuSetLockScreenWallpaper => Some("鎖定畫面桌布"),
+        TextKey::WallpaperDesktopSet => Some("已設為桌面桌布"),
+        TextKey::WallpaperLockScreenSet => Some("已設為鎖定畫面桌布"),
+        TextKey::WallpaperLockScreenUnsupported => Some("目前系統暫不支援直接設定鎖定畫面桌布"),
         _ => None,
     }
 }

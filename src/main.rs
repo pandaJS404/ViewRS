@@ -20,6 +20,7 @@ mod settings;
 mod single_instance;
 mod updater;
 mod viewer;
+mod wallpaper;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

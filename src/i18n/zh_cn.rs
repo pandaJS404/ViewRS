@@ -406,6 +406,12 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsTextSizeSmall => Some("小"),
         TextKey::SettingsTextSizeMedium => Some("中"),
         TextKey::SettingsTextSizeLarge => Some("大"),
+        TextKey::MenuSetWallpaper => Some("设为壁纸"),
+        TextKey::MenuSetDesktopWallpaper => Some("桌面壁纸"),
+        TextKey::MenuSetLockScreenWallpaper => Some("锁屏壁纸"),
+        TextKey::WallpaperDesktopSet => Some("已设为桌面壁纸"),
+        TextKey::WallpaperLockScreenSet => Some("已设为锁屏壁纸"),
+        TextKey::WallpaperLockScreenUnsupported => Some("当前系统暂不支持直接设置锁屏壁纸"),
         _ => None,
     }
 }
