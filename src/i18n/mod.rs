@@ -1,4 +1,4 @@
-//! ViewRS 轻量零依赖多语言支持（简体中文 / 繁體中文 / English / 日本語 + 跟随系统）。
+//! ViewRS 轻量零依赖多语言支持（简体中文 / 繁體中文 / English / 日本語 / Русский + 跟随系统）。
 //!
 //! 所有文案查表均为编译期 `&'static str` 零堆分配；系统语言检测通过 `LazyLock` 仅执行一次，
 //! 切换语言时立即生效无需重启。
@@ -6,6 +6,7 @@
 mod en_us;
 mod ja_jp;
 mod keys;
+mod ru_ru;
 mod zh_cn;
 mod zh_tw;
 
@@ -28,11 +29,20 @@ pub enum LanguagePref {
     EnUs,
     /// 日本語。
     JaJp,
+    /// Русский。
+    RuRu,
 }
 
 impl LanguagePref {
     /// 全部可选语言项。
-    pub const ALL: &'static [Self] = &[Self::Auto, Self::ZhCn, Self::ZhTw, Self::EnUs, Self::JaJp];
+    pub const ALL: &'static [Self] = &[
+        Self::Auto,
+        Self::ZhCn,
+        Self::ZhTw,
+        Self::EnUs,
+        Self::JaJp,
+        Self::RuRu,
+    ];
 
     /// 序列化为 `settings.ini` 配置值。
     #[must_use]
@@ -43,6 +53,7 @@ impl LanguagePref {
             Self::ZhTw => "zh-TW",
             Self::EnUs => "en-US",
             Self::JaJp => "ja-JP",
+            Self::RuRu => "ru-RU",
         }
     }
 
@@ -55,6 +66,7 @@ impl LanguagePref {
             "zh-tw" | "zh_tw" | "zh-hk" | "zh-hant" => Some(Self::ZhTw),
             "en" | "en-us" | "en_us" => Some(Self::EnUs),
             "ja" | "ja-jp" | "ja_jp" => Some(Self::JaJp),
+            "ru" | "ru-ru" | "ru_ru" => Some(Self::RuRu),
             _ => None,
         }
     }
@@ -68,6 +80,7 @@ impl LanguagePref {
             Self::ZhTw => "繁體中文",
             Self::EnUs => "English",
             Self::JaJp => "日本語",
+            Self::RuRu => "Русский",
         }
     }
 }
@@ -84,6 +97,8 @@ pub enum Locale {
     EnUs,
     /// 日本語。
     JaJp,
+    /// Русский。
+    RuRu,
 }
 
 /// 本地化缺失时回退到英文规范文案。
@@ -92,6 +107,21 @@ const fn localized_or_english(key: TextKey, localized: Option<&'static str>) -> 
     match localized {
         Some(text) => text,
         None => en_us::lookup(key),
+    }
+}
+
+/// 俄语名词复数形式选择（如 `1 изображение` / `2 изображения` / `5 изображений`）。
+#[must_use]
+pub const fn ru_plural<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+    let mod100 = n % 100;
+    if matches!(mod100, 11..=14) {
+        many
+    } else {
+        match n % 10 {
+            1 => one,
+            2..=4 => few,
+            _ => many,
+        }
     }
 }
 
@@ -105,6 +135,7 @@ impl Locale {
             LanguagePref::ZhTw => Self::ZhTw,
             LanguagePref::EnUs => Self::EnUs,
             LanguagePref::JaJp => Self::JaJp,
+            LanguagePref::RuRu => Self::RuRu,
         }
     }
 
@@ -116,6 +147,7 @@ impl Locale {
             Self::ZhCn => zh_cn::lookup(key),
             Self::ZhTw => zh_tw::lookup(key),
             Self::JaJp => ja_jp::lookup(key),
+            Self::RuRu => ru_ru::lookup(key),
         };
         localized_or_english(key, localized)
     }
@@ -126,6 +158,7 @@ impl Locale {
         match self {
             Self::ZhCn | Self::ZhTw | Self::JaJp => format!("{secs}秒"),
             Self::EnUs => format!("{secs}s"),
+            Self::RuRu => format!("{secs}с"),
         }
     }
 
@@ -137,6 +170,7 @@ impl Locale {
             Self::ZhTw => format!("{count}張"),
             Self::EnUs => count.to_string(),
             Self::JaJp => format!("{count}枚"),
+            Self::RuRu => count.to_string(),
         }
     }
 
@@ -148,6 +182,7 @@ impl Locale {
             Self::ZhCn => format!("打开方式失败：{err}"),
             Self::ZhTw => format!("開啟方式失敗：{err}"),
             Self::JaJp => format!("アプリで開けませんでした：{err}"),
+            Self::RuRu => format!("Не удалось открыть в приложении: {err}"),
             _ => format!("Failed to open with app: {err}"),
         }
     }
@@ -160,6 +195,7 @@ impl Locale {
             Self::ZhCn => format!("无法打开系统打开方式列表：{err}"),
             Self::ZhTw => format!("無法開啟系統開啟方式清單：{err}"),
             Self::JaJp => format!("システムのアプリ選択画面を開けませんでした：{err}"),
+            Self::RuRu => format!("Не удалось открыть список приложений: {err}"),
             _ => format!("Failed to open system Open With dialog: {err}"),
         }
     }
@@ -171,6 +207,7 @@ impl Locale {
             Self::ZhCn => format!("无法打开所在文件夹：{err}"),
             Self::ZhTw => format!("無法開啟所在資料夾：{err}"),
             Self::JaJp => format!("フォルダを開けませんでした：{err}"),
+            Self::RuRu => format!("Не удалось открыть папку: {err}"),
             _ => format!("Failed to reveal file: {err}"),
         }
     }
@@ -182,6 +219,7 @@ impl Locale {
             Self::ZhCn => format!("识别语言：{lang}"),
             Self::ZhTw => format!("辨識語言：{lang}"),
             Self::JaJp => format!("認識言語：{lang}"),
+            Self::RuRu => format!("Язык OCR: {lang}"),
             _ => format!("OCR Language: {lang}"),
         }
     }
@@ -193,6 +231,7 @@ impl Locale {
             Self::ZhCn => format!("剪贴板暂不可用：{err}"),
             Self::ZhTw => format!("剪貼簿暫不可用：{err}"),
             Self::JaJp => format!("クリップボードを利用できません：{err}"),
+            Self::RuRu => format!("Буфер обмена недоступен: {err}"),
             _ => format!("Clipboard unavailable: {err}"),
         }
     }
@@ -204,6 +243,7 @@ impl Locale {
             Self::ZhCn => format!("复制失败：{err}"),
             Self::ZhTw => format!("複製失敗：{err}"),
             Self::JaJp => format!("コピー失敗：{err}"),
+            Self::RuRu => format!("Не удалось скопировать: {err}"),
             _ => format!("Copy failed: {err}"),
         }
     }
@@ -215,6 +255,7 @@ impl Locale {
             Self::ZhCn => format!("已覆盖保存：{name}"),
             Self::ZhTw => format!("已覆蓋儲存：{name}"),
             Self::JaJp => format!("上書き保存しました：{name}"),
+            Self::RuRu => format!("Сохранено с перезаписью: {name}"),
             _ => format!("Saved (overwritten): {name}"),
         }
     }
@@ -226,6 +267,7 @@ impl Locale {
             Self::ZhCn => format!("已保存：{name}"),
             Self::ZhTw => format!("已儲存：{name}"),
             Self::JaJp => format!("保存しました：{name}"),
+            Self::RuRu => format!("Сохранено: {name}"),
             _ => format!("Saved: {name}"),
         }
     }
@@ -237,6 +279,7 @@ impl Locale {
             Self::ZhCn => format!("已保存到当前目录：{name}"),
             Self::ZhTw => format!("已儲存至目前資料夾：{name}"),
             Self::JaJp => format!("元のフォルダに保存しました：{name}"),
+            Self::RuRu => format!("Сохранено в исходную папку: {name}"),
             _ => format!("Saved to source folder: {name}"),
         }
     }
@@ -248,6 +291,10 @@ impl Locale {
             Self::ZhCn => format!("已保存 {count} 张图片到当前目录"),
             Self::ZhTw => format!("已儲存 {count} 張圖片至目前資料夾"),
             Self::JaJp => format!("{count} 枚の画像を元のフォルダに保存しました"),
+            Self::RuRu => format!(
+                "Сохранено в исходную папку: {count} {}",
+                ru_plural(count, "изображение", "изображения", "изображений")
+            ),
             _ => format!("Saved {count} images to source folder"),
         }
     }
@@ -259,6 +306,7 @@ impl Locale {
             Self::ZhCn => format!("已转换：{name}"),
             Self::ZhTw => format!("已轉換：{name}"),
             Self::JaJp => format!("変換しました：{name}"),
+            Self::RuRu => format!("Конвертировано: {name}"),
             _ => format!("Converted: {name}"),
         }
     }
@@ -270,6 +318,10 @@ impl Locale {
             Self::ZhCn => format!("已批量转换 {count} 张图片"),
             Self::ZhTw => format!("已批次轉換 {count} 張圖片"),
             Self::JaJp => format!("{count} 枚の画像を一括変換しました"),
+            Self::RuRu => format!(
+                "Конвертировано {count} {}",
+                ru_plural(count, "изображение", "изображения", "изображений")
+            ),
             _ => format!("Converted {count} images"),
         }
     }
@@ -281,6 +333,7 @@ impl Locale {
             Self::ZhCn => format!("已选 {selected} / {total}"),
             Self::ZhTw => format!("已選 {selected} / {total}"),
             Self::JaJp => format!("{selected} / {total} 選択中"),
+            Self::RuRu => format!("Выбрано {selected} / {total}"),
             _ => format!("Selected {selected} / {total}"),
         }
     }
@@ -292,6 +345,7 @@ impl Locale {
             Self::ZhCn => format!("{label} ({count} 张)"),
             Self::ZhTw => format!("{label} ({count} 張)"),
             Self::JaJp => format!("{label} ({count} 枚)"),
+            Self::RuRu => format!("{label} ({count})"),
             _ => format!("{label} ({count})"),
         }
     }
@@ -303,6 +357,7 @@ impl Locale {
             Self::ZhCn => format!("已移入回收站：{name}"),
             Self::ZhTw => format!("已移至資源回收筒：{name}"),
             Self::JaJp => format!("ゴミ箱へ移動しました：{name}"),
+            Self::RuRu => format!("Перемещено в корзину: {name}"),
             _ => format!("Moved to Trash: {name}"),
         }
     }
@@ -314,6 +369,7 @@ impl Locale {
             Self::ZhCn => format!("移入回收站失败：{err}"),
             Self::ZhTw => format!("移至資源回收筒失敗：{err}"),
             Self::JaJp => format!("ゴミ箱への移動に失敗：{err}"),
+            Self::RuRu => format!("Не удалось переместить в корзину: {err}"),
             _ => format!("Failed to move to Trash: {err}"),
         }
     }
@@ -325,6 +381,7 @@ impl Locale {
             Self::ZhCn => format!("重命名失败：{err}"),
             Self::ZhTw => format!("重新命名失敗：{err}"),
             Self::JaJp => format!("名前変更に失敗：{err}"),
+            Self::RuRu => format!("Не удалось переименовать: {err}"),
             _ => format!("Rename failed: {err}"),
         }
     }
@@ -336,6 +393,7 @@ impl Locale {
             Self::ZhCn => format!("已重命名为：{name}"),
             Self::ZhTw => format!("已重新命名為：{name}"),
             Self::JaJp => format!("名前を変更しました：{name}"),
+            Self::RuRu => format!("Переименовано в: {name}"),
             _ => format!("Renamed to: {name}"),
         }
     }
@@ -347,6 +405,7 @@ impl Locale {
             Self::ZhCn => format!("将「{name}」移入回收站？"),
             Self::ZhTw => format!("將「{name}」移至資源回收筒？"),
             Self::JaJp => format!("「{name}」をゴミ箱へ移動しますか？"),
+            Self::RuRu => format!("Переместить «{name}» в корзину?"),
             _ => format!("Move \"{name}\" to Trash?"),
         }
     }
@@ -358,6 +417,7 @@ impl Locale {
             Self::ZhCn => format!("扫描目录失败：{err}"),
             Self::ZhTw => format!("掃描資料夾失敗：{err}"),
             Self::JaJp => format!("フォルダのスキャンに失敗：{err}"),
+            Self::RuRu => format!("Не удалось просканировать папку: {err}"),
             _ => format!("Failed to scan folder: {err}"),
         }
     }
@@ -369,6 +429,7 @@ impl Locale {
             Self::ZhCn => format!("幻灯片已开始 · 每 {secs} 秒切换"),
             Self::ZhTw => format!("投影片已開始 · 每 {secs} 秒切換"),
             Self::JaJp => format!("スライドショー開始 · {secs}秒ごと"),
+            Self::RuRu => format!("Слайд-шоу началось · интервал {secs} с"),
             _ => format!("Slideshow started · Every {secs}s"),
         }
     }
@@ -380,6 +441,7 @@ impl Locale {
             Self::ZhCn => format!("已复制：{preview}"),
             Self::ZhTw => format!("已複製：{preview}"),
             Self::JaJp => format!("コピーしました：{preview}"),
+            Self::RuRu => format!("Скопировано: {preview}"),
             _ => format!("Copied: {preview}"),
         }
     }
@@ -391,6 +453,7 @@ impl Locale {
             Self::ZhCn => format!("已复制全部 {count} 行文字"),
             Self::ZhTw => format!("已複製全部 {count} 行文字"),
             Self::JaJp => format!("全 {count} 行をコピーしました"),
+            Self::RuRu => format!("Скопировано строк: {count}"),
             _ => format!("Copied all {count} lines"),
         }
     }
@@ -402,6 +465,7 @@ impl Locale {
             Self::ZhCn => format!("批量打印（已选 {selected} / {total} 张）"),
             Self::ZhTw => format!("批次列印（已選 {selected} / {total} 張）"),
             Self::JaJp => format!("一括印刷（{selected} / {total} 枚選択中）"),
+            Self::RuRu => format!("Пакетная печать (выбрано {selected} / {total})"),
             _ => format!("Batch Print ({selected} / {total} selected)"),
         }
     }
@@ -412,6 +476,10 @@ impl Locale {
         match self {
             Self::ZhCn | Self::ZhTw => format!("{copies} 份"),
             Self::JaJp => format!("{copies} 部"),
+            Self::RuRu => format!(
+                "{copies} {}",
+                ru_plural(usize::from(copies), "копия", "копии", "копий")
+            ),
             _ => {
                 if copies == 1 {
                     "1 copy".to_owned()
@@ -429,6 +497,7 @@ impl Locale {
             Self::ZhCn => format!("打印 ({count} 页)"),
             Self::ZhTw => format!("列印 ({count} 頁)"),
             Self::JaJp => format!("印刷 ({count} ページ)"),
+            Self::RuRu => format!("Печать ({count} стр.)"),
             _ => format!("Print ({count} pages)"),
         }
     }
@@ -440,6 +509,7 @@ impl Locale {
             Self::ZhCn => format!("当前已是最新版本（v{version}）"),
             Self::ZhTw => format!("目前已是最新版本（v{version}）"),
             Self::JaJp => format!("最新バージョンです（v{version}）"),
+            Self::RuRu => format!("Установлена последняя версия (v{version})"),
             _ => format!("Up to date (v{version})"),
         }
     }
@@ -451,6 +521,7 @@ impl Locale {
             Self::ZhCn => format!("已取消 {count} 项格式关联"),
             Self::ZhTw => format!("已取消 {count} 項格式關聯"),
             Self::JaJp => format!("{count} 件の関連付けを解除しました"),
+            Self::RuRu => format!("Снято ассоциаций форматов: {count}"),
             _ => format!("Removed {count} file associations"),
         }
     }
@@ -470,6 +541,11 @@ impl Locale {
                     "{immediate} 件を適用しました。残り {needs_confirm} 件はシステム設定で確認してください"
                 )
             }
+            Self::RuRu => {
+                format!(
+                    "Применено {immediate}, ещё {needs_confirm} нужно подтвердить в системных настройках"
+                )
+            }
             _ => {
                 format!(
                     "Applied {immediate}, {needs_confirm} more need confirmation in System Settings"
@@ -485,6 +561,7 @@ impl Locale {
             Self::ZhCn => format!("已将 {count} 项设为默认打开"),
             Self::ZhTw => format!("已將 {count} 項設為預設開啟"),
             Self::JaJp => format!("{count} 件を既定のアプリに設定しました"),
+            Self::RuRu => format!("Назначено по умолчанию: {count}"),
             _ => format!("Set as default for {count} formats"),
         }
     }
@@ -495,6 +572,7 @@ impl Locale {
         match self {
             Self::ZhCn | Self::ZhTw => format!("已更新至 v{version}"),
             Self::JaJp => format!("v{version} に更新されました"),
+            Self::RuRu => format!("Обновлено до v{version}"),
             _ => format!("Updated to v{version}"),
         }
     }
@@ -506,6 +584,7 @@ impl Locale {
             Self::ZhCn => format!("已选 {selected} / {total} 项格式"),
             Self::ZhTw => format!("已選 {selected} / {total} 項格式"),
             Self::JaJp => format!("{selected} / {total} 形式を選択中"),
+            Self::RuRu => format!("Выбрано форматов: {selected} / {total}"),
             _ => format!("Selected {selected} / {total} formats"),
         }
     }
@@ -517,6 +596,7 @@ impl Locale {
             Self::ZhCn => format!("发现新版本 v{version}"),
             Self::ZhTw => format!("發現新版本 v{version}"),
             Self::JaJp => format!("新バージョン v{version} が利用可能"),
+            Self::RuRu => format!("Доступна новая версия v{version}"),
             _ => format!("New Version v{version}"),
         }
     }
@@ -528,6 +608,7 @@ impl Locale {
             Self::ZhCn => format!("{actual}（扩展名 {ext}）"),
             Self::ZhTw => format!("{actual}（副檔名 {ext}）"),
             Self::JaJp => format!("{actual}（拡張子 {ext}）"),
+            Self::RuRu => format!("{actual} (расширение {ext})"),
             _ => format!("{actual} (ext: {ext})"),
         }
     }
@@ -539,6 +620,7 @@ impl Locale {
             Self::ZhCn => format!("{count} 帧"),
             Self::ZhTw => format!("{count} 幀"),
             Self::JaJp => format!("{count} フレーム"),
+            Self::RuRu => format!("{count} {}", ru_plural(count, "кадр", "кадра", "кадров")),
             _ => format!("{count} frames"),
         }
     }
@@ -570,6 +652,9 @@ pub fn parse_locale_tag(raw: &str) -> Option<Locale> {
     }
     if cleaned.starts_with("ja") {
         return Some(Locale::JaJp);
+    }
+    if cleaned == "ru" || cleaned.starts_with("ru-") {
+        return Some(Locale::RuRu);
     }
     Some(Locale::EnUs)
 }
@@ -649,7 +734,8 @@ fn detect_system_locale_uncached() -> Locale {
 mod tests {
     use super::keys::ALL;
     use super::{
-        LanguagePref, Locale, en_us, ja_jp, localized_or_english, parse_locale_tag, zh_cn, zh_tw,
+        LanguagePref, Locale, en_us, ja_jp, localized_or_english, parse_locale_tag, ru_plural,
+        ru_ru, zh_cn, zh_tw,
     };
     use std::collections::HashSet;
 
@@ -663,6 +749,12 @@ mod tests {
         assert_eq!(parse_locale_tag("zh-Hant-TW"), Some(Locale::ZhTw));
         assert_eq!(parse_locale_tag("ja-JP"), Some(Locale::JaJp));
         assert_eq!(parse_locale_tag("ja_JP.UTF-8"), Some(Locale::JaJp));
+        assert_eq!(parse_locale_tag("ru"), Some(Locale::RuRu));
+        assert_eq!(parse_locale_tag("ru-RU"), Some(Locale::RuRu));
+        assert_eq!(parse_locale_tag("ru_RU.UTF-8"), Some(Locale::RuRu));
+        assert_eq!(parse_locale_tag("ru-BY"), Some(Locale::RuRu));
+        assert_eq!(parse_locale_tag("rue"), Some(Locale::EnUs));
+        assert_eq!(parse_locale_tag("rue-UA"), Some(Locale::EnUs));
         assert_eq!(parse_locale_tag("en-US"), Some(Locale::EnUs));
         assert_eq!(parse_locale_tag("fr-FR"), Some(Locale::EnUs));
         assert_eq!(parse_locale_tag("C"), None);
@@ -675,6 +767,27 @@ mod tests {
             assert_eq!(LanguagePref::from_key(pref.as_key()), Some(pref));
         }
         assert_eq!(LanguagePref::from_key("unknown"), None);
+        assert_eq!(LanguagePref::from_key("ru-RU"), Some(LanguagePref::RuRu));
+        assert_eq!(LanguagePref::from_key("ru"), Some(LanguagePref::RuRu));
+        assert_eq!(LanguagePref::RuRu.as_key(), "ru-RU");
+    }
+
+    #[test]
+    fn russian_plural_handles_teens_and_zeros() {
+        let plural = |n| ru_plural(n, "one", "few", "many");
+        assert_eq!(plural(0), "many");
+        assert_eq!(plural(1), "one");
+        assert_eq!(plural(2), "few");
+        assert_eq!(plural(4), "few");
+        assert_eq!(plural(5), "many");
+        assert_eq!(plural(11), "many");
+        assert_eq!(plural(12), "many");
+        assert_eq!(plural(14), "many");
+        assert_eq!(plural(21), "one");
+        assert_eq!(plural(22), "few");
+        assert_eq!(plural(25), "many");
+        assert_eq!(plural(101), "one");
+        assert_eq!(plural(111), "many");
     }
 
     #[test]
@@ -695,6 +808,10 @@ mod tests {
             assert!(
                 ja_jp::lookup(key).is_some_and(|text| !text.is_empty()),
                 "missing ja_jp translation for {key:?}"
+            );
+            assert!(
+                ru_ru::lookup(key).is_some_and(|text| !text.is_empty()),
+                "missing ru_ru translation for {key:?}"
             );
         }
     }
@@ -729,5 +846,8 @@ mod tests {
         assert_eq!(Locale::ZhTw.count_label(7), "7張");
         assert_eq!(Locale::EnUs.count_label(7), "7");
         assert_eq!(Locale::JaJp.count_label(7), "7枚");
+
+        assert_eq!(Locale::RuRu.secs_label(3), "3с");
+        assert_eq!(Locale::RuRu.count_label(7), "7");
     }
 }

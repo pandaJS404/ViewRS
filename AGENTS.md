@@ -21,7 +21,7 @@
 ### 2. UI / 交互 / 文案 / 动效约定
 - **动效规范**：涉及缩放、悬浮工具栏、缩略图条、侧栏、HUD 或幻灯片过渡时，必须遵循 `.agents/skills/viewrs-gpui-motion/SKILL.md`（手动切图、冷启动、双指捏合严禁加拖慢动画）。
 - **弹窗布局规范**：所有模态弹窗统一采用三段式弹性骨架（Backdrop 加 `p_4`；Card 用 `w_full().max_w(...).h_full().max_h(...)`；Header/Footer 加 `flex_shrink_0` 保持常驻可见；Body 用 `flex_1().min_h_0().overflow_hidden()`），且严禁内外层嵌套双重 `overflow_y_scroll()`。
-- **多语言同步（i18n）**：所有新增 UI 文案必须在 `src/i18n/keys.rs` 的 `TextKey` 中添加键，并同步补齐 `en_us.rs` / `zh_cn.rs` / `zh_tw.rs` / `ja_jp.rs` 四语言文案；静态文案统一通过 `locale.t(TextKey::...)` 查表，动态格式化文案统一封装为 `src/i18n/mod.rs` 的 `Locale::fmt_*` 方法。
+- **多语言同步（i18n）**：所有新增 UI 文案必须在 `src/i18n/keys.rs` 的 `TextKey` 中添加键，并同步补齐 `en_us.rs` / `zh_cn.rs` / `zh_tw.rs` / `ja_jp.rs` / `ru_ru.rs` 五语言文案；静态文案统一通过 `locale.t(TextKey::...)` 查表，动态格式化文案统一封装为 `src/i18n/mod.rs` 的 `Locale::fmt_*` 方法。
   - **例外**：`设置 → 关于与更新` 页的软件简介副标题保持**中文主位、英文辅位**固定显示，不随语言切换。
 - **设置项持久化**：新增偏好项时同步更新 `AppSettings`、`Default`、`to_ini()`、`from_ini()`（未知/非法值安全回退默认值）及序列化单元测试。
 - **性能保护**：目录扫描等热路径保持按需读取；默认名称/扩展名排序禁止触发额外磁盘 `stat`。

@@ -1113,6 +1113,8 @@ mod tests {
         assert_eq!(parsed, custom);
         assert_eq!(parsed.toolbar_hide_timeout(), Some(Duration::from_secs(3)));
         assert!((parsed.wheel_zoom_factor() - 1.20).abs() < 1e-5);
+        assert_eq!(LanguagePref::from_key("ru-RU"), Some(LanguagePref::RuRu));
+        assert_eq!(LanguagePref::RuRu.as_key(), "ru-RU");
     }
 
     #[test]

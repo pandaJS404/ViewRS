@@ -293,7 +293,13 @@ mod tests {
     #[test]
     fn shortcut_groups_are_complete_and_resolve_cleanly() {
         assert_eq!(SHORTCUT_GROUPS.len(), 4);
-        let locales = [Locale::ZhCn, Locale::ZhTw, Locale::EnUs, Locale::JaJp];
+        let locales = [
+            Locale::ZhCn,
+            Locale::ZhTw,
+            Locale::EnUs,
+            Locale::JaJp,
+            Locale::RuRu,
+        ];
         for group in SHORTCUT_GROUPS {
             for loc in locales {
                 assert!(!group.title(loc).is_empty());
