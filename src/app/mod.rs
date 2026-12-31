@@ -223,6 +223,7 @@ pub struct ViewRsApp {
     wheel_flip_accum: f32,
     context_menu_pos: Option<Point<Pixels>>,
     context_menu_wallpaper_open: bool,
+    context_menu_wallpaper_gen: u64,
     current_file_sig: Option<(PathBuf, u64, Option<SystemTime>)>,
     last_window_active: bool,
 }
@@ -423,6 +424,7 @@ impl ViewRsApp {
             wheel_flip_accum: 0.0,
             context_menu_pos: None,
             context_menu_wallpaper_open: false,
+            context_menu_wallpaper_gen: 0,
             current_file_sig: None,
             last_window_active: true,
         };
