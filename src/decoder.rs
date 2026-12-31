@@ -352,6 +352,111 @@ impl ImageStrips {
     }
 }
 
+/// 2D 压缩瓦片网格（每片边长 `TILE_GRID_EDGE = 2048px`，单瓦片 zlib-fast 压缩常驻内存，零常驻显存），
+/// 让 36 MP–128 MP 的方形/大幅光栅图（如 `10000×10000`、`12000×8000`、`16384×16384`、超大 JPEG 等）
+/// 在 100% 1:1 放大时仅解压屏幕可见的 1–4 块瓦片，实现高清晰度且不爆显存。
+#[derive(Clone, Debug)]
+pub struct ImageTileGrid {
+    pub full_width: u32,
+    pub full_height: u32,
+    pub tile_edge: u32,
+    pub cols: usize,
+    pub rows: usize,
+    /// 按行主序存储 `rows * cols` 块压缩预乘 BGRA8 瓦片。
+    pub tiles: Vec<ImageStrip>,
+}
+
+const TILE_GRID_EDGE: u32 = 2048;
+
+impl ImageTileGrid {
+    /// 估算全部压缩瓦片占用的 CPU 内存字节数。
+    #[must_use]
+    pub fn estimated_bytes(&self) -> usize {
+        self.tiles
+            .iter()
+            .map(|t| t.compressed_bgra.len())
+            .fold(0usize, usize::saturating_add)
+    }
+
+    /// 逐片解压、旋转并重排 2D 网格索引（峰值临时内存仅为单片瓦片）。
+    #[must_use]
+    pub fn rotated(&self, direction: Rotation) -> Self {
+        let next_cols = self.rows;
+        let next_rows = self.cols;
+        let mut next_tiles: Vec<Option<ImageStrip>> = vec![None; next_cols * next_rows];
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                let tile = &self.tiles[r * self.cols + c];
+                let live = tile.materialize();
+                let (rotated_img, w, h) =
+                    rotate_render_image(&live, tile.width, tile.height, direction);
+                let compressed_bgra = rotated_img
+                    .as_bytes(0)
+                    .map(ImageStrip::compress_bgra)
+                    .unwrap_or_else(|| Arc::from(Vec::new().into_boxed_slice()));
+                let (nr, nc) = match direction {
+                    Rotation::Cw90 => (c, self.rows - 1 - r),
+                    Rotation::Ccw90 => (self.cols - 1 - c, r),
+                };
+                next_tiles[nr * next_cols + nc] = Some(ImageStrip {
+                    compressed_bgra,
+                    width: w,
+                    height: h,
+                    offset_ratio: 0.0,
+                    span_ratio: 0.0,
+                });
+            }
+        }
+        let tiles = next_tiles.into_iter().flatten().collect();
+        Self {
+            full_width: self.full_height,
+            full_height: self.full_width,
+            tile_edge: self.tile_edge,
+            cols: next_cols,
+            rows: next_rows,
+            tiles,
+        }
+    }
+
+    /// 逐片镜像翻转并同步重排 2D 网格索引。
+    #[must_use]
+    pub fn flipped(&self, horizontal: bool) -> Self {
+        let mut next_tiles: Vec<Option<ImageStrip>> = vec![None; self.cols * self.rows];
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                let tile = &self.tiles[r * self.cols + c];
+                let live = tile.materialize();
+                let flipped_img = flip_render_image(&live, tile.width, tile.height, horizontal);
+                let compressed_bgra = flipped_img
+                    .as_bytes(0)
+                    .map(ImageStrip::compress_bgra)
+                    .unwrap_or_else(|| Arc::from(Vec::new().into_boxed_slice()));
+                let (nr, nc) = if horizontal {
+                    (r, self.cols - 1 - c)
+                } else {
+                    (self.rows - 1 - r, c)
+                };
+                next_tiles[nr * self.cols + nc] = Some(ImageStrip {
+                    compressed_bgra,
+                    width: tile.width,
+                    height: tile.height,
+                    offset_ratio: 0.0,
+                    span_ratio: 0.0,
+                });
+            }
+        }
+        let tiles = next_tiles.into_iter().flatten().collect();
+        Self {
+            full_width: self.full_width,
+            full_height: self.full_height,
+            tile_edge: self.tile_edge,
+            cols: self.cols,
+            rows: self.rows,
+            tiles,
+        }
+    }
+}
+
 /// D4 二面体群变换（先按需水平翻转，再顺时针旋转 `rot_cw * 90°`），
 /// 用于在零磁盘重载的前提下同步跟踪超大未压缩 TIFF 的 EXIF 初始方向、用户旋转与镜像翻转。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -573,6 +678,8 @@ pub struct DecodedImage {
     pub animation: Option<Arc<AnimationData>>,
     /// 若为单边超过 GPU `16384px` 上限的超长图，存储高清分段切片序列（渲染时按视口裁剪挂载）。
     pub strips: Option<Arc<ImageStrips>>,
+    /// 若为 36 MP–128 MP 的大幅方形/常规比例图，存储 2D 压缩瓦片网格（放大时按视口按需解压）。
+    pub tile_grid: Option<Arc<ImageTileGrid>>,
     /// 若为超大未压缩 TIFF，挂载轻量磁盘随机寻址源，缩放时按当前视口直读原图局部像素。
     pub disk_tiff: Option<Arc<DiskTiffSource>>,
     /// 若为 SVG 矢量图，挂载矢量树以便在放大视口时实时无损矢量重绘。
@@ -597,6 +704,7 @@ impl DecodedImage {
             format_label,
             animation: None,
             strips: None,
+            tile_grid: None,
             disk_tiff: None,
             #[cfg(feature = "svg")]
             svg_source: None,
@@ -626,6 +734,7 @@ impl DecodedImage {
             format_label,
             animation: None,
             strips: None,
+            tile_grid: None,
             disk_tiff: None,
             #[cfg(feature = "svg")]
             svg_source: None,
@@ -650,20 +759,21 @@ impl DecodedImage {
             format_label,
             animation,
             strips: None,
+            tile_grid: None,
             disk_tiff: None,
             #[cfg(feature = "svg")]
             svg_source: None,
         })
     }
 
-    /// 是否挂载了支持按视口按需高清重绘/直读的源（超大未压缩 TIFF 或矢量 SVG）。
+    /// 是否挂载了支持按视口按需高清重绘/直读的源（超大未压缩 TIFF、2D 瓦片网格或矢量 SVG）。
     #[must_use]
     pub fn has_hi_res_viewport_source(&self) -> bool {
         #[cfg(feature = "svg")]
         if self.svg_source.is_some() {
             return true;
         }
-        self.disk_tiff.is_some()
+        self.disk_tiff.is_some() || self.tile_grid.is_some()
     }
 
     /// 按需将内部预乘 BGRA8 还原为 RGBA8（仅在复制剪贴板、打印等低频操作时调用）。
@@ -700,6 +810,7 @@ impl DecodedImage {
                     format_label: self.format_label.clone(),
                     animation: Some(Arc::new(rotated_anim)),
                     strips: None,
+                    tile_grid: None,
                     disk_tiff: None,
                     #[cfg(feature = "svg")]
                     svg_source: None,
@@ -709,6 +820,10 @@ impl DecodedImage {
         let (render_image, width, height) =
             rotate_render_image(&self.render_image, self.width, self.height, direction);
         let strips = self.strips.as_ref().map(|s| Arc::new(s.rotated(direction)));
+        let tile_grid = self
+            .tile_grid
+            .as_ref()
+            .map(|g| Arc::new(g.rotated(direction)));
         let disk_tiff = self
             .disk_tiff
             .as_ref()
@@ -728,6 +843,7 @@ impl DecodedImage {
             format_label: self.format_label.clone(),
             animation: None,
             strips,
+            tile_grid,
             disk_tiff,
             #[cfg(feature = "svg")]
             svg_source,
@@ -750,6 +866,7 @@ impl DecodedImage {
                     format_label: self.format_label.clone(),
                     animation: Some(Arc::new(flipped_anim)),
                     strips: None,
+                    tile_grid: None,
                     disk_tiff: None,
                     #[cfg(feature = "svg")]
                     svg_source: None,
@@ -762,6 +879,10 @@ impl DecodedImage {
             .strips
             .as_ref()
             .map(|s| Arc::new(s.flipped(horizontal)));
+        let tile_grid = self
+            .tile_grid
+            .as_ref()
+            .map(|g| Arc::new(g.flipped(horizontal)));
         let disk_tiff = self
             .disk_tiff
             .as_ref()
@@ -781,13 +902,14 @@ impl DecodedImage {
             format_label: self.format_label.clone(),
             animation: None,
             strips,
+            tile_grid,
             disk_tiff,
             #[cfg(feature = "svg")]
             svg_source,
         }
     }
 
-    /// 估算该解码图片占用的内存字节数（单份 BGRA8 缓冲 + 切片缓冲）。
+    /// 估算该解码图片占用的内存字节数（单份 BGRA8 缓冲 + 切片/瓦片缓冲）。
     #[must_use]
     pub fn estimated_bytes(&self) -> usize {
         if let Some(ref anim) = self.animation {
@@ -796,7 +918,8 @@ impl DecodedImage {
         let pixels = (self.width as usize).saturating_mul(self.height as usize);
         let base = pixels.saturating_mul(4);
         let strip_bytes = self.strips.as_ref().map_or(0, |s| s.estimated_bytes());
-        base.saturating_add(strip_bytes)
+        let tile_bytes = self.tile_grid.as_ref().map_or(0, |g| g.estimated_bytes());
+        base.saturating_add(strip_bytes).saturating_add(tile_bytes)
     }
 }
 
@@ -1336,8 +1459,14 @@ fn try_decode_huge_jpeg_scaled(
         .saturating_mul(u64::from(orig_h))
         .saturating_mul(3);
     let limit = target_max_edge.max(1);
-    let (req_w, req_h) = fit_display_dimensions(orig_w, orig_h, limit);
     let is_proxy_target = limit <= DISPLAY_PROXY_MAX_EDGE;
+    // 在 display-full 档位允许用 2D 瓦片网格保留高达 128 MP 的高分辨率细节，
+    // 因此仅当原图超出 128 MP 目标 2× 以上时才启用 DCT 缩解，既保护内存又不牺牲 100 MP 级原图清晰度。
+    let (req_w, req_h) = if !is_proxy_target && should_use_tile_grid(orig_w, orig_h) {
+        fit_strip_dimensions(orig_w, orig_h)
+    } else {
+        fit_display_dimensions(orig_w, orig_h, limit)
+    };
     let is_sequential = orig_info.coding_process != jpeg_decoder::CodingProcess::DctProgressive;
     // 顺序 JPEG 在满足 2× 以上缩小倍数时，DCT 1/2~1/8 缩解的输出仍 >= 目标尺寸（零画质损失），
     // 可直接将解码峰值内存压低 4×~64×；渐进 JPEG 则仅在超大原图（> 1.25 GiB）时强制走此路径。
@@ -1735,6 +1864,40 @@ fn decode_raster_bytes(
                 format_label,
                 animation: None,
                 strips: Some(Arc::new(strips)),
+                tile_grid: None,
+                disk_tiff: None,
+                #[cfg(feature = "svg")]
+                svg_source: None,
+            });
+        }
+
+        if proxy_max_edge == Some(MAX_GPU_TEXTURE_EDGE) && should_use_tile_grid(raw_w, raw_h) {
+            let (dst_w, dst_h) = fit_strip_dimensions(raw_w, raw_h);
+            let work_rgb = if dst_w < raw_w || dst_h < raw_h {
+                let resized = simd_resize_rgb(&rgb, dst_w, dst_h);
+                drop(rgb);
+                resized
+            } else {
+                rgb
+            };
+            let oriented = apply_exif_orientation_rgb(work_rgb, orientation);
+            let (ov_w, ov_h) = fit_strip_overview_dimensions(oriented.width(), oriented.height());
+            let overview_rgb = simd_resize_rgb(&oriented, ov_w, ov_h);
+            let render_image = build_render_image_from_rgb(&overview_rgb);
+            drop(overview_rgb);
+            let grid = build_tile_grid_from_rgb(&oriented, TILE_GRID_EDGE);
+            drop(oriented);
+            return Ok(DecodedImage {
+                render_image,
+                width: ov_w,
+                height: ov_h,
+                orig_width,
+                orig_height,
+                is_proxy: false,
+                format_label,
+                animation: None,
+                strips: None,
+                tile_grid: Some(Arc::new(grid)),
                 disk_tiff: None,
                 #[cfg(feature = "svg")]
                 svg_source: None,
@@ -1767,6 +1930,7 @@ fn decode_raster_bytes(
             format_label,
             animation: None,
             strips: None,
+            tile_grid: None,
             disk_tiff: None,
             #[cfg(feature = "svg")]
             svg_source: None,
@@ -1800,6 +1964,39 @@ fn decode_raster_bytes(
             format_label,
             animation: None,
             strips: Some(Arc::new(strips)),
+            tile_grid: None,
+            disk_tiff: None,
+            #[cfg(feature = "svg")]
+            svg_source: None,
+        });
+    }
+
+    if proxy_max_edge == Some(MAX_GPU_TEXTURE_EDGE) && should_use_tile_grid(raw_w, raw_h) {
+        let (dst_w, dst_h) = fit_strip_dimensions(raw_w, raw_h);
+        let work_rgba = if dst_w < raw_w || dst_h < raw_h {
+            let resized = simd_resize_rgba(&rgba, dst_w, dst_h);
+            drop(rgba);
+            resized
+        } else {
+            rgba
+        };
+        let oriented = apply_exif_orientation_rgba(work_rgba, orientation);
+        let (ov_w, ov_h) = fit_strip_overview_dimensions(oriented.width(), oriented.height());
+        let overview_rgba = simd_resize_rgba(&oriented, ov_w, ov_h);
+        let render_image = build_render_image_owned(overview_rgba);
+        let grid = build_tile_grid_from_rgba(&oriented, TILE_GRID_EDGE);
+        drop(oriented);
+        return Ok(DecodedImage {
+            render_image,
+            width: ov_w,
+            height: ov_h,
+            orig_width,
+            orig_height,
+            is_proxy: false,
+            format_label,
+            animation: None,
+            strips: None,
+            tile_grid: Some(Arc::new(grid)),
             disk_tiff: None,
             #[cfg(feature = "svg")]
             svg_source: None,
@@ -1832,6 +2029,7 @@ fn decode_raster_bytes(
         format_label,
         animation: None,
         strips: None,
+        tile_grid: None,
         disk_tiff: None,
         #[cfg(feature = "svg")]
         svg_source: None,
@@ -1853,6 +2051,39 @@ fn finalize_scaled_rgb(
         (orig_raw_w, orig_raw_h)
     };
     let (sw, sh) = (scaled_rgb.width(), scaled_rgb.height());
+    if limit == MAX_GPU_TEXTURE_EDGE && should_use_tile_grid(sw, sh) {
+        let (dst_w, dst_h) = fit_strip_dimensions(sw, sh);
+        let work_rgb = if dst_w < sw || dst_h < sh {
+            let resized = simd_resize_rgb(&scaled_rgb, dst_w, dst_h);
+            drop(scaled_rgb);
+            resized
+        } else {
+            scaled_rgb
+        };
+        let oriented = apply_exif_orientation_rgb(work_rgb, orientation);
+        let (ov_w, ov_h) = fit_strip_overview_dimensions(oriented.width(), oriented.height());
+        let overview_rgb = simd_resize_rgb(&oriented, ov_w, ov_h);
+        let render_image = build_render_image_from_rgb(&overview_rgb);
+        drop(overview_rgb);
+        let grid = build_tile_grid_from_rgb(&oriented, TILE_GRID_EDGE);
+        drop(oriented);
+        return DecodedImage {
+            render_image,
+            width: ov_w,
+            height: ov_h,
+            orig_width,
+            orig_height,
+            is_proxy: false,
+            format_label,
+            animation: None,
+            strips: None,
+            tile_grid: Some(Arc::new(grid)),
+            disk_tiff: None,
+            #[cfg(feature = "svg")]
+            svg_source: None,
+        };
+    }
+
     let (target_w, target_h) = fit_display_dimensions(sw, sh, limit.max(1));
     let work_rgb = if target_w < sw || target_h < sh {
         let resized = simd_resize_rgb(&scaled_rgb, target_w, target_h);
@@ -1875,6 +2106,7 @@ fn finalize_scaled_rgb(
         format_label,
         animation: None,
         strips: None,
+        tile_grid: None,
         disk_tiff: None,
         #[cfg(feature = "svg")]
         svg_source: None,
@@ -2068,6 +2300,7 @@ fn decode_svg(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, 
         format_label: "SVG".to_owned(),
         animation: None,
         strips: None,
+        tile_grid: None,
         disk_tiff: None,
         svg_source: Some(svg_source),
     })
@@ -2259,6 +2492,7 @@ fn decode_avif_windows_wic_inner(
         format_label: "AVIF".to_owned(),
         animation: None,
         strips: None,
+        tile_grid: None,
         disk_tiff: None,
         #[cfg(feature = "svg")]
         svg_source: None,
@@ -2453,6 +2687,13 @@ pub fn render_sharp_viewport_bgra(
     if let Some(ref disk_tiff) = image.disk_tiff
         && let Some(tile) =
             render_sharp_viewport_from_disk_tiff(disk_tiff, (u0, v0, u1, v1), dst_w, dst_h)
+    {
+        return Some(tile);
+    }
+
+    if let Some(ref tile_grid) = image.tile_grid
+        && let Some(tile) =
+            render_sharp_viewport_from_tile_grid(tile_grid, (u0, v0, u1, v1), dst_w, dst_h)
     {
         return Some(tile);
     }
@@ -2862,6 +3103,167 @@ fn render_sharp_viewport_from_disk_tiff(
     Some(Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
 }
 
+/// 从 2D 压缩瓦片网格按当前视口仅解压相交的 1–4 块瓦片并做 `CatmullRom` 重采样。
+fn render_sharp_viewport_from_tile_grid(
+    grid: &ImageTileGrid,
+    uv: (f64, f64, f64, f64),
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<Arc<RenderImage>> {
+    let (u0, v0, u1, v1) = uv;
+    let full_w = grid.full_width;
+    let full_h = grid.full_height;
+    if full_w == 0 || full_h == 0 || grid.cols == 0 || grid.rows == 0 {
+        return None;
+    }
+
+    // 计算每列实际 X 起点与每行实际 Y 起点（旋转/翻转后首列或首行可能为边界余数瓦片，不能假设等宽）。
+    let mut col_x = Vec::with_capacity(grid.cols);
+    let mut acc_x = 0u32;
+    for c in 0..grid.cols {
+        col_x.push(acc_x);
+        acc_x = acc_x.saturating_add(grid.tiles.get(c)?.width);
+    }
+    let mut row_y = Vec::with_capacity(grid.rows);
+    let mut acc_y = 0u32;
+    for r in 0..grid.rows {
+        row_y.push(acc_y);
+        acc_y = acc_y.saturating_add(grid.tiles.get(r * grid.cols)?.height);
+    }
+
+    let fx0 = u0 * f64::from(full_w);
+    let fx1 = u1 * f64::from(full_w);
+    let fy0 = v0 * f64::from(full_h);
+    let fy1 = v1 * f64::from(full_h);
+    const PAD: i64 = 3;
+    let px0 = (fx0.floor() as i64 - PAD).clamp(0, i64::from(full_w - 1)) as u32;
+    let px1 = (fx1.ceil() as i64 + PAD).clamp(i64::from(px0) + 1, i64::from(full_w)) as u32;
+    let py0 = (fy0.floor() as i64 - PAD).clamp(0, i64::from(full_h - 1)) as u32;
+    let py1 = (fy1.ceil() as i64 + PAD).clamp(i64::from(py0) + 1, i64::from(full_h)) as u32;
+    let patch_w = px1 - px0;
+    let patch_h = py1 - py0;
+    let patch_bytes = (patch_w as usize)
+        .checked_mul(patch_h as usize)?
+        .checked_mul(4)?;
+
+    // 若视口覆盖超过 16 MP（如远景缩放到整图），逐块缩小并拼入 `dst_w × dst_h` 输出，
+    // 峰值内存仅单片瓦片 + 1 屏（~30 MiB）。
+    if patch_bytes > 64 * 1024 * 1024 {
+        let out_bytes = (dst_w as usize)
+            .checked_mul(dst_h as usize)?
+            .checked_mul(4)?;
+        let mut out = vec![0u8; out_bytes];
+        let crop_w = (fx1 - fx0).max(1e-3);
+        let crop_h = (fy1 - fy0).max(1e-3);
+        for (r, &ty0) in row_y.iter().enumerate() {
+            for (c, &tx0) in col_x.iter().enumerate() {
+                let Some(tile) = grid.tiles.get(r * grid.cols + c) else {
+                    continue;
+                };
+                let tx1 = tx0.saturating_add(tile.width);
+                let ty1 = ty0.saturating_add(tile.height);
+                let ov_x0 = fx0.max(f64::from(tx0));
+                let ov_x1 = fx1.min(f64::from(tx1));
+                let ov_y0 = fy0.max(f64::from(ty0));
+                let ov_y1 = fy1.min(f64::from(ty1));
+                if ov_x1 <= ov_x0 || ov_y1 <= ov_y0 {
+                    continue;
+                }
+                let dx0 = (((ov_x0 - fx0) / crop_w) * f64::from(dst_w))
+                    .floor()
+                    .clamp(0.0, f64::from(dst_w - 1)) as u32;
+                let dx1 = (((ov_x1 - fx0) / crop_w) * f64::from(dst_w))
+                    .ceil()
+                    .clamp(f64::from(dx0 + 1), f64::from(dst_w)) as u32;
+                let dy0 = (((ov_y0 - fy0) / crop_h) * f64::from(dst_h))
+                    .floor()
+                    .clamp(0.0, f64::from(dst_h - 1)) as u32;
+                let dy1 = (((ov_y1 - fy0) / crop_h) * f64::from(dst_h))
+                    .ceil()
+                    .clamp(f64::from(dy0 + 1), f64::from(dst_h)) as u32;
+                let sub_w = dx1 - dx0;
+                let sub_h = dy1 - dy0;
+                let live = tile.materialize();
+                let Some(bytes) = live.as_bytes(0) else {
+                    continue;
+                };
+                let sub_crop = (
+                    (ov_x0 - f64::from(tx0)).clamp(0.0, f64::from(tile.width)),
+                    (ov_y0 - f64::from(ty0)).clamp(0.0, f64::from(tile.height)),
+                    (ov_x1 - ov_x0).max(1e-3),
+                    (ov_y1 - ov_y0).max(1e-3),
+                );
+                if let Some(sub_img) =
+                    catmull_rom_crop_bgra(bytes, tile.width, tile.height, sub_crop, sub_w, sub_h)
+                    && let Some(sub_bytes) = sub_img.as_bytes(0)
+                {
+                    let sub_stride = (sub_w as usize) * 4;
+                    let dst_stride = (dst_w as usize) * 4;
+                    for sy in 0..(sub_h as usize) {
+                        let s_off = sy * sub_stride;
+                        let d_off = ((dy0 as usize) + sy) * dst_stride + (dx0 as usize) * 4;
+                        if s_off + sub_stride <= sub_bytes.len() && d_off + sub_stride <= out.len()
+                        {
+                            out[d_off..d_off + sub_stride]
+                                .copy_from_slice(&sub_bytes[s_off..s_off + sub_stride]);
+                        }
+                    }
+                }
+            }
+        }
+        let img = RgbaImage::from_raw(dst_w, dst_h, out)?;
+        return Some(Arc::new(RenderImage::new(smallvec![Frame::new(img)])));
+    }
+
+    let mut patch = vec![0u8; patch_bytes];
+    let patch_stride = (patch_w as usize) * 4;
+
+    for (r, &ty0) in row_y.iter().enumerate() {
+        let row_h = grid.tiles[r * grid.cols].height;
+        if ty0 >= py1 || ty0.saturating_add(row_h) <= py0 {
+            continue;
+        }
+        for (c, &tx0) in col_x.iter().enumerate() {
+            let Some(tile) = grid.tiles.get(r * grid.cols + c) else {
+                continue;
+            };
+            let tx1 = tx0.saturating_add(tile.width);
+            let ty1 = ty0.saturating_add(tile.height);
+            let ov_x0 = tx0.max(px0);
+            let ov_x1 = tx1.min(px1);
+            let ov_y0 = ty0.max(py0);
+            let ov_y1 = ty1.min(py1);
+            if ov_x0 >= ov_x1 || ov_y0 >= ov_y1 {
+                continue;
+            }
+            let live = tile.materialize();
+            let Some(bytes) = live.as_bytes(0) else {
+                continue;
+            };
+            let tile_stride = (tile.width as usize) * 4;
+            let copy_bytes = ((ov_x1 - ov_x0) as usize) * 4;
+            let src_x_off = ((ov_x0 - tx0) as usize) * 4;
+            let dst_x_off = ((ov_x0 - px0) as usize) * 4;
+            for y in ov_y0..ov_y1 {
+                let s_off = ((y - ty0) as usize) * tile_stride + src_x_off;
+                let d_off = ((y - py0) as usize) * patch_stride + dst_x_off;
+                if s_off + copy_bytes <= bytes.len() && d_off + copy_bytes <= patch.len() {
+                    patch[d_off..d_off + copy_bytes]
+                        .copy_from_slice(&bytes[s_off..s_off + copy_bytes]);
+                }
+            }
+        }
+    }
+
+    let crop = (
+        fx0 - f64::from(px0),
+        fy0 - f64::from(py0),
+        fx1 - fx0,
+        fy1 - fy0,
+    );
+    catmull_rom_crop_bgra(&patch, patch_w, patch_h, crop, dst_w, dst_h)
+}
+
 fn render_sharp_viewport_from_strips(
     strips: &ImageStrips,
     uv: (f64, f64, f64, f64),
@@ -3023,6 +3425,105 @@ fn catmull_rom_crop_bgra(
     }
     let img = RgbaImage::from_raw(dst_w, dst_h, out)?;
     Some(Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
+}
+
+/// 判断是否应为方形/大幅超清图启用 2D 压缩瓦片网格（总像素 > 36 MP 且不走 1D 超长条带切片）。
+#[inline]
+fn should_use_tile_grid(width: u32, height: u32) -> bool {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    pixels > MAX_GPU_TEXTURE_PIXELS && !should_use_strip_tiling(width, height)
+}
+
+/// 将 RGB8 图像切分为 `tile_edge × tile_edge` 2D 压缩预乘 BGRA8 瓦片网格。
+fn build_tile_grid_from_rgb(rgb: &RgbImage, tile_edge: u32) -> ImageTileGrid {
+    let full_w = rgb.width();
+    let full_h = rgb.height();
+    let edge = tile_edge.max(64);
+    let cols = full_w.div_ceil(edge) as usize;
+    let rows = full_h.div_ceil(edge) as usize;
+    let src = rgb.as_raw();
+    let src_stride = (full_w as usize) * 3;
+    let mut tiles = Vec::with_capacity(cols * rows);
+
+    for r in 0..rows {
+        let y0 = (r as u32) * edge;
+        let th = (full_h - y0).min(edge);
+        for c in 0..cols {
+            let x0 = (c as u32) * edge;
+            let tw = (full_w - x0).min(edge);
+            let mut bgra = Vec::with_capacity((tw as usize) * (th as usize) * 4);
+            for y in y0..(y0 + th) {
+                let row_start = (y as usize) * src_stride + (x0 as usize) * 3;
+                let row = &src[row_start..row_start + (tw as usize) * 3];
+                for px in row.as_chunks::<3>().0 {
+                    bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                }
+            }
+            tiles.push(ImageStrip {
+                compressed_bgra: ImageStrip::compress_bgra(&bgra),
+                width: tw,
+                height: th,
+                offset_ratio: 0.0,
+                span_ratio: 0.0,
+            });
+        }
+    }
+
+    ImageTileGrid {
+        full_width: full_w,
+        full_height: full_h,
+        tile_edge: edge,
+        cols,
+        rows,
+        tiles,
+    }
+}
+
+/// 将 RGBA8 图像切分为 `tile_edge × tile_edge` 2D 压缩预乘 BGRA8 瓦片网格。
+fn build_tile_grid_from_rgba(rgba: &RgbaImage, tile_edge: u32) -> ImageTileGrid {
+    let full_w = rgba.width();
+    let full_h = rgba.height();
+    let edge = tile_edge.max(64);
+    let cols = full_w.div_ceil(edge) as usize;
+    let rows = full_h.div_ceil(edge) as usize;
+    let src = rgba.as_raw();
+    let src_stride = (full_w as usize) * 4;
+    let mut tiles = Vec::with_capacity(cols * rows);
+
+    for r in 0..rows {
+        let y0 = (r as u32) * edge;
+        let th = (full_h - y0).min(edge);
+        for c in 0..cols {
+            let x0 = (c as u32) * edge;
+            let tw = (full_w - x0).min(edge);
+            let mut bgra = Vec::with_capacity((tw as usize) * (th as usize) * 4);
+            for y in y0..(y0 + th) {
+                let row_start = (y as usize) * src_stride + (x0 as usize) * 4;
+                let row = &src[row_start..row_start + (tw as usize) * 4];
+                for px in row.as_chunks::<4>().0 {
+                    let mut p = *px;
+                    swap_rgba_pa_to_bgra(&mut p);
+                    bgra.extend_from_slice(&p);
+                }
+            }
+            tiles.push(ImageStrip {
+                compressed_bgra: ImageStrip::compress_bgra(&bgra),
+                width: tw,
+                height: th,
+                offset_ratio: 0.0,
+                span_ratio: 0.0,
+            });
+        }
+    }
+
+    ImageTileGrid {
+        full_width: full_w,
+        full_height: full_h,
+        tile_edge: edge,
+        cols,
+        rows,
+        tiles,
+    }
 }
 
 /// 判断是否应为超长图启用分段切片渲染（单边超过 GPU `16384px` 上限且另一边在单纹理范围内、长宽比 >= 2:1）。
@@ -3921,6 +4422,7 @@ mod tests {
             format_label: "PNG".to_owned(),
             animation: None,
             strips: Some(Arc::new(strips)),
+            tile_grid: None,
             disk_tiff: None,
             #[cfg(feature = "svg")]
             svg_source: None,
@@ -4045,5 +4547,65 @@ mod tests {
         let rot_rgba = bgra_pa_to_rgba(&rot_tile, 64, 32);
         // 顺时针旋转 90° 后原左半红区移至上半幅。
         assert!(rot_rgba.get_pixel(32, 16)[0] > 200);
+    }
+
+    #[test]
+    fn tile_grid_renders_sharp_viewport_and_rotates_seamlessly() {
+        // 构造 4 象限不同颜色的 160×120 图像，按 64px 切为 3×2 瓦片网格，跨瓦片边界裁剪验证无缝拼贴。
+        let mut rgb = RgbImage::new(160, 120);
+        for (x, y, px) in rgb.enumerate_pixels_mut() {
+            *px = match (x >= 80, y >= 60) {
+                (false, false) => image::Rgb([220, 30, 30]), // 左上红
+                (true, false) => image::Rgb([30, 200, 50]),  // 右上绿
+                (false, true) => image::Rgb([30, 80, 220]),  // 左下蓝
+                (true, true) => image::Rgb([230, 210, 30]),  // 右下黄
+            };
+        }
+        let grid = build_tile_grid_from_rgb(&rgb, 64);
+        assert_eq!((grid.cols, grid.rows), (3, 2));
+
+        let overview = DecodedImage::from_rgba(
+            RgbaImage::from_pixel(16, 12, image::Rgba([0, 0, 0, 255])),
+            "PNG".to_owned(),
+        );
+        let tiled = DecodedImage {
+            render_image: overview.render_image.clone(),
+            width: 16,
+            height: 12,
+            orig_width: 160,
+            orig_height: 120,
+            is_proxy: false,
+            format_label: "PNG".to_owned(),
+            animation: None,
+            strips: None,
+            tile_grid: Some(Arc::new(grid)),
+            disk_tiff: None,
+            #[cfg(feature = "svg")]
+            svg_source: None,
+        };
+        assert!(tiled.has_hi_res_viewport_source());
+
+        // 跨中心 4 象限裁切（同时跨越瓦片边界 x=64, y=64）
+        let center = render_sharp_viewport_bgra(&tiled, (0.25, 0.25, 0.75, 0.75), 80, 60)
+            .expect("tile grid center viewport should render");
+        let rgba = bgra_pa_to_rgba(&center, 80, 60);
+        assert!(rgba.get_pixel(10, 10)[0] > 200); // 左上红
+        assert!(rgba.get_pixel(70, 10)[1] > 180); // 右上绿
+        assert!(rgba.get_pixel(10, 50)[2] > 200); // 左下蓝
+        assert!(rgba.get_pixel(70, 50)[0] > 200 && rgba.get_pixel(70, 50)[1] > 190); // 右下黄
+
+        // 顺时针旋转 90° 后，原左上红区应移至右上角
+        let rotated = tiled.rotated(Rotation::Cw90);
+        let rot_tr = render_sharp_viewport_bgra(&rotated, (0.5, 0.0, 1.0, 0.5), 60, 80)
+            .expect("rotated tile grid should render");
+        let rot_rgba = bgra_pa_to_rgba(&rot_tr, 60, 80);
+        assert!(rot_rgba.get_pixel(30, 40)[0] > 200 && rot_rgba.get_pixel(30, 40)[2] < 50);
+
+        // 水平翻转后，原左上红区应移至右上角
+        let flipped = tiled.flipped(true);
+        let flip_tr = render_sharp_viewport_bgra(&flipped, (0.5, 0.0, 1.0, 0.5), 80, 60)
+            .expect("flipped tile grid should render");
+        let flip_rgba = bgra_pa_to_rgba(&flip_tr, 80, 60);
+        assert!(flip_rgba.get_pixel(40, 30)[0] > 200 && flip_rgba.get_pixel(40, 30)[2] < 50);
     }
 }
