@@ -857,19 +857,19 @@ impl Render for ViewRsApp {
             }
 
             // 放大 > 105% 静止时调度后台 SIMD `CatmullRom` 双三次视口锐化层，消除 GPUI 2×2 双线性发虚；
-            // 对挂载磁盘随机寻址源的超大未压缩 TIFF（如 132778×5000 古籍长卷），只要显示尺寸超过底图分辨率
-            // （含 100% 1:1 与中倍放大），即按需直读磁盘原图局部像素。
+            // 对挂载高清视口源的图片（超大未压缩 TIFF / 矢量 SVG 等），只要显示尺寸超过底图分辨率
+            // 或放大 > 105%，即按需直读/矢量重绘当前屏幕可见区域。
             let mut sharp_overlay_draw: Option<(f32, f32, f32, f32, Arc<gpui::RenderImage>)> = None;
-            let has_disk_tiff = image.has_disk_tiff();
+            let has_hi_res_source = image.has_hi_res_viewport_source();
             let upscaled_from_base = frame_w * scale > image.width as f32 * 1.02
                 || frame_h * scale > image.height as f32 * 1.02;
             let want_sharp_pass = self.loading_preview.is_none()
                 && image.animation.is_none()
-                && (!image.is_proxy || has_disk_tiff)
+                && (!image.is_proxy || has_hi_res_source)
                 && self.zoom_anim.is_none()
                 && transition_raw.is_none()
                 && !self.is_dragging
-                && (self.viewport.zoom() > 1.05 || (has_disk_tiff && upscaled_from_base));
+                && (self.viewport.zoom() > 1.05 || (has_hi_res_source && upscaled_from_base));
             if want_sharp_pass {
                 let vis_l = local_left.max(0.0);
                 let vis_t = local_top.max(0.0);

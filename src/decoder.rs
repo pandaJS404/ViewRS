@@ -515,6 +515,43 @@ impl DiskTiffSource {
     }
 }
 
+/// SVG 矢量视口实时重绘源（仅保存解析后的 `usvg::Tree` 与 D4 旋转/翻转状态），
+/// 在任意放大倍数下直接按屏幕视口矢量光栅化，彻底消除位图拉伸发虚。
+#[cfg(feature = "svg")]
+#[derive(Clone)]
+pub struct SvgViewportSource {
+    tree: Arc<resvg::usvg::Tree>,
+    width: f32,
+    height: f32,
+    transform: D4Transform,
+}
+
+#[cfg(feature = "svg")]
+impl std::fmt::Debug for SvgViewportSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SvgViewportSource")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("transform", &self.transform)
+            .finish()
+    }
+}
+
+#[cfg(feature = "svg")]
+impl SvgViewportSource {
+    fn rotated(&self, dir: Rotation) -> Self {
+        let mut next = self.clone();
+        next.transform = next.transform.then_rotate(dir);
+        next
+    }
+
+    fn flipped(&self, horizontal: bool) -> Self {
+        let mut next = self.clone();
+        next.transform = next.transform.then_flip(horizontal);
+        next
+    }
+}
+
 /// 解码完成且可直接交给 GPUI 使用的单缓冲图片对象（仅常驻单份预乘 BGRA8）。
 #[derive(Clone, Debug)]
 pub struct DecodedImage {
@@ -538,6 +575,9 @@ pub struct DecodedImage {
     pub strips: Option<Arc<ImageStrips>>,
     /// 若为超大未压缩 TIFF，挂载轻量磁盘随机寻址源，缩放时按当前视口直读原图局部像素。
     pub disk_tiff: Option<Arc<DiskTiffSource>>,
+    /// 若为 SVG 矢量图，挂载矢量树以便在放大视口时实时无损矢量重绘。
+    #[cfg(feature = "svg")]
+    pub svg_source: Option<Arc<SvgViewportSource>>,
 }
 
 impl DecodedImage {
@@ -558,6 +598,8 @@ impl DecodedImage {
             animation: None,
             strips: None,
             disk_tiff: None,
+            #[cfg(feature = "svg")]
+            svg_source: None,
         }
     }
 
@@ -585,6 +627,8 @@ impl DecodedImage {
             animation: None,
             strips: None,
             disk_tiff: None,
+            #[cfg(feature = "svg")]
+            svg_source: None,
         }
     }
 
@@ -607,12 +651,18 @@ impl DecodedImage {
             animation,
             strips: None,
             disk_tiff: None,
+            #[cfg(feature = "svg")]
+            svg_source: None,
         })
     }
 
-    /// 是否挂载了支持磁盘按需高清视口直读的超大未压缩 TIFF 源。
+    /// 是否挂载了支持按视口按需高清重绘/直读的源（超大未压缩 TIFF 或矢量 SVG）。
     #[must_use]
-    pub fn has_disk_tiff(&self) -> bool {
+    pub fn has_hi_res_viewport_source(&self) -> bool {
+        #[cfg(feature = "svg")]
+        if self.svg_source.is_some() {
+            return true;
+        }
         self.disk_tiff.is_some()
     }
 
@@ -651,6 +701,8 @@ impl DecodedImage {
                     animation: Some(Arc::new(rotated_anim)),
                     strips: None,
                     disk_tiff: None,
+                    #[cfg(feature = "svg")]
+                    svg_source: None,
                 };
             }
         }
@@ -661,6 +713,11 @@ impl DecodedImage {
             .disk_tiff
             .as_ref()
             .map(|d| Arc::new(d.rotated(direction)));
+        #[cfg(feature = "svg")]
+        let svg_source = self
+            .svg_source
+            .as_ref()
+            .map(|s| Arc::new(s.rotated(direction)));
         Self {
             render_image,
             width,
@@ -672,6 +729,8 @@ impl DecodedImage {
             animation: None,
             strips,
             disk_tiff,
+            #[cfg(feature = "svg")]
+            svg_source,
         }
     }
 
@@ -692,6 +751,8 @@ impl DecodedImage {
                     animation: Some(Arc::new(flipped_anim)),
                     strips: None,
                     disk_tiff: None,
+                    #[cfg(feature = "svg")]
+                    svg_source: None,
                 };
             }
         }
@@ -705,6 +766,11 @@ impl DecodedImage {
             .disk_tiff
             .as_ref()
             .map(|d| Arc::new(d.flipped(horizontal)));
+        #[cfg(feature = "svg")]
+        let svg_source = self
+            .svg_source
+            .as_ref()
+            .map(|s| Arc::new(s.flipped(horizontal)));
         Self {
             render_image,
             width: self.width,
@@ -716,6 +782,8 @@ impl DecodedImage {
             animation: None,
             strips,
             disk_tiff,
+            #[cfg(feature = "svg")]
+            svg_source,
         }
     }
 
@@ -1668,6 +1736,8 @@ fn decode_raster_bytes(
                 animation: None,
                 strips: Some(Arc::new(strips)),
                 disk_tiff: None,
+                #[cfg(feature = "svg")]
+                svg_source: None,
             });
         }
 
@@ -1698,6 +1768,8 @@ fn decode_raster_bytes(
             animation: None,
             strips: None,
             disk_tiff: None,
+            #[cfg(feature = "svg")]
+            svg_source: None,
         });
     }
 
@@ -1729,6 +1801,8 @@ fn decode_raster_bytes(
             animation: None,
             strips: Some(Arc::new(strips)),
             disk_tiff: None,
+            #[cfg(feature = "svg")]
+            svg_source: None,
         });
     }
 
@@ -1759,6 +1833,8 @@ fn decode_raster_bytes(
         animation: None,
         strips: None,
         disk_tiff: None,
+        #[cfg(feature = "svg")]
+        svg_source: None,
     })
 }
 
@@ -1800,6 +1876,8 @@ fn finalize_scaled_rgb(
         animation: None,
         strips: None,
         disk_tiff: None,
+        #[cfg(feature = "svg")]
+        svg_source: None,
     }
 }
 
@@ -1972,6 +2050,13 @@ fn decode_svg(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, 
         }
     })?;
 
+    let svg_source = Arc::new(SvgViewportSource {
+        tree: Arc::new(tree),
+        width: orig_width as f32,
+        height: orig_height as f32,
+        transform: D4Transform::from_exif(1),
+    });
+
     let render_image = build_render_image_owned(rgba);
     Ok(DecodedImage {
         render_image,
@@ -1984,6 +2069,7 @@ fn decode_svg(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, 
         animation: None,
         strips: None,
         disk_tiff: None,
+        svg_source: Some(svg_source),
     })
 }
 
@@ -2174,6 +2260,8 @@ fn decode_avif_windows_wic_inner(
         animation: None,
         strips: None,
         disk_tiff: None,
+        #[cfg(feature = "svg")]
+        svg_source: None,
     })
 }
 
@@ -2354,6 +2442,14 @@ pub fn render_sharp_viewport_bgra(
     let dst_w = dst_w.clamp(1, 4096);
     let dst_h = dst_h.clamp(1, 4096);
 
+    #[cfg(feature = "svg")]
+    if let Some(ref svg_source) = image.svg_source
+        && let Some(tile) =
+            render_sharp_viewport_from_svg(svg_source, (u0, v0, u1, v1), dst_w, dst_h)
+    {
+        return Some(tile);
+    }
+
     if let Some(ref disk_tiff) = image.disk_tiff
         && let Some(tile) =
             render_sharp_viewport_from_disk_tiff(disk_tiff, (u0, v0, u1, v1), dst_w, dst_h)
@@ -2377,6 +2473,76 @@ pub fn render_sharp_viewport_bgra(
         (v1 - v0) * f64::from(h),
     );
     catmull_rom_crop_bgra(src_bytes, w, h, crop, dst_w, dst_h)
+}
+
+/// 按当前视口范围直接从 `usvg::Tree` 实时矢量重绘（支持 D4 旋转/翻转），
+/// 让任意尺寸 SVG 在 100%–3200% 放大下保持纯矢量锐利边缘。
+#[cfg(feature = "svg")]
+fn render_sharp_viewport_from_svg(
+    source: &SvgViewportSource,
+    uv: (f64, f64, f64, f64),
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<Arc<RenderImage>> {
+    use resvg::tiny_skia::Pixmap;
+    use resvg::usvg::Transform;
+
+    let (u0, v0, u1, v1) = uv;
+    if source.width <= 0.0 || source.height <= 0.0 {
+        return None;
+    }
+    let corners = [
+        source.transform.inverse_uv(u0, v0),
+        source.transform.inverse_uv(u1, v0),
+        source.transform.inverse_uv(u0, v1),
+        source.transform.inverse_uv(u1, v1),
+    ];
+    let ru0 = corners
+        .iter()
+        .map(|c| c.0)
+        .fold(1.0_f64, f64::min)
+        .clamp(0.0, 1.0);
+    let ru1 = corners
+        .iter()
+        .map(|c| c.0)
+        .fold(0.0_f64, f64::max)
+        .clamp(ru0, 1.0);
+    let rv0 = corners
+        .iter()
+        .map(|c| c.1)
+        .fold(1.0_f64, f64::min)
+        .clamp(0.0, 1.0);
+    let rv1 = corners
+        .iter()
+        .map(|c| c.1)
+        .fold(0.0_f64, f64::max)
+        .clamp(rv0, 1.0);
+
+    let (raw_dst_w, raw_dst_h) = if source.transform.swaps_dims() {
+        (dst_h, dst_w)
+    } else {
+        (dst_w, dst_h)
+    };
+    let mut pixmap = Pixmap::new(raw_dst_w, raw_dst_h)?;
+    let x0 = ru0 * f64::from(source.width);
+    let x1 = ru1 * f64::from(source.width);
+    let y0 = rv0 * f64::from(source.height);
+    let y1 = rv1 * f64::from(source.height);
+    let sx = f64::from(raw_dst_w) / (x1 - x0).max(1e-6);
+    let sy = f64::from(raw_dst_h) / (y1 - y0).max(1e-6);
+    let tx = -x0 * sx;
+    let ty = -y0 * sy;
+    let transform = Transform::from_row(sx as f32, 0.0, 0.0, sy as f32, tx as f32, ty as f32);
+    resvg::render(&source.tree, transform, &mut pixmap.as_mut());
+
+    // `tiny-skia` 输出已预乘 RGBA8，原地交换 R/B 即得到 GPUI 预乘 BGRA8。
+    let mut bgra = pixmap.take();
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let (disp_bgra, out_w, out_h) = source.transform.apply_to_bgra(bgra, raw_dst_w, raw_dst_h);
+    let img = RgbaImage::from_raw(out_w, out_h, disp_bgra)?;
+    Some(Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
 }
 
 /// 将单行未压缩 TIFF 原始字节片转为预乘 BGRA8 写入 `dst_row`（长度 `pixel_count * 4`）。
@@ -3756,6 +3922,8 @@ mod tests {
             animation: None,
             strips: Some(Arc::new(strips)),
             disk_tiff: None,
+            #[cfg(feature = "svg")]
+            svg_source: None,
         };
         let sharp_strip = render_sharp_viewport_bgra(&stripped, (0.0, 0.25, 1.0, 0.75), 24, 30)
             .expect("stripped CatmullRom viewport should succeed");
@@ -3846,5 +4014,36 @@ mod tests {
         assert!(decoded.height <= MAX_GPU_TEXTURE_EDGE);
         assert!(u64::from(decoded.width) * u64::from(decoded.height) <= MAX_GPU_TEXTURE_PIXELS);
         assert!(!decoded.is_proxy);
+        assert!(decoded.has_hi_res_viewport_source());
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn svg_viewport_rerasterizes_crisp_at_high_zoom_and_rotation() {
+        let dir = std::env::temp_dir().join(format!("viewrs_svg_vec_vp_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("split.svg");
+        fs::write(
+            &path,
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect x="0" y="0" width="8" height="16" fill="#dc2626"/><rect x="8" y="0" width="8" height="16" fill="#2563eb"/></svg>"##,
+        )
+        .expect("write split svg");
+
+        let decoded = decode_svg(&path, Some(DISPLAY_PROXY_MAX_EDGE)).expect("decode split svg");
+        let _ = fs::remove_dir_all(&dir);
+
+        // 800% 放大查看边界区域：矢量重绘应保持 1px 锐利跳变，无位图模糊过渡。
+        let tile = render_sharp_viewport_bgra(&decoded, (0.25, 0.25, 0.75, 0.75), 64, 64)
+            .expect("svg vector viewport should render");
+        let rgba = bgra_pa_to_rgba(&tile, 64, 64);
+        assert!(rgba.get_pixel(16, 32)[0] > 200);
+        assert!(rgba.get_pixel(48, 32)[2] > 200);
+
+        let rotated = decoded.rotated(Rotation::Cw90);
+        let rot_tile = render_sharp_viewport_bgra(&rotated, (0.0, 0.0, 1.0, 0.5), 64, 32)
+            .expect("rotated svg vector viewport should render");
+        let rot_rgba = bgra_pa_to_rgba(&rot_tile, 64, 32);
+        // 顺时针旋转 90° 后原左半红区移至上半幅。
+        assert!(rot_rgba.get_pixel(32, 16)[0] > 200);
     }
 }
