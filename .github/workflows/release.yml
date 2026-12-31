@@ -32,7 +32,7 @@ jobs:
         include:
           - os: windows-latest
             artifact: windows-x64
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             artifact: linux-x64
           - os: macos-15-intel
             artifact: macos
