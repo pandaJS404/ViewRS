@@ -4,7 +4,7 @@
 //! `svg`（`resvg`）与 `jxl`（`jxl-oxide`）通过 Cargo optional feature 独立启用。
 
 use std::fs::{self, File};
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1442,12 +1442,48 @@ fn high_res_decode_limits() -> image::Limits {
 
 /// 使用 `jpeg-decoder` 的硬件友好 DCT 缩解（1/2、1/4、1/8）快速解码超大 JPEG。
 /// 返回 `(缩解后的 RgbImage, 原始未缩放宽度, 原始未缩放高度)`。
+/// 使用 `jpeg-decoder` 的硬件友好 DCT 缩解（1/2、1/4、1/8）快速解码超大 JPEG（内存字节切片入口）。
+/// 返回 `(缩解后的 RgbImage, 原始未缩放宽度, 原始未缩放高度)`。
 fn try_decode_huge_jpeg_scaled(
     raw_bytes: &[u8],
     target_max_edge: u32,
     force: bool,
 ) -> Option<(RgbImage, u32, u32)> {
-    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(raw_bytes));
+    let mut cursor = Cursor::new(raw_bytes);
+    try_decode_huge_jpeg_scaled_reader(&mut cursor, target_max_edge, force)
+}
+
+/// 零整文件读入地通过 `BufReader<File>` 流式 DCT 缩解超大 JPEG（如 >256 MiB、416 MiB 的十亿像素扫描图）。
+/// 仅读取前 64 KiB 校验 JPEG 魔数与 EXIF 方向，再流式送入 `jpeg-decoder`，彻底避免数百 MB 整文件读入内存。
+fn try_decode_huge_jpeg_stream_file(
+    path: &Path,
+    target_max_edge: u32,
+    force: bool,
+) -> Option<(RgbImage, u32, u32, u16)> {
+    let mut file = File::open(path).ok()?;
+    let mut head = vec![0u8; 64 * 1024];
+    let n = file.read(&mut head).ok()?;
+    if n < 2 || head[0] != 0xff || head[1] != 0xd8 {
+        return None;
+    }
+    head.truncate(n);
+    let orientation = read_exif_orientation_bytes(&head).unwrap_or(1);
+    drop(head);
+
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    let (img, orig_w, orig_h) =
+        try_decode_huge_jpeg_scaled_reader(&mut reader, target_max_edge, force)?;
+    Some((img, orig_w, orig_h, orientation))
+}
+
+/// 统一的 `jpeg-decoder` DCT 缩解核心（通过 `&mut dyn Read` 避免对 `Cursor` / `BufReader` 二次单态化膨胀体积）。
+fn try_decode_huge_jpeg_scaled_reader(
+    reader: &mut dyn Read,
+    target_max_edge: u32,
+    force: bool,
+) -> Option<(RgbImage, u32, u32)> {
+    let mut decoder = jpeg_decoder::Decoder::new(reader);
     decoder.read_info().ok()?;
     let orig_info = decoder.info()?;
     let orig_w = u32::from(orig_info.width);
@@ -1676,7 +1712,37 @@ fn decode_raster(
         return Ok(decoded);
     }
 
-    // 2) 其余超巨型文件（>256 MiB 且无法走流式未压缩 TIFF 下采样）：
+    // 2) 超大 JPEG（>= 64 MiB 或超过 256 MiB 整文件阈值，如 416 MiB 29304×40986 扫描图）：
+    // 直接通过 `BufReader<File>` 流式 DCT 缩解，完全跳过整文件读入内存（仅占 256 KiB I/O 缓冲）。
+    let is_jpeg_ext = matches!(ext, "jpg" | "jpeg" | "jpe" | "jfif");
+    if let Some(limit) = proxy_max_edge
+        && (file_len > STREAM_READ_FILE_THRESHOLD_BYTES
+            || (is_jpeg_ext && file_len >= HUGE_TIFF_STREAM_FILE_BYTES))
+        && let Some((scaled_rgb, orig_raw_w, orig_raw_h, orientation)) =
+            try_decode_huge_jpeg_stream_file(
+                path,
+                limit,
+                file_len > STREAM_READ_FILE_THRESHOLD_BYTES,
+            )
+    {
+        let format_label = if ext == "jpg" {
+            "JPG".to_owned()
+        } else if is_jpeg_ext {
+            "JPEG".to_owned()
+        } else {
+            "JPG".to_owned()
+        };
+        return Ok(finalize_scaled_rgb(
+            scaled_rgb,
+            orig_raw_w,
+            orig_raw_h,
+            limit,
+            orientation,
+            format_label,
+        ));
+    }
+
+    // 3) 其余超巨型文件（>256 MiB 且无法走流式未压缩 TIFF / 流式 JPEG 缩解）：
     // 通过有界读取拒绝整文件载入，防止 OOM 与 TOCTOU 并发追加超读。
     let raw_bytes = read_file_bounded(path, STREAM_READ_FILE_THRESHOLD_BYTES, "图片")?;
     decode_raster_bytes(&raw_bytes, ext, proxy_max_edge, None, None)
@@ -4607,5 +4673,25 @@ mod tests {
             .expect("flipped tile grid should render");
         let flip_rgba = bgra_pa_to_rgba(&flip_tr, 80, 60);
         assert!(flip_rgba.get_pixel(40, 30)[0] > 200 && flip_rgba.get_pixel(40, 30)[2] < 50);
+    }
+
+    #[test]
+    fn streams_huge_jpeg_from_file_without_whole_file_read() {
+        let dir = std::env::temp_dir().join(format!("viewrs_stream_jpg_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("huge.jpg");
+
+        let img = RgbImage::from_pixel(128, 64, image::Rgb([30, 140, 220]));
+        img.save_with_format(&path, ImageFormat::Jpeg)
+            .expect("write test jpeg");
+
+        let (scaled, orig_w, orig_h, orientation) =
+            try_decode_huge_jpeg_stream_file(&path, 64, true).expect("stream jpeg decode");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!((orig_w, orig_h, orientation), (128, 64, 1));
+        assert!(scaled.width() <= 128 && scaled.height() <= 64);
+        let px = scaled.get_pixel(scaled.width() / 2, scaled.height() / 2);
+        assert!(px[2] > 180 && px[0] < 80);
     }
 }
