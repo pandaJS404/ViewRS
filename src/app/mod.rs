@@ -963,6 +963,55 @@ impl ViewRsApp {
         .detach();
     }
 
+    /// 关闭当前打开的图片/文件夹会话并回到启动拖放页，保留主窗口（`Cmd/Ctrl+W`）。
+    /// 取消全部后台加载任务并释放当前渲染纹理，避免重新打开下一组图片时产生状态残留。
+    pub(super) fn close_current_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        if self.frameless_fit_mode {
+            self.exit_frameless_fit(window, false, cx);
+        }
+        self.slideshow_active = false;
+        self.slideshow_paused = false;
+        self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.anim_generation = self.anim_generation.wrapping_add(1);
+        self.full_res_loading_gen = None;
+        self.anim_frame_idx = 0;
+
+        self.clear_active_strip_tiles(cx);
+        self.clear_sharp_viewport_tile(cx);
+        self.files.clear();
+        self.current_index = 0;
+        self.rotation_turns = 0;
+        self.current_file_sig = None;
+        self.load_error = None;
+        self.metadata = None;
+        self.show_info = false;
+        self.show_ocr_panel = false;
+        self.ocr_lines.clear();
+        self.ocr_sel_anchor = None;
+        self.ocr_sel_focus = None;
+        self.ocr_selecting = false;
+        self.ocr_source_path = None;
+        self.context_menu_pos = None;
+        self.context_menu_wallpaper_open = false;
+        self.print_selected.clear();
+        self.export_selected.clear();
+        self.print_preview_cursor = 0;
+        self.export_preview_cursor = 0;
+        self.loading_preview = None;
+        self.upgraded_from_proxy = None;
+        self.zoom_anim = None;
+        self.is_dragging = false;
+        self.chrome_visible = true;
+
+        let old = self.current_image.take();
+        self.drop_current_texture_if_replaced(old, None, cx);
+        self.flush_evicted_textures(cx);
+        cx.notify();
+    }
+
     fn apply_load_error(&mut self, err: &decoder::DecodeError, cx: &mut Context<Self>) {
         let old = self.current_image.take();
         self.upgraded_from_proxy = None;

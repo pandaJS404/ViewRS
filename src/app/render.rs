@@ -416,9 +416,17 @@ impl Render for ViewRsApp {
                     this.toggle_slideshow(w, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &CloseWindow, w, _| {
-                this.save_window_state(w);
-                w.remove_window();
+            .on_action(cx.listener(|this, _: &CloseWindow, w, cx| {
+                // 打开图片时按 Cmd/Ctrl+W 先回到启动拖放页并保留窗口；空状态再关闭窗口。
+                if !this.files.is_empty()
+                    || this.current_image.is_some()
+                    || this.load_error.is_some()
+                {
+                    this.close_current_session(w, cx);
+                } else {
+                    this.save_window_state(w);
+                    w.remove_window();
+                }
             }))
             .on_action(cx.listener(|this, _: &QuitApp, w, cx| {
                 this.save_window_state(w);
