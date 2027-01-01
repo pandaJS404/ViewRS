@@ -211,7 +211,13 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 label: TextKey::ShortcutImageInfo,
-                tokens: &[Literal("I"), Slash, Combo("{ALT}+Enter")],
+                tokens: &[
+                    Literal("I"),
+                    Slash,
+                    Combo("{SEC}+I"),
+                    Slash,
+                    Combo("{ALT}+Enter"),
+                ],
             },
             ShortcutEntry {
                 label: TextKey::CommonFilmstrip,

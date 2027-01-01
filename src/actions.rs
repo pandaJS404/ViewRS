@@ -168,6 +168,7 @@ pub fn register_keybindings(cx: &mut App) {
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-backspace", TrashImage, context),
         KeyBinding::new("i", ToggleInfo, context),
+        KeyBinding::new(sec!("i"), ToggleInfo, context),
         KeyBinding::new("alt-enter", ToggleInfo, context),
         KeyBinding::new("o", RunOcr, context),
         KeyBinding::new("t", ToggleCheckerboard, context),

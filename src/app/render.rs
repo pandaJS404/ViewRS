@@ -628,31 +628,61 @@ impl Render for ViewRsApp {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if this.has_modal_dialog()
-                    || !this.show_ocr_panel
-                    || this.settings.ocr_continuous_mode
-                {
+                if this.has_modal_dialog() {
                     return;
                 }
-                let shift = event.keystroke.modifiers.shift;
-                match event.keystroke.key.as_str() {
-                    "left" => {
-                        this.move_ocr_cursor(-1, 0, shift, cx);
-                        cx.stop_propagation();
+                if this.show_ocr_panel && !this.settings.ocr_continuous_mode {
+                    let shift = event.keystroke.modifiers.shift;
+                    match event.keystroke.key.as_str() {
+                        "left" => {
+                            this.move_ocr_cursor(-1, 0, shift, cx);
+                            cx.stop_propagation();
+                        }
+                        "right" => {
+                            this.move_ocr_cursor(1, 0, shift, cx);
+                            cx.stop_propagation();
+                        }
+                        "up" => {
+                            this.move_ocr_cursor(0, -1, shift, cx);
+                            cx.stop_propagation();
+                        }
+                        "down" => {
+                            this.move_ocr_cursor(0, 1, shift, cx);
+                            cx.stop_propagation();
+                        }
+                        _ => {}
                     }
-                    "right" => {
-                        this.move_ocr_cursor(1, 0, shift, cx);
+                    return;
+                }
+                let mods = event.keystroke.modifiers;
+                if mods.control || mods.alt || mods.platform || mods.shift {
+                    return;
+                }
+                if matches!(event.keystroke.key.as_str(), "up" | "down")
+                    && let Some(image) = this.current_image.as_ref()
+                {
+                    let (img_w, img_h) = this.image_logical_size(image);
+                    let pan_step = (this.viewport_size.1 * 0.12).clamp(48.0, 140.0);
+                    let dy = if event.keystroke.key.as_str() == "up" {
+                        pan_step
+                    } else {
+                        -pan_step
+                    };
+                    let prev_y = this.viewport.pan_y();
+                    this.viewport.pan_by_clamped(
+                        0.0,
+                        dy,
+                        img_w,
+                        img_h,
+                        this.viewport_size.0,
+                        this.viewport_size.1,
+                        false,
+                    );
+                    if (this.viewport.pan_y() - prev_y).abs() > 0.1 {
+                        this.mark_active();
                         cx.stop_propagation();
+                        cx.notify();
                     }
-                    "up" => {
-                        this.move_ocr_cursor(0, -1, shift, cx);
-                        cx.stop_propagation();
-                    }
-                    "down" => {
-                        this.move_ocr_cursor(0, 1, shift, cx);
-                        cx.stop_propagation();
-                    }
-                    _ => {}
                 }
             }))
             .on_pinch(cx.listener(Self::on_pinch))
@@ -660,6 +690,22 @@ impl Render for ViewRsApp {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| {
+                    if !this.has_modal_dialog() && this.current_image.is_some() {
+                        this.step_image(-1, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| {
+                    if !this.has_modal_dialog() && this.current_image.is_some() {
+                        this.step_image(1, cx);
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up));
