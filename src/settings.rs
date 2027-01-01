@@ -1,14 +1,18 @@
 //! ViewRS 用户偏好设置与轻量本地持久化（零外部依赖）。
 //!
-//! 配置文件保存在各平台标准用户配置目录：
+//! 配置文件默认保存在各平台标准用户配置目录：
 //! - Windows: `%APPDATA%\ViewRS\settings.ini`
 //! - macOS: `~/Library/Application Support/ViewRS/settings.ini`
 //! - Linux: `$XDG_CONFIG_HOME/viewrs/settings.ini` 或 `~/.config/viewrs/settings.ini`
+//!
+//! 便携模式：若可执行文件同级目录存在 `portable` / `portable.txt` 标记文件或已存在 `data/settings.ini`，
+//! 则优先将所有配置、缓存、锁文件与更新暂存目录放在 `<exe_dir>/data/`；若该目录不可写，则安全回退至标准配置目录。
 
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -978,6 +982,48 @@ impl AppSettings {
 static LOAD_FAILED: AtomicBool = AtomicBool::new(false);
 /// 原子保存临时文件序号，保证同进程多次保存不会互相覆盖临时文件。
 static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+/// 启动后仅探测一次便携模式与数据目录可写性，避免热路径反复访问磁盘。
+static SETTINGS_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// 若 `exe_dir` 启用了便携模式且 `<exe_dir>/data/` 可写，返回 `<exe_dir>/data/settings.ini`；
+/// 否则返回 `None` 以便安全回退至各平台标准用户配置目录。
+fn resolve_portable_settings_path(exe_dir: &Path) -> Option<PathBuf> {
+    let data_dir = exe_dir.join("data");
+    let data_settings = data_dir.join("settings.ini");
+    let marker_present =
+        exe_dir.join("portable").is_file() || exe_dir.join("portable.txt").is_file();
+    if !marker_present && !data_settings.is_file() {
+        return None;
+    }
+
+    if let Err(err) = fs::create_dir_all(&data_dir) {
+        log::warn!(
+            "便携数据目录不可创建（{}），回退至系统配置目录：{err}",
+            data_dir.display()
+        );
+        return None;
+    }
+
+    let probe = data_dir.join(format!(".viewrs-write-probe-{}", std::process::id()));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            Some(data_settings)
+        }
+        Err(err) => {
+            log::warn!(
+                "便携数据目录不可写（{}），回退至系统配置目录：{err}",
+                data_dir.display()
+            );
+            None
+        }
+    }
+}
 
 /// 解析 Linux 设置路径：忽略空值或非绝对路径的 `XDG_CONFIG_HOME`，回退到 `$HOME/.config`。
 #[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
@@ -999,9 +1045,7 @@ fn resolve_xdg_settings_path(
     })
 }
 
-/// 返回当前平台的设置文件路径。
-#[must_use]
-pub fn settings_file_path() -> Option<PathBuf> {
+fn system_settings_file_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("ViewRS").join("settings.ini"))
@@ -1023,6 +1067,22 @@ pub fn settings_file_path() -> Option<PathBuf> {
             env::var_os("HOME").as_deref(),
         )
     }
+}
+
+/// 返回当前平台的设置文件路径（便携模式下优先 `<exe_dir>/data/settings.ini`，不可写时自动回退系统配置目录）。
+#[must_use]
+pub fn settings_file_path() -> Option<PathBuf> {
+    SETTINGS_PATH
+        .get_or_init(|| {
+            if let Ok(exe) = env::current_exe()
+                && let Some(exe_dir) = exe.parent()
+                && let Some(portable) = resolve_portable_settings_path(exe_dir)
+            {
+                return Some(portable);
+            }
+            system_settings_file_path()
+        })
+        .clone()
 }
 
 /// 从指定路径读取设置，并返回 `(设置, 是否发生非 NotFound 的读取失败)`。
@@ -1345,6 +1405,54 @@ mod tests {
         assert!(failed);
         assert_eq!(settings, AppSettings::default());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn portable_settings_path_detects_markers_and_falls_back_when_unwritable() {
+        let base =
+            std::env::temp_dir().join(format!("viewrs-portable-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // 1) 无标记文件、无 data/settings.ini -> 返回 None（回退系统配置目录）
+        let plain_dir = base.join("plain");
+        fs::create_dir_all(&plain_dir).expect("mkdir plain");
+        assert!(resolve_portable_settings_path(&plain_dir).is_none());
+
+        // 2) 存在 `portable` 标记文件 -> `<exe_dir>/data/settings.ini`
+        let marker_dir = base.join("marker");
+        fs::create_dir_all(&marker_dir).expect("mkdir marker");
+        fs::write(marker_dir.join("portable"), "").expect("write marker");
+        assert_eq!(
+            resolve_portable_settings_path(&marker_dir),
+            Some(marker_dir.join("data").join("settings.ini"))
+        );
+
+        // 3) 存在 `portable.txt` 标记文件 -> `<exe_dir>/data/settings.ini`
+        let marker_txt_dir = base.join("marker_txt");
+        fs::create_dir_all(&marker_txt_dir).expect("mkdir marker_txt");
+        fs::write(marker_txt_dir.join("portable.txt"), "").expect("write marker.txt");
+        assert_eq!(
+            resolve_portable_settings_path(&marker_txt_dir),
+            Some(marker_txt_dir.join("data").join("settings.ini"))
+        );
+
+        // 4) 无标记文件，但已存在 `data/settings.ini` -> 自动进入便携模式
+        let existing_dir = base.join("existing");
+        fs::create_dir_all(existing_dir.join("data")).expect("mkdir data");
+        fs::write(existing_dir.join("data").join("settings.ini"), "").expect("write settings");
+        assert_eq!(
+            resolve_portable_settings_path(&existing_dir),
+            Some(existing_dir.join("data").join("settings.ini"))
+        );
+
+        // 5) `data` 为普通文件导致无法创建目录 -> 安全回退 None
+        let blocked_dir = base.join("blocked");
+        fs::create_dir_all(&blocked_dir).expect("mkdir blocked");
+        fs::write(blocked_dir.join("portable"), "").expect("write marker");
+        fs::write(blocked_dir.join("data"), "not a dir").expect("write blocking file");
+        assert!(resolve_portable_settings_path(&blocked_dir).is_none());
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

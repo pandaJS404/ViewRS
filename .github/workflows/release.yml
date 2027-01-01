@@ -162,8 +162,9 @@ jobs:
           $stage = "dist/$name"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-          # 1) Portable ZIP
+          # 1) Portable ZIP (include empty `portable` marker so settings/cache stay in `<exe_dir>/data/`)
           Copy-Item target/release/viewrs.exe, crates/viewrs-thumb/target/release/viewrs_thumb.dll, README.md, README.en.md, README.zh-TW.md, README.ja.md, TESTING.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md $stage
+          New-Item -ItemType File -Path (Join-Path $stage "portable") -Force | Out-Null
           Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -CompressionLevel Optimal
 
           # 2) Inno Setup EXE Installer
