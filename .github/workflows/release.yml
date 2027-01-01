@@ -338,7 +338,7 @@ jobs:
           python3 .github/scripts/build_release_notes.py "${{ github.ref_name }}" "${{ github.repository }}" release-notes.md CHANGELOG.md
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           body_path: release-notes.md
           generate_release_notes: false
