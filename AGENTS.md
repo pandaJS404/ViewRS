@@ -81,5 +81,6 @@
 - [ ] 确认 `https://dl.942159879.xyz/latest.json`（5 分钟缓存刷新后）已返回新版本 `tag_name` 与有效更新说明，且安装包与 `.sha256` 可访问。
 - [ ] 回复并关闭本版修复的 GitHub Issues（注明合入版本并提醒更新验证）。
 - [ ] **Homebrew tap（`pandaJS404/homebrew-tap` 的 `Casks/viewrs.rb`）**：若仓库 Secret `HOMEBREW_TAP_TOKEN`（仅授权 `homebrew-tap` 的 `Contents: Read and write` Fine-grained PAT）已配置，`.github/workflows/release.yml` 会在 Release 发布成功后自动更新版本号与 `arm64`/`x64` SHA-256；未配置则需手动同步。
-- [ ] 若已维护其他外部分发渠道，同步更新版本号与 SHA-256（Winget / Scoop）。
+- [ ] **Winget（`microsoft/winget-pkgs` 的 `manifests/p/pandaJS404/ViewRS/<x.y.z>/`）**：每次发版后基于 `pandaJS404/winget-pkgs` fork 新建分支 `pandaJS404.ViewRS-<x.y.z>`，通过 GitHub API（免克隆超大仓库）上传 `version` / `installer` / `locale.en-US` / `locale.zh-CN` 4 个 YAML 清单并向 `microsoft/winget-pkgs` 提交版本更新 PR（更新 `PackageVersion`、`DisplayName`、`InstallerUrl`、**大写** `InstallerSha256`、`FileExtensions` 及中英文 `ReleaseNotes` / `ReleaseNotesUrl`）。
+- [ ] **Scoop（`ScoopInstaller/Extras`）**：合并后同步检查/更新 `bucket/viewrs.json`（已配 `checkver`/`autoupdate`）。
 - [ ] 如为重要版本，按需同步社区动态（小众软件 / 开源中国 / 酷安等）。
