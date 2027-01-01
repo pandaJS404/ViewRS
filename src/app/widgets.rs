@@ -54,7 +54,7 @@ impl Render for SimpleTooltip {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let (bg, fg, border) = match self.theme {
             ThemeMode::Dark => (0x282a2c, 0xe3e3e3, 0x3c4043),
-            ThemeMode::Light => (0x1f1f1f, 0xffffff, 0x1f1f1f),
+            ThemeMode::Light => (0xffffff, 0x1f1f1f, 0xdadce0),
         };
         let near_bottom =
             f32::from(window.mouse_position().y) > f32::from(window.viewport_size().height) - 120.0;
@@ -72,6 +72,7 @@ impl Render for SimpleTooltip {
                 .bg(rgb(bg))
                 .border_1()
                 .border_color(rgb(border))
+                .shadow_md()
                 .text_xs()
                 .text_color(rgb(fg))
                 .child(self.text.clone()),
