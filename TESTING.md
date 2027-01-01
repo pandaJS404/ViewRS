@@ -59,7 +59,7 @@ Select-String -Path "src\*.rs" -Pattern "unwrap\("
 | `src/editor.rs` | - 支持可视化拖拽裁剪、翻转、旋转、基础调色、灰度、反色（均另存副本）及 8 种格式批量转换与缩放；输出路径自动防覆盖（`_2`、`_3`）。 |
 | `src/print.rs` | - 内置双栏打印预览与单作业多页批量打印（Windows `.NET PrintDocument` / macOS & Linux CUPS `lp`）；所有外部命令通过 `.env(...)` 或 `.arg(...)` 传参，零 shell 字符串拼接，严禁 `-LiteralPath`。 |
 | `src/updater.rs` | - 双源回退：优先请求 GitHub Releases，不可达或超时时自动回退至 Cloudflare 边缘缓存镜像 `https://dl.942159879.xyz/latest.json`。<br>- 强制校验 SHA-256 与受信任 `https://` 域名白名单；Windows 静默升级保留原自定义安装目录。 |
-| `src/assets.rs` | - `ICON_ENTRIES` 通过 `include_bytes!` 内嵌全部 **29** 个 Lucide 24×24 SVG 与 `("app-icon.png", include_bytes!("../assets/icon.png"))`。 |
+| `src/assets.rs` | - `ICON_ENTRIES` 通过 `include_bytes!` 内嵌全部 **36** 个 Lucide 24×24 SVG 与 `("app-icon.png", include_bytes!("../assets/icon.png"))`。 |
 | `packaging/windows/ViewRS.iss` | - 固定 `PrivilegesRequired=lowest`（**禁止**加回 `PrivilegesRequiredOverridesAllowed=dialog`），与 `ViewRS.wxs`（`InstallScope="perUser"`）保持一致，防止出现管理员/当前用户双份安装。 |
 | `build.rs` | - 仅在 `cfg(windows)` 构建时调用 `winresource` 将 `assets/icon.ico`（七帧 32-bit 透明底）嵌入 `viewrs.exe`。 |
 | `Cargo.toml` | - `gpui = "=0.3.0"` 与 `gpui_platform = "=0.3.0"` 精确锁定版本；`default = ["svg", "jxl"]`。<br>- `license = "MIT"` 与根目录 `LICENSE` 保持一致。 |
@@ -88,7 +88,8 @@ Select-String -Path "src\*.rs" -Pattern "unwrap\("
 
 - [ ] 启动打开单图或多图目录时，底部缩略图条默认**收起**（`show_filmstrip = false`），按 `G` 或点击左下角图标可正常展开/收起。
 - [ ] 顶栏与底栏所有图标按钮悬停均显示中文 Tooltip 及对应快捷键。
-- [ ] 顶栏 `1:1 / 适应窗口` 使用独立 `actual-size.svg` 图标，与最右侧 `maximize.svg` 全屏图标一眼可辨。
+- [ ] 顶栏 `1:1 / 适应窗口` 使用独立 `actual-size.svg` 图标，与最右侧 `maximize.svg` 全屏图标一眼可辨；连续点击只在 `1:1` 与适应窗口之间切换，不进入无边框贴图。
+- [ ] 工具栏「无边框贴图」独立按钮（`frameless.svg`）可进入贴图模式，`Esc` / `3` 退出；窗口过窄时按钮自动隐藏，右键菜单与快捷键 `3` 仍可用。
 - [ ] 非全屏状态下右上角窗口三键（最小化 `—` / 最大化 `□` / 关闭 `×`）在深色与浅色主题下均清晰居中，点击响应正确。
 - [ ] 空状态左上角无重复文件名/百分比，主次按钮（实心 `打开图片…` / 线框 `打开文件夹…`）层次清晰。
 - [ ] 放大后拖拽偏离中心，再连续缩小至宽高 ≤ 视口时，图片逐轴严格归零居中，不歪向一侧。

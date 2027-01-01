@@ -23,7 +23,7 @@ actions!(
         FitWindow,
         /// 1:1 实际尺寸。
         ActualSize,
-        /// 在「适应窗口 / 1:1 实际尺寸 / 无边框贴图」之间循环切换。
+        /// 在「适应窗口 / 1:1 实际尺寸」之间切换（无边框贴图模式下先退出该模式）。
         ToggleFitOrActual,
         /// 进入或退出「无边框贴图模式」（按当前窗口大小贴合图片并隐藏顶/底栏，Esc 退出）。
         ToggleFramelessFit,

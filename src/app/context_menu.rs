@@ -515,7 +515,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-frameless",
-                    "icons/pin.svg",
+                    "icons/frameless.svg",
                     frameless_label,
                     "3",
                     false,

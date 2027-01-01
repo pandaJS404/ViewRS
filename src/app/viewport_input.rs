@@ -20,6 +20,29 @@ use crate::viewer::{FitMode, Viewport};
 #[cfg(target_os = "linux")]
 const LINUX_TITLEBAR_DRAG_THRESHOLD: f32 = 3.0;
 
+/// 「1:1」切换按钮单次点击应执行的动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FitActualStep {
+    /// 已处于无边框贴图：仅退出该模式。
+    ExitFrameless,
+    /// 切换到 1:1 实际尺寸。
+    ActualSize,
+    /// 切换到适应窗口。
+    FitWindow,
+}
+
+/// 由当前视图状态决定「1:1」切换的下一步：只在「适应窗口」与「1:1」之间往返，
+/// 无边框贴图由独立按钮 / 右键菜单 / 快捷键 `3` 进入（Issue #88）。
+const fn next_fit_actual_step(mode: FitMode, frameless: bool) -> FitActualStep {
+    if frameless {
+        return FitActualStep::ExitFrameless;
+    }
+    match mode {
+        FitMode::FitWindow => FitActualStep::ActualSize,
+        FitMode::ActualSize | FitMode::Manual => FitActualStep::FitWindow,
+    }
+}
+
 impl ViewRsApp {
     /// 当用户主动放大 / 切换 1:1 且物理渲染尺寸超过 `2048px` 显示代理纹理时，
     /// 在后台异步解码高清原图（上限 16384px / 36MP）并原地无缝替换；
@@ -462,9 +485,11 @@ impl ViewRsApp {
         cx.notify();
     }
 
+    /// 在「适应窗口」与「1:1」之间切换（工具栏按钮、底栏百分比、鼠标中键共用）。
     pub(super) fn toggle_fit_actual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
-        if self.frameless_fit_mode {
+        let step = next_fit_actual_step(self.viewport.mode(), self.frameless_fit_mode);
+        if step == FitActualStep::ExitFrameless {
             self.exit_frameless_fit(window, true, cx);
             return;
         }
@@ -478,21 +503,14 @@ impl ViewRsApp {
             self.viewport.pan_y(),
         );
         let (img_w, img_h) = self.image_logical_size(image);
-        match self.viewport.mode() {
-            FitMode::ActualSize => {
-                self.enter_frameless_fit(window, cx);
-                return;
-            }
-            FitMode::Manual => {
-                self.viewport
-                    .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
-                self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
-                let locale = self.locale();
-                self.show_toast(locale.t(TextKey::CommonFitToWindow), false, cx);
-                cx.notify();
-                return;
-            }
-            FitMode::FitWindow => {}
+        if step == FitActualStep::FitWindow {
+            self.viewport
+                .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
+            self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
+            let locale = self.locale();
+            self.show_toast(locale.t(TextKey::CommonFitToWindow), false, cx);
+            cx.notify();
+            return;
         }
         self.viewport.toggle_fit_or_actual(
             img_w,
@@ -1336,4 +1354,49 @@ if (-not $ok) { throw 'SetWindowPos 调用失败' }
         return Err(format!("调整窗口位置失败：{msg}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_actual_toggle_alternates_without_entering_frameless() {
+        // 从适应窗口起连续点击「1:1」：只应在 1:1 与适应窗口之间往返（Issue #88）。
+        let mut mode = FitMode::FitWindow;
+        let mut steps = Vec::new();
+        for _ in 0..4 {
+            let step = next_fit_actual_step(mode, false);
+            mode = if step == FitActualStep::ActualSize {
+                FitMode::ActualSize
+            } else {
+                FitMode::FitWindow
+            };
+            steps.push(step);
+        }
+        assert_eq!(
+            steps,
+            [
+                FitActualStep::ActualSize,
+                FitActualStep::FitWindow,
+                FitActualStep::ActualSize,
+                FitActualStep::FitWindow,
+            ]
+        );
+    }
+
+    #[test]
+    fn fit_actual_toggle_resets_manual_zoom_and_leaves_frameless() {
+        // 手动缩放后先回到适应窗口；无边框贴图下任何缩放状态都只退出该模式。
+        assert_eq!(
+            next_fit_actual_step(FitMode::Manual, false),
+            FitActualStep::FitWindow
+        );
+        for mode in [FitMode::FitWindow, FitMode::ActualSize, FitMode::Manual] {
+            assert_eq!(
+                next_fit_actual_step(mode, true),
+                FitActualStep::ExitFrameless
+            );
+        }
+    }
 }

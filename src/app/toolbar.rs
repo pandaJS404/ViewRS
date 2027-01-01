@@ -25,6 +25,17 @@ use crate::metadata::open_map_url;
 use crate::settings::ToolbarPosition;
 use crate::viewer::{FitMode, ZOOM_STEP};
 
+/// 「无边框贴图」按钮所需的最小窗口宽度（逻辑像素）。
+///
+/// 低于该宽度时隐藏按钮（右键菜单与快捷键 `3` 仍可用），避免多出的一格按钮
+/// 挤占顶栏的窗口拖动区域（Issue #68），或挤出底栏右侧的识别文字 / 缩放控件。
+const fn frameless_button_min_width(position: ToolbarPosition) -> f32 {
+    match position {
+        ToolbarPosition::Top => 860.0,
+        ToolbarPosition::Bottom => 960.0,
+    }
+}
+
 impl ViewRsApp {
     pub(super) fn is_compact_window(&self) -> bool {
         // 必须基于真实窗口尺寸而非扣除顶/底栏后的 `viewport_size` 判定，
@@ -282,6 +293,8 @@ impl ViewRsApp {
         // 为标题栏留出宽敞的窗口拖动区域（Issue #68）。
         let compact_top_tools =
             self.window_size.0 < 820.0 && self.settings.toolbar_position == ToolbarPosition::Top;
+        let show_frameless_btn =
+            self.window_size.0 >= frameless_button_min_width(self.settings.toolbar_position);
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut bar = div()
             .flex()
@@ -356,11 +369,27 @@ impl ViewRsApp {
                 locale.t(TextKey::ToolbarCycleView),
                 theme,
                 palette,
-                self.frameless_fit_mode || self.viewport.mode() == FitMode::ActualSize,
+                self.viewport.mode() == FitMode::ActualSize,
                 cx.listener(|this, _, w, cx| {
                     this.toggle_fit_actual(w, cx);
                 }),
-            ))
+            ));
+
+        if show_frameless_btn {
+            bar = bar.child(toolbar_icon_button(
+                "frameless",
+                "icons/frameless.svg",
+                locale.t(TextKey::ToolbarFramelessFit),
+                theme,
+                palette,
+                self.frameless_fit_mode,
+                cx.listener(|this, _, w, cx| {
+                    this.toggle_frameless_fit(w, cx);
+                }),
+            ));
+        }
+
+        bar = bar
             .child(toolbar_icon_button(
                 "info",
                 "icons/info.svg",

@@ -200,7 +200,7 @@ On macOS, `Ctrl` automatically maps to `Cmd`.
 | **Zoom** | `Ctrl` + `-` (or `-`, scroll down) | Zoom out |
 | **Zoom** | `Ctrl` + `1` (or `1`) | Fit window |
 | **Zoom** | `Ctrl` + `2` (or `2`) | 1:1 actual size |
-| **Pin** | `Ctrl` + `3` (or `3`) | Frameless fit mode (`Esc` to exit) |
+| **Pin** | `Ctrl` + `3` (or `3`) | Frameless fit mode, also on its own toolbar button (`Esc` to exit) |
 | **Zoom** | Double-click image | Toggle Fit ↔ 1:1 |
 | **Rotate** | `Ctrl` + `R` (or `R`) | Rotate 90° clockwise |
 | **Rotate** | `Ctrl` + `Shift` + `R` (or `Shift` + `R`) | Rotate 90° counter-clockwise |

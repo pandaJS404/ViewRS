@@ -225,7 +225,7 @@ pub enum MiddleClickAction {
     /// 不执行操作（默认，避免误触关闭）。
     #[default]
     None,
-    /// 在适应窗口 / 1:1 实际尺寸 / 无边框贴图之间切换。
+    /// 在适应窗口 / 1:1 实际尺寸之间切换。
     ToggleFitActual,
     /// 关闭当前窗口。
     CloseWindow,

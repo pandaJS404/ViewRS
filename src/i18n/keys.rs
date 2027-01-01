@@ -131,6 +131,7 @@ pub enum TextKey {
     ToolbarRotateLeft,
     ToolbarRotateRight,
     ToolbarCycleView,
+    ToolbarFramelessFit,
     ToolbarImageInfo,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     ToolbarAlwaysOnTop,
@@ -579,6 +580,7 @@ pub const ALL: &[TextKey] = &[
     TextKey::ToolbarRotateLeft,
     TextKey::ToolbarRotateRight,
     TextKey::ToolbarCycleView,
+    TextKey::ToolbarFramelessFit,
     TextKey::ToolbarImageInfo,
     TextKey::ToolbarAlwaysOnTop,
     TextKey::ToolbarUpdateAvailable,
