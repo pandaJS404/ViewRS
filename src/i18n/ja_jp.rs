@@ -209,7 +209,7 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsEditor => Some("編集"),
         TextKey::SettingsOverwriteOriginal => Some("元画像を上書き保存"),
         TextKey::SettingsContinuousOcr => Some("連続 OCR"),
-        TextKey::SettingsContinuousOcrOffHint => Some("オフ：画像切替で終了、矢印キーで選択"),
+        TextKey::SettingsEscQuit => Some("Esc で終了"),
         TextKey::SettingsOff => Some("オフ"),
         TextKey::SettingsExtended => Some("拡張形式"),
         TextKey::SettingsUpdatesReset => Some("更新とリセット"),

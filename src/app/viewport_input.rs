@@ -643,6 +643,10 @@ impl ViewRsApp {
             cx.notify();
             return;
         }
+        if self.settings.esc_quit_app {
+            cx.quit();
+            return;
+        }
         if self.toast.is_some() {
             self.clear_toast(cx);
         }

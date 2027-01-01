@@ -539,6 +539,8 @@ pub struct AppSettings {
     pub editor_overwrite_original: bool,
     /// OCR 连续识图模式（默认 `false`：单点识图，切图自动退出，方向键移动/Shift 连续选字；`true`：切图保持识别并自动识别下一张）。
     pub ocr_continuous_mode: bool,
+    /// 按 `Esc`（无弹窗/全屏/浮层时）直接退出应用（默认关闭）。
+    pub esc_quit_app: bool,
     /// 左右切换按钮鼠标静置自动隐藏的秒数（`0` 表示常驻，`NAV_BUTTONS_OFF` 表示不显示）。
     pub nav_buttons_hide_secs: u64,
     /// 切换图片时的过渡动画模式。
@@ -596,6 +598,7 @@ impl Default for AppSettings {
             toolbar_wake_mode: ToolbarWakeMode::MouseAndKeyboard,
             editor_overwrite_original: false,
             ocr_continuous_mode: false,
+            esc_quit_app: false,
             nav_buttons_hide_secs: 3,
             transition_mode: TransitionMode::Fade,
             wheel_action: WheelAction::Zoom,
@@ -698,6 +701,7 @@ impl AppSettings {
              toolbar_wake_mode={}\n\
              editor_overwrite_original={}\n\
              ocr_continuous_mode={}\n\
+             esc_quit_app={}\n\
              nav_buttons_hide_secs={}\n\
              transition_mode={}\n\
              wheel_action={}\n\
@@ -733,6 +737,7 @@ impl AppSettings {
             self.toolbar_wake_mode.as_key(),
             self.editor_overwrite_original,
             self.ocr_continuous_mode,
+            self.esc_quit_app,
             nav_hide,
             self.transition_mode.as_key(),
             self.wheel_action.as_key(),
@@ -880,6 +885,11 @@ impl AppSettings {
                 "ocr_continuous_mode" => {
                     if let Ok(b) = val.parse::<bool>() {
                         s.ocr_continuous_mode = b;
+                    }
+                }
+                "esc_quit_app" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        s.esc_quit_app = b;
                     }
                 }
                 "nav_buttons_hide_secs" => {
@@ -1144,6 +1154,7 @@ mod tests {
             toolbar_wake_mode: ToolbarWakeMode::MouseOnly,
             editor_overwrite_original: true,
             ocr_continuous_mode: true,
+            esc_quit_app: true,
             nav_buttons_hide_secs: 5,
             transition_mode: TransitionMode::Slide,
             wheel_action: WheelAction::Navigate,

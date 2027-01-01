@@ -207,7 +207,7 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsEditor => Some("编辑"),
         TextKey::SettingsOverwriteOriginal => Some("直接覆盖原图"),
         TextKey::SettingsContinuousOcr => Some("连续识图"),
-        TextKey::SettingsContinuousOcrOffHint => Some("关闭时切图退出，方向键选字"),
+        TextKey::SettingsEscQuit => Some("Esc 快捷退出"),
         TextKey::SettingsOff => Some("关闭"),
         TextKey::SettingsExtended => Some("扩展格式"),
         TextKey::SettingsUpdatesReset => Some("更新与重置"),

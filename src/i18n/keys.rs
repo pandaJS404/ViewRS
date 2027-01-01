@@ -240,7 +240,7 @@ pub enum TextKey {
     SettingsEditor,
     SettingsOverwriteOriginal,
     SettingsContinuousOcr,
-    SettingsContinuousOcrOffHint,
+    SettingsEscQuit,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     SettingsOff,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -678,7 +678,7 @@ pub const ALL: &[TextKey] = &[
     TextKey::SettingsEditor,
     TextKey::SettingsOverwriteOriginal,
     TextKey::SettingsContinuousOcr,
-    TextKey::SettingsContinuousOcrOffHint,
+    TextKey::SettingsEscQuit,
     TextKey::SettingsOff,
     TextKey::SettingsExtended,
     TextKey::SettingsUpdatesReset,

@@ -209,9 +209,7 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsEditor => Some("Редактор"),
         TextKey::SettingsOverwriteOriginal => Some("Перезапись оригинала"),
         TextKey::SettingsContinuousOcr => Some("Непрерывное распознавание"),
-        TextKey::SettingsContinuousOcrOffHint => {
-            Some("Выкл.: выход при смене изображения, стрелки — выбор текста")
-        }
+        TextKey::SettingsEscQuit => Some("Выход по Esc"),
         TextKey::SettingsOff => Some("Выкл."),
         TextKey::SettingsExtended => Some("Расширенные форматы"),
         TextKey::SettingsUpdatesReset => Some("Обновления и сброс"),

@@ -205,7 +205,7 @@ pub const fn lookup(key: TextKey) -> &'static str {
         TextKey::SettingsEditor => "Editor",
         TextKey::SettingsOverwriteOriginal => "Overwrite Original",
         TextKey::SettingsContinuousOcr => "Continuous OCR",
-        TextKey::SettingsContinuousOcrOffHint => "Off: exit on switch, arrows select text",
+        TextKey::SettingsEscQuit => "Exit with Esc",
         TextKey::SettingsOff => "Off",
         TextKey::SettingsExtended => "Extended",
         TextKey::SettingsUpdatesReset => "Updates & Reset",

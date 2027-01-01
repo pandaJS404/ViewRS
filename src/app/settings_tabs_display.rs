@@ -1264,7 +1264,11 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.t(TextKey::SettingsFullscreenSlideshow)),
+                                                    .child(
+                                                        locale.t(
+                                                            TextKey::SettingsFullscreenSlideshow,
+                                                        ),
+                                                    ),
                                             ),
                                     )
                                     .child(switch_pill(
@@ -1329,7 +1333,10 @@ impl ViewRsApp {
                                                         .text_xs()
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(rgb(palette.text_primary))
-                                                        .child(locale.t(TextKey::SettingsSingleInstance)),
+                                                        .child(
+                                                            locale
+                                                                .t(TextKey::SettingsSingleInstance),
+                                                        ),
                                                 ),
                                         )
                                         .child(switch_pill(
@@ -1387,7 +1394,8 @@ impl ViewRsApp {
                                             .child(
                                                 div()
                                                     .id("settings-sort-dropdown-btn")
-                                                    .min_h(px(28.0)).py_0p5()
+                                                    .min_h(px(28.0))
+                                                    .py_0p5()
                                                     .w(px(120.0))
                                                     .px_3()
                                                     .rounded_md()
@@ -1551,7 +1559,9 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.t(TextKey::SettingsLoopNavigation)),
+                                                    .child(
+                                                        locale.t(TextKey::SettingsLoopNavigation),
+                                                    ),
                                             ),
                                     )
                                     .child(switch_pill(
@@ -1590,7 +1600,9 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.t(TextKey::SettingsFreeImageDrag)),
+                                                    .child(
+                                                        locale.t(TextKey::SettingsFreeImageDrag),
+                                                    ),
                                             ),
                                     )
                                     .child(switch_pill(
@@ -1655,7 +1667,8 @@ impl ViewRsApp {
                                             wheel_chips = wheel_chips.child(
                                                 div()
                                                     .id(("settings-wheel-act", i))
-                                                    .min_h(px(26.0)).py_0p5()
+                                                    .min_h(px(26.0))
+                                                    .py_0p5()
                                                     .px_2p5()
                                                     .whitespace_nowrap()
                                                     .rounded_md()
@@ -1739,7 +1752,8 @@ impl ViewRsApp {
                                             mid_chips = mid_chips.child(
                                                 div()
                                                     .id(("settings-middle-act", i))
-                                                    .min_h(px(26.0)).py_0p5()
+                                                    .min_h(px(26.0))
+                                                    .py_0p5()
                                                     .px_2p5()
                                                     .whitespace_nowrap()
                                                     .rounded_md()
@@ -1790,6 +1804,48 @@ impl ViewRsApp {
                                     .flex()
                                     .items_center()
                                     .justify_between()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2p5()
+                                            .min_w_0()
+                                            .child(
+                                                svg()
+                                                    .path("icons/x.svg")
+                                                    .size(px(15.0))
+                                                    .flex_shrink_0()
+                                                    .text_color(rgb(palette.text_muted)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .child(locale.t(TextKey::SettingsEscQuit)),
+                                            ),
+                                    )
+                                    .child(switch_pill(
+                                        "settings-esc-quit-toggle",
+                                        self.settings.esc_quit_app,
+                                        |this, _, cx| {
+                                            this.settings.esc_quit_app =
+                                                !this.settings.esc_quit_app;
+                                            this.persist_settings();
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .child(cell_divider())
+                            .child(
+                                div()
+                                    .min_h(px(48.0))
+                                    .py_2()
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
                                     .child(
                                         div()
                                             .flex()
@@ -1806,7 +1862,9 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.t(TextKey::SettingsImageOpenZoom)),
+                                                    .child(
+                                                        locale.t(TextKey::SettingsImageOpenZoom),
+                                                    ),
                                             ),
                                     )
                                     .child(open_zoom_chips),
@@ -1979,7 +2037,10 @@ impl ViewRsApp {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(palette.text_primary))
-                                                    .child(locale.t(TextKey::SettingsOverwriteOriginal)),
+                                                    .child(
+                                                        locale
+                                                            .t(TextKey::SettingsOverwriteOriginal),
+                                                    ),
                                             ),
                                     )
                                     .child(switch_pill(
@@ -1993,9 +2054,12 @@ impl ViewRsApp {
                                         },
                                     )),
                             )
-                            .child(div().h(px(1.0)).bg(rgb(palette.border_color)))
+                            .child(cell_divider())
                             .child(
                                 div()
+                                    .min_h(px(48.0))
+                                    .py_2()
+                                    .px_4()
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -2005,29 +2069,21 @@ impl ViewRsApp {
                                             .flex()
                                             .items_center()
                                             .gap_2p5()
+                                            .min_w_0()
                                             .child(
                                                 svg()
                                                     .path("icons/scan-text.svg")
                                                     .size(px(15.0))
+                                                    .flex_shrink_0()
                                                     .text_color(rgb(palette.text_muted)),
                                             )
                                             .child(
                                                 div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_0p5()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.text_primary))
                                                     .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(rgb(palette.text_primary))
-                                                            .child(locale.t(TextKey::SettingsContinuousOcr)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(rgb(palette.text_muted))
-                                                            .child(locale.t(TextKey::SettingsContinuousOcrOffHint)),
+                                                        locale.t(TextKey::SettingsContinuousOcr),
                                                     ),
                                             ),
                                     )
