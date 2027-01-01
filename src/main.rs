@@ -90,6 +90,9 @@ fn effective_work_area(
 
 const WINDOW_MIN_WIDTH: f32 = 560.0;
 const WINDOW_MIN_HEIGHT: f32 = 420.0;
+/// 底层窗口最小尺寸与无边框贴图模式保持一致，避免超长竖图/全景图被系统强行撑出大黑边。
+const FRAMELESS_MIN_WIDTH: f32 = 160.0;
+const FRAMELESS_MIN_HEIGHT: f32 = 96.0;
 
 /// 将窗口矩形收缩并平移至目标显示器的可见工作区内，防止换到小屏/低分辨率屏幕时超出显示。
 fn clamp_bounds_to_work_area(
@@ -374,7 +377,7 @@ fn main() {
             window_bounds: Some(window_bounds),
             display_id,
             app_id: Some("viewrs".to_owned()),
-            window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
+            window_min_size: Some(size(px(FRAMELESS_MIN_WIDTH), px(FRAMELESS_MIN_HEIGHT))),
             // Linux（X11 / Wayland）没有 `titlebar.appears_transparent` 这条路径，
             // 必须显式请求客户端装饰（CSD），否则窗口管理器会在应用自绘顶栏外面再套一层原生标题栏。
             // 无合成器时 gpui 会自动回退到服务端装饰。

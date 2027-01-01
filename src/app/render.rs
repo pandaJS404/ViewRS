@@ -272,6 +272,51 @@ impl Render for ViewRsApp {
                 let (img_w, img_h) = self.image_logical_size(image);
                 self.viewport
                     .on_resize(img_w, img_h, new_size.0, new_size.1);
+                if self.frameless_fit_mode
+                    && self.viewport.mode() == crate::viewer::FitMode::FitWindow
+                {
+                    let ratio_scale =
+                        (new_size.0 / img_w.max(1.0)).min(new_size.1 / img_h.max(1.0));
+                    let fit_w = (img_w * ratio_scale)
+                        .round()
+                        .clamp(160.0, new_size.0.max(160.0));
+                    let fit_h = (img_h * ratio_scale)
+                        .round()
+                        .clamp(96.0, new_size.1.max(96.0));
+                    if (new_size.0 - fit_w).abs() > 2.0 || (new_size.1 - fit_h).abs() > 2.0 {
+                        self.frameless_aspect_snap_seq =
+                            self.frameless_aspect_snap_seq.wrapping_add(1);
+                        let seq = self.frameless_aspect_snap_seq;
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(140))
+                                .await;
+                            let _ = this.update_in(cx, |app, window, cx| {
+                                if !app.frameless_fit_mode
+                                    || app.frameless_aspect_snap_seq != seq
+                                    || app.viewport.mode() != crate::viewer::FitMode::FitWindow
+                                {
+                                    return;
+                                }
+                                let Some(image) = app.current_image.as_ref() else {
+                                    return;
+                                };
+                                let (img_w, img_h) = app.image_logical_size(image);
+                                let cur = window.viewport_size();
+                                let win_w = f32::from(cur.width).max(1.0);
+                                let win_h = f32::from(cur.height).max(1.0);
+                                let s = (win_w / img_w.max(1.0)).min(win_h / img_h.max(1.0));
+                                let tw = (img_w * s).round().clamp(160.0, win_w.max(160.0));
+                                let th = (img_h * s).round().clamp(96.0, win_h.max(96.0));
+                                if (win_w - tw).abs() > 2.0 || (win_h - th).abs() > 2.0 {
+                                    app.frameless_budget_size = Some((tw, th));
+                                    app.apply_window_bounds(tw, th, false, false, window, cx);
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                }
             }
         }
         if let Some(anim) = self.zoom_anim.as_ref() {
@@ -745,22 +790,36 @@ impl Render for ViewRsApp {
                 };
 
             let scale = self.display_scale_factor.max(1.0);
-            let frame_w = draw_w * anim_scale;
-            let frame_h = draw_h * anim_scale;
             let win_size = window.viewport_size();
             let stage_w = f32::from(win_size.width).max(1.0);
             let stage_h = (f32::from(win_size.height) - top_inset - bottom_inset).max(1.0);
+            let mut frame_w = draw_w * anim_scale;
+            let mut frame_h = draw_h * anim_scale;
+            let frameless_exact_fit = self.frameless_fit_mode
+                && self.viewport.mode() == crate::viewer::FitMode::FitWindow
+                && self.zoom_anim.is_none()
+                && transition_raw.is_none()
+                && pan_x.abs() < 0.5
+                && pan_y.abs() < 0.5
+                && (stage_w - frame_w).abs() <= 4.0
+                && (stage_h - frame_h).abs() <= 4.0;
+            if frameless_exact_fit {
+                // 吸收高分屏/浮点舍入造成的 1px 缝隙，避免无边框贴图右侧/底部露出背景底色细线。
+                frame_w = stage_w;
+                frame_h = stage_h;
+            }
             let raw_left = (stage_w - frame_w) * 0.5 + pan_x + anim_dx;
             let raw_top = (stage_h - frame_h) * 0.5 + pan_y;
             // 静止态将画布左上角对齐到物理整像素边界，避免高分屏 0.5px 亚像素采样造成细线/小字发虚。
-            let (snap_dx, snap_dy) = if self.zoom_anim.is_none() && transition_raw.is_none() {
-                (
-                    ((raw_left * scale).round() - raw_left * scale) / scale,
-                    ((raw_top * scale).round() - raw_top * scale) / scale,
-                )
-            } else {
-                (0.0, 0.0)
-            };
+            let (snap_dx, snap_dy) =
+                if !frameless_exact_fit && self.zoom_anim.is_none() && transition_raw.is_none() {
+                    (
+                        ((raw_left * scale).round() - raw_left * scale) / scale,
+                        ((raw_top * scale).round() - raw_top * scale) / scale,
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
             let local_left = raw_left + snap_dx;
             let local_top = raw_top + snap_dy;
 
@@ -975,10 +1034,10 @@ impl Render for ViewRsApp {
                 .opacity(anim_opacity);
 
             if self.show_checkerboard {
-                frame = frame
-                    .bg(rgb(palette.checker_bg))
-                    .border_1()
-                    .border_color(rgb(palette.border_color));
+                frame = frame.bg(rgb(palette.checker_bg));
+                if !self.frameless_fit_mode {
+                    frame = frame.border_1().border_color(rgb(palette.border_color));
+                }
             }
 
             if let Some((sx, sy, sw, sh, sharp_tile)) = sharp_overlay_draw {

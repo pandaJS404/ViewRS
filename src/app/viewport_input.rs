@@ -205,6 +205,7 @@ impl ViewRsApp {
         }
         self.frameless_fit_mode = false;
         self.pending_frameless_resize = false;
+        self.frameless_aspect_snap_seq = self.frameless_aspect_snap_seq.wrapping_add(1);
         self.frameless_budget_size = None;
         self.zoom_anim = None;
         if let Some((prev_w, prev_h)) = self.pre_frameless_size.take() {
@@ -252,6 +253,7 @@ impl ViewRsApp {
             let scale = window.scale_factor().max(0.5);
             let target_w_phys = (target_w * scale).round().max(160.0) as i32;
             let target_h_phys = (target_h * scale).round().max(96.0) as i32;
+            let frameless_chrome = self.frameless_fit_mode;
 
             cx.spawn_in(window, async move |this, cx| {
                 if wait_for_fullscreen_exit {
@@ -286,6 +288,7 @@ impl ViewRsApp {
                             target_w_phys,
                             target_h_phys,
                             force_center,
+                            frameless_chrome,
                         )
                     })
                     .await;
@@ -1155,6 +1158,7 @@ fn restore_and_position_window_windows(
     target_client_w: i32,
     target_client_h: i32,
     force_center: bool,
+    frameless_chrome: bool,
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -1165,6 +1169,7 @@ $pidVal = [int]$env:VIEWRS_PID
 $targetClientW = [Math]::Max(160, [int]$env:VIEWRS_TARGET_W)
 $targetClientH = [Math]::Max(96, [int]$env:VIEWRS_TARGET_H)
 $forceCenter = $env:VIEWRS_FORCE_CENTER -eq '1'
+$framelessChrome = $env:VIEWRS_FRAMELESS_CHROME -eq '1'
 
 $code = @'
 using System;
@@ -1219,6 +1224,10 @@ namespace ViewRsWin {
         public static extern bool SetWindowPos(
             IntPtr hWnd, IntPtr hWndInsertAfter,
             int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        public static extern int DwmSetWindowAttribute(
+            IntPtr hwnd, int attr, ref int attrValue, int attrSize);
     }
 }
 '@
@@ -1234,6 +1243,12 @@ if ($wasZoomed) {
     [void][ViewRsWin.BoundsApi]::ShowWindow($hwnd, 9)
     Start-Sleep -Milliseconds 25
 }
+
+# Windows 11 DWM: 无边框贴图模式下隐藏 1px 系统亮边并取消圆角裁剪，退出时恢复默认。
+$cornerPref = if ($framelessChrome) { 1 } else { 0 }
+$borderColor = if ($framelessChrome) { [int]-2 } else { [int]-1 }
+try { [void][ViewRsWin.BoundsApi]::DwmSetWindowAttribute($hwnd, 33, [ref]$cornerPref, 4) } catch {}
+try { [void][ViewRsWin.BoundsApi]::DwmSetWindowAttribute($hwnd, 34, [ref]$borderColor, 4) } catch {}
 
 $mon = [ViewRsWin.BoundsApi]::MonitorFromWindow($hwnd, 2)
 $mi = New-Object ViewRsWin.MONITORINFO
@@ -1299,6 +1314,10 @@ if (-not $ok) { throw 'SetWindowPos 调用失败' }
         .env("VIEWRS_TARGET_W", target_client_w.to_string())
         .env("VIEWRS_TARGET_H", target_client_h.to_string())
         .env("VIEWRS_FORCE_CENTER", if force_center { "1" } else { "0" })
+        .env(
+            "VIEWRS_FRAMELESS_CHROME",
+            if frameless_chrome { "1" } else { "0" },
+        )
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|err| format!("窗口定位调用失败：{err}"))?;
