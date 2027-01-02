@@ -938,7 +938,7 @@ impl ViewRsApp {
             return;
         }
         self.frameless_hud_timer_active = true;
-        let timeout = Duration::from_millis(1800);
+        let timeout = Duration::from_millis(2400);
         cx.spawn(async move |this, cx| {
             loop {
                 let remaining = this
@@ -989,11 +989,23 @@ impl ViewRsApp {
 
     pub(super) fn set_frameless_window_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         if !self.frameless_fit_mode {
+            self.frameless_window_hovered = false;
             return;
         }
         if hovered {
+            self.frameless_window_hovered = true;
             self.wake_frameless_hud(cx);
         } else {
+            // 无边框切图/旋转触发窗口尺寸重排期间，系统可能派发瞬时离焦事件；
+            // 此时不立即隐藏工具栏，避免鼠标仍在窗内切图时工具栏闪没。
+            if self.pending_frameless_resize
+                || self
+                    .frameless_suppress_snap_until
+                    .is_some_and(|until| Instant::now() < until)
+            {
+                return;
+            }
+            self.frameless_window_hovered = false;
             let changed = self.frameless_hud_visible || self.frameless_hud_hovered;
             self.frameless_hud_visible = false;
             self.frameless_hud_hovered = false;
@@ -1044,9 +1056,17 @@ impl ViewRsApp {
             btn
         };
 
+        let file_title = self
+            .files
+            .get(self.current_index)
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
         let mut pill = div()
             .id("frameless-hud-pill")
             .h(px(38.0))
+            .max_w(px((win_w - 24.0).max(120.0)))
             .px_1()
             .rounded_full()
             .bg(rgb(palette.surface_bg))
@@ -1062,6 +1082,35 @@ impl ViewRsApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
+
+        if win_w >= 280.0 && !file_title.is_empty() {
+            let title_max_w = (win_w - 220.0).clamp(64.0, 240.0);
+            pill = pill
+                .child(
+                    div()
+                        .id("frameless-hud-title")
+                        .tooltip(build_tooltip(file_title.clone(), theme))
+                        .pl_2p5()
+                        .pr_1()
+                        .max_w(px(title_max_w))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.text_primary))
+                        .child(file_title),
+                )
+                .child(
+                    div()
+                        .w(px(1.0))
+                        .h(px(14.0))
+                        .mx_0p5()
+                        .flex_shrink_0()
+                        .bg(rgb(palette.border_color)),
+                );
+        }
 
         #[cfg(not(target_os = "macos"))]
         {

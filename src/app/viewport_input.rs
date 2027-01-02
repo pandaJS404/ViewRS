@@ -331,6 +331,7 @@ impl ViewRsApp {
                 self.zoom_anim = None;
                 self.frameless_hud_visible = false;
                 self.frameless_hud_hovered = false;
+                self.frameless_window_hovered = false;
                 self.frameless_hud_timer_active = false;
                 self.frameless_hud_fade.snap(0.0);
                 self.frameless_drag_press = None;
@@ -358,6 +359,7 @@ impl ViewRsApp {
                 self.frameless_opacity_pct = 100;
                 self.frameless_hud_visible = false;
                 self.frameless_hud_hovered = false;
+                self.frameless_window_hovered = false;
                 self.frameless_hud_timer_active = false;
                 self.frameless_hud_fade.snap(0.0);
                 self.frameless_drag_press = None;
@@ -406,6 +408,7 @@ impl ViewRsApp {
             self.frameless_opacity_pct = 100;
             self.frameless_hud_visible = false;
             self.frameless_hud_hovered = false;
+            self.frameless_window_hovered = false;
             self.frameless_hud_timer_active = false;
             self.frameless_hud_fade.snap(0.0);
             self.frameless_drag_press = None;

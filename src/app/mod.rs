@@ -135,6 +135,7 @@ pub struct ViewRsApp {
     frameless_opacity_pct: u8,
     frameless_hud_visible: bool,
     frameless_hud_hovered: bool,
+    frameless_window_hovered: bool,
     frameless_hud_timer_active: bool,
     frameless_hud_fade: FadeState,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -350,6 +351,7 @@ impl ViewRsApp {
             frameless_opacity_pct: 100,
             frameless_hud_visible: false,
             frameless_hud_hovered: false,
+            frameless_window_hovered: false,
             frameless_hud_timer_active: false,
             frameless_hud_fade: FadeState::new(0.0),
             frameless_drag_press: None,
@@ -1202,6 +1204,7 @@ impl ViewRsApp {
         self.pre_frameless_viewport = None;
         self.frameless_hud_visible = false;
         self.frameless_hud_hovered = false;
+        self.frameless_window_hovered = false;
         self.frameless_hud_timer_active = false;
         self.frameless_hud_fade.snap(0.0);
         self.frameless_drag_press = None;
@@ -1535,6 +1538,9 @@ impl ViewRsApp {
                 self.slideshow_last_step = Instant::now();
             }
             self.clear_toast(cx);
+            if self.frameless_fit_mode && self.frameless_window_hovered {
+                self.wake_frameless_hud(cx);
+            }
             self.load_current_image(true, Some(dir), cx);
             cx.notify();
         }
@@ -1556,6 +1562,9 @@ impl ViewRsApp {
                 self.slideshow_last_step = Instant::now();
             }
             self.clear_toast(cx);
+            if self.frameless_fit_mode && self.frameless_window_hovered {
+                self.wake_frameless_hud(cx);
+            }
             self.load_current_image(true, Some(dir), cx);
             cx.notify();
         }
