@@ -1032,19 +1032,20 @@ impl Render for ViewRsApp {
             // 放大 > 105% 静止时调度后台 SIMD `CatmullRom` 双三次视口锐化层，消除 GPUI 2×2 双线性发虚；
             // 对挂载高清视口源的图片（超大未压缩 TIFF / 矢量 SVG 等），只要显示尺寸超过底图分辨率
             // 或放大 > 105%，即按需直读/矢量重绘当前屏幕可见区域。
-            let mut sharp_overlay_draw: Option<(f32, f32, f32, f32, Arc<gpui::RenderImage>)> = None;
+            // 拖动及松手补算期间复用同图同倍率下已生成的锐化层（零额外内存），消除按下即糊的观感跳变。
+            let mut sharp_overlay_draw: Option<(f32, f32, f32, f32, Arc<gpui::RenderImage>, bool)> =
+                None;
             let has_hi_res_source = image.has_hi_res_viewport_source();
             let upscaled_from_base = frame_w * scale > image.width as f32 * 1.02
                 || frame_h * scale > image.height as f32 * 1.02;
-            let want_sharp_pass = self.loading_preview.is_none()
+            let sharp_eligible = self.loading_preview.is_none()
                 && image.animation.is_none()
                 && (!image.is_proxy || has_hi_res_source)
                 && self.zoom_anim.is_none()
                 && self.frameless_anim.is_none()
                 && transition_raw.is_none()
-                && !self.is_dragging
                 && (self.viewport.zoom() > 1.05 || (has_hi_res_source && upscaled_from_base));
-            if want_sharp_pass {
+            if sharp_eligible {
                 let vis_l = local_left.max(0.0);
                 let vis_t = local_top.max(0.0);
                 let vis_r = (local_left + frame_w).min(stage_w);
@@ -1072,21 +1073,45 @@ impl Render for ViewRsApp {
                         dst_w,
                         dst_h,
                     };
-                    if let Some((cached_key, cached_tile)) = self.sharp_viewport_tile.as_ref()
-                        && *cached_key == key
-                    {
-                        sharp_overlay_draw = Some((
-                            rel_l_phys / scale,
-                            rel_t_phys / scale,
-                            dst_w as f32 / scale,
-                            dst_h as f32 / scale,
-                            Arc::clone(cached_tile),
-                        ));
+                    let cached_exact = self
+                        .sharp_viewport_tile
+                        .as_ref()
+                        .is_some_and(|(ck, _)| *ck == key);
+                    let cached_same_scale =
+                        self.sharp_viewport_tile.as_ref().is_some_and(|(ck, _)| {
+                            ck.image_ptr == key.image_ptr
+                                && ck.rotation_turns == key.rotation_turns
+                                && ck.frame_w_phys == key.frame_w_phys
+                                && ck.frame_h_phys == key.frame_h_phys
+                        });
+                    if cached_exact {
+                        if let Some((_, cached_tile)) = self.sharp_viewport_tile.as_ref() {
+                            sharp_overlay_draw = Some((
+                                rel_l_phys / scale,
+                                rel_t_phys / scale,
+                                dst_w as f32 / scale,
+                                dst_h as f32 / scale,
+                                Arc::clone(cached_tile),
+                                true,
+                            ));
+                        }
                     } else {
-                        if let Some((_, old_tile)) = self.sharp_viewport_tile.take() {
+                        if cached_same_scale {
+                            if let Some((ck, cached_tile)) = self.sharp_viewport_tile.as_ref() {
+                                sharp_overlay_draw = Some((
+                                    ck.rel_l_phys as f32 / scale,
+                                    ck.rel_t_phys as f32 / scale,
+                                    ck.dst_w as f32 / scale,
+                                    ck.dst_h as f32 / scale,
+                                    Arc::clone(cached_tile),
+                                    false,
+                                ));
+                            }
+                        } else if let Some((_, old_tile)) = self.sharp_viewport_tile.take() {
                             cx.drop_image(old_tile, None);
                         }
-                        if self.sharp_viewport_pending != Some(key) {
+
+                        if !self.is_dragging && self.sharp_viewport_pending != Some(key) {
                             self.sharp_viewport_pending = Some(key);
                             self.sharp_viewport_gen = self.sharp_viewport_gen.wrapping_add(1);
                             let expected_gen = self.sharp_viewport_gen;
@@ -1158,7 +1183,27 @@ impl Render for ViewRsApp {
                 frame = frame.bg(rgb(palette.checker_bg));
             }
 
-            if let Some((sx, sy, sw, sh, sharp_tile)) = sharp_overlay_draw {
+            let sharp_full_cover = sharp_overlay_draw
+                .as_ref()
+                .is_some_and(|(_, _, _, _, _, full)| *full);
+            if !sharp_full_cover {
+                if render_with_strips {
+                    for (x, y, w, h, render_tile) in visible_strip_draws {
+                        frame = frame.child(
+                            div()
+                                .absolute()
+                                .left(px(x))
+                                .top(px(y))
+                                .w(px(w))
+                                .h(px(h))
+                                .child(img(render_tile).size_full()),
+                        );
+                    }
+                } else {
+                    frame = frame.child(img(active_render_image).size_full());
+                }
+            }
+            if let Some((sx, sy, sw, sh, sharp_tile, _)) = sharp_overlay_draw {
                 frame = frame.child(
                     div()
                         .absolute()
@@ -1168,20 +1213,6 @@ impl Render for ViewRsApp {
                         .h(px(sh))
                         .child(img(sharp_tile).size_full()),
                 );
-            } else if render_with_strips {
-                for (x, y, w, h, render_tile) in visible_strip_draws {
-                    frame = frame.child(
-                        div()
-                            .absolute()
-                            .left(px(x))
-                            .top(px(y))
-                            .w(px(w))
-                            .h(px(h))
-                            .child(img(render_tile).size_full()),
-                    );
-                }
-            } else {
-                frame = frame.child(img(active_render_image).size_full());
             }
 
             if self.show_checkerboard && !self.frameless_fit_mode {
