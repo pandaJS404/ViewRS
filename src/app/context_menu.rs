@@ -361,7 +361,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-ocr-join-mode",
-                    "icons/convert.svg",
+                    "icons/wrap-text.svg",
                     join_label,
                     "",
                     false,
@@ -481,7 +481,7 @@ impl ViewRsApp {
                 .child(divider())
                 .child(menu_item(
                     "ctx-flip-h",
-                    "icons/convert.svg",
+                    "icons/flip-horizontal.svg",
                     locale.t(TextKey::CommonFlipHorizontal),
                     "Shift+H",
                     false,
@@ -492,7 +492,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-flip-v",
-                    "icons/convert.svg",
+                    "icons/flip-vertical.svg",
                     locale.t(TextKey::CommonFlipVertical),
                     "Shift+V",
                     false,
@@ -515,7 +515,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-frameless",
-                    "icons/pin.svg",
+                    "icons/frameless.svg",
                     frameless_label,
                     "3",
                     false,
@@ -656,7 +656,7 @@ impl ViewRsApp {
                                 .min_w_0()
                                 .child(
                                     svg()
-                                        .path("icons/images.svg")
+                                        .path("icons/wallpaper.svg")
                                         .size(px(14.0))
                                         .text_color(rgb(palette.text_muted)),
                                 )
@@ -695,7 +695,7 @@ impl ViewRsApp {
                             .child(
                                 menu_item(
                                     "ctx-wallpaper-desktop",
-                                    "icons/images.svg",
+                                    "icons/monitor.svg",
                                     locale.t(TextKey::MenuSetDesktopWallpaper),
                                     "",
                                     false,
@@ -716,7 +716,7 @@ impl ViewRsApp {
                             .child(
                                 menu_item(
                                     "ctx-wallpaper-lock",
-                                    "icons/square.svg",
+                                    "icons/lock.svg",
                                     locale.t(TextKey::MenuSetLockScreenWallpaper),
                                     "",
                                     false,

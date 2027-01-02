@@ -258,7 +258,7 @@ impl ViewRsApp {
                                         .flex_shrink_0()
                                         .child(
                                             svg()
-                                                .path("icons/info.svg")
+                                                .path("icons/globe.svg")
                                                 .size(px(15.0))
                                                 .text_color(rgb(palette.text_muted)),
                                         )
@@ -453,7 +453,7 @@ impl ViewRsApp {
                                         .gap_2p5()
                                         .child(
                                             svg()
-                                                .path("icons/scan-text.svg")
+                                                .path("icons/type.svg")
                                                 .size(px(15.0))
                                                 .text_color(rgb(palette.text_muted)),
                                         )
@@ -521,7 +521,7 @@ impl ViewRsApp {
                                         .gap_2p5()
                                         .child(
                                             svg()
-                                                .path("icons/images.svg")
+                                                .path("icons/gallery-horizontal.svg")
                                                 .size(px(15.0))
                                                 .text_color(rgb(palette.text_muted)),
                                         )
@@ -570,7 +570,7 @@ impl ViewRsApp {
                                         .gap_2p5()
                                         .child(
                                             svg()
-                                                .path("icons/images.svg")
+                                                .path("icons/hash.svg")
                                                 .size(px(15.0))
                                                 .text_color(rgb(palette.text_muted)),
                                         )
@@ -653,7 +653,7 @@ impl ViewRsApp {
                                         .gap_2p5()
                                         .child(
                                             svg()
-                                                .path("icons/settings.svg")
+                                                .path("icons/panel-top.svg")
                                                 .size(px(15.0))
                                                 .text_color(rgb(palette.text_muted)),
                                         )
@@ -735,7 +735,7 @@ impl ViewRsApp {
                                         .gap_2p5()
                                         .child(
                                             svg()
-                                                .path("icons/maximize.svg")
+                                                .path("icons/eye.svg")
                                                 .size(px(15.0))
                                                 .text_color(rgb(palette.text_muted)),
                                         )
@@ -769,7 +769,7 @@ impl ViewRsApp {
                                         .flex_shrink_0()
                                         .child(
                                             svg()
-                                                .path("icons/keyboard.svg")
+                                                .path("icons/mouse-pointer-click.svg")
                                                 .size(px(15.0))
                                                 .text_color(rgb(palette.text_muted)),
                                         )
@@ -852,7 +852,7 @@ impl ViewRsApp {
                                         .gap_2p5()
                                         .child(
                                             svg()
-                                                .path("icons/chevron-right.svg")
+                                                .path("icons/move-horizontal.svg")
                                                 .size(px(15.0))
                                                 .text_color(rgb(palette.text_muted)),
                                         )
@@ -884,7 +884,7 @@ impl ViewRsApp {
                                         .flex_shrink_0()
                                         .child(
                                             svg()
-                                                .path("icons/square.svg")
+                                                .path("icons/app-window.svg")
                                                 .size(px(15.0))
                                                 .text_color(rgb(palette.text_muted)),
                                         )
@@ -1217,7 +1217,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/play.svg")
+                                                    .path("icons/timer.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -1322,7 +1322,7 @@ impl ViewRsApp {
                                                 .gap_2p5()
                                                 .child(
                                                     svg()
-                                                        .path("icons/square.svg")
+                                                        .path("icons/layers.svg")
                                                         .size(px(15.0))
                                                         .text_color(rgb(palette.text_muted)),
                                                 )
@@ -1367,7 +1367,7 @@ impl ViewRsApp {
                                             .flex_shrink_0()
                                             .child(
                                                 svg()
-                                                    .path("icons/images.svg")
+                                                    .path("icons/arrow-up-down.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -1548,7 +1548,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/convert.svg")
+                                                    .path("icons/repeat.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -1589,7 +1589,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/maximize.svg")
+                                                    .path("icons/move.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -1641,7 +1641,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/chevron-right.svg")
+                                                    .path("icons/mouse.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -1726,7 +1726,7 @@ impl ViewRsApp {
                                             .flex_shrink_0()
                                             .child(
                                                 svg()
-                                                    .path("icons/x.svg")
+                                                    .path("icons/circle-dot.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -1811,7 +1811,7 @@ impl ViewRsApp {
                                             .min_w_0()
                                             .child(
                                                 svg()
-                                                    .path("icons/x.svg")
+                                                    .path("icons/log-out.svg")
                                                     .size(px(15.0))
                                                     .flex_shrink_0()
                                                     .text_color(rgb(palette.text_muted)),
@@ -1898,7 +1898,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/plus.svg")
+                                                    .path("icons/expand.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -1930,7 +1930,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/plus.svg")
+                                                    .path("icons/zoom-in.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -1960,7 +1960,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/images.svg")
+                                                    .path("icons/sparkles.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -2073,7 +2073,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/crop.svg")
+                                                    .path("icons/save.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )

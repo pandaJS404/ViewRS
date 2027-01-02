@@ -753,7 +753,7 @@ impl ViewRsApp {
                     .child(nav_item(
                         "settings-tab-browsing",
                         SettingsTab::Browsing,
-                        "icons/play.svg",
+                        "icons/sliders-horizontal.svg",
                         tab_label(SettingsTab::Browsing),
                         false,
                     ))

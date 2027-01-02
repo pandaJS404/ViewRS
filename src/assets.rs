@@ -1,4 +1,4 @@
-//! 内置 SVG 图标资源（Lucide 24×24 线框风格，MIT 协议）。
+//! 内置 SVG 图标资源（Lucide 24×24 线框风格，stroke-width=1.75，MIT/ISC 协议）。
 //!
 //! 所有图标通过 `include_bytes!` 编译进可执行文件，零外部运行时路径依赖。
 
@@ -10,6 +10,14 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
     (
         "icons/actual-size.svg",
         include_bytes!("../assets/icons/actual-size.svg"),
+    ),
+    (
+        "icons/app-window.svg",
+        include_bytes!("../assets/icons/app-window.svg"),
+    ),
+    (
+        "icons/arrow-up-down.svg",
+        include_bytes!("../assets/icons/arrow-up-down.svg"),
     ),
     (
         "icons/check-square.svg",
@@ -24,6 +32,10 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/chevron-right.svg"),
     ),
     (
+        "icons/circle-dot.svg",
+        include_bytes!("../assets/icons/circle-dot.svg"),
+    ),
+    (
         "icons/convert.svg",
         include_bytes!("../assets/icons/convert.svg"),
     ),
@@ -34,21 +46,47 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/download.svg"),
     ),
     (
+        "icons/expand.svg",
+        include_bytes!("../assets/icons/expand.svg"),
+    ),
+    (
         "icons/external-link.svg",
         include_bytes!("../assets/icons/external-link.svg"),
     ),
+    ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
     (
         "icons/file-image.svg",
         include_bytes!("../assets/icons/file-image.svg"),
+    ),
+    (
+        "icons/flip-horizontal.svg",
+        include_bytes!("../assets/icons/flip-horizontal.svg"),
+    ),
+    (
+        "icons/flip-vertical.svg",
+        include_bytes!("../assets/icons/flip-vertical.svg"),
     ),
     (
         "icons/folder.svg",
         include_bytes!("../assets/icons/folder.svg"),
     ),
     (
+        "icons/frameless.svg",
+        include_bytes!("../assets/icons/frameless.svg"),
+    ),
+    (
+        "icons/gallery-horizontal.svg",
+        include_bytes!("../assets/icons/gallery-horizontal.svg"),
+    ),
+    (
+        "icons/globe.svg",
+        include_bytes!("../assets/icons/globe.svg"),
+    ),
+    (
         "icons/grid-2x2.svg",
         include_bytes!("../assets/icons/grid-2x2.svg"),
     ),
+    ("icons/hash.svg", include_bytes!("../assets/icons/hash.svg")),
     (
         "icons/images.svg",
         include_bytes!("../assets/icons/images.svg"),
@@ -57,6 +95,15 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
     (
         "icons/keyboard.svg",
         include_bytes!("../assets/icons/keyboard.svg"),
+    ),
+    (
+        "icons/layers.svg",
+        include_bytes!("../assets/icons/layers.svg"),
+    ),
+    ("icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
+    (
+        "icons/log-out.svg",
+        include_bytes!("../assets/icons/log-out.svg"),
     ),
     (
         "icons/maximize.svg",
@@ -70,7 +117,24 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         "icons/minus.svg",
         include_bytes!("../assets/icons/minus.svg"),
     ),
+    (
+        "icons/monitor.svg",
+        include_bytes!("../assets/icons/monitor.svg"),
+    ),
     ("icons/moon.svg", include_bytes!("../assets/icons/moon.svg")),
+    (
+        "icons/mouse-pointer-click.svg",
+        include_bytes!("../assets/icons/mouse-pointer-click.svg"),
+    ),
+    (
+        "icons/mouse.svg",
+        include_bytes!("../assets/icons/mouse.svg"),
+    ),
+    (
+        "icons/move-horizontal.svg",
+        include_bytes!("../assets/icons/move-horizontal.svg"),
+    ),
+    ("icons/move.svg", include_bytes!("../assets/icons/move.svg")),
     (
         "icons/panel-top.svg",
         include_bytes!("../assets/icons/panel-top.svg"),
@@ -95,6 +159,10 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/refresh-cw.svg"),
     ),
     (
+        "icons/repeat.svg",
+        include_bytes!("../assets/icons/repeat.svg"),
+    ),
+    (
         "icons/rotate-ccw.svg",
         include_bytes!("../assets/icons/rotate-ccw.svg"),
     ),
@@ -102,6 +170,7 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         "icons/rotate-cw.svg",
         include_bytes!("../assets/icons/rotate-cw.svg"),
     ),
+    ("icons/save.svg", include_bytes!("../assets/icons/save.svg")),
     (
         "icons/scan-text.svg",
         include_bytes!("../assets/icons/scan-text.svg"),
@@ -111,15 +180,40 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/settings.svg"),
     ),
     (
+        "icons/sliders-horizontal.svg",
+        include_bytes!("../assets/icons/sliders-horizontal.svg"),
+    ),
+    (
+        "icons/sparkles.svg",
+        include_bytes!("../assets/icons/sparkles.svg"),
+    ),
+    (
         "icons/square.svg",
         include_bytes!("../assets/icons/square.svg"),
     ),
     ("icons/sun.svg", include_bytes!("../assets/icons/sun.svg")),
     (
+        "icons/timer.svg",
+        include_bytes!("../assets/icons/timer.svg"),
+    ),
+    (
         "icons/trash-2.svg",
         include_bytes!("../assets/icons/trash-2.svg"),
     ),
+    ("icons/type.svg", include_bytes!("../assets/icons/type.svg")),
+    (
+        "icons/wallpaper.svg",
+        include_bytes!("../assets/icons/wallpaper.svg"),
+    ),
+    (
+        "icons/wrap-text.svg",
+        include_bytes!("../assets/icons/wrap-text.svg"),
+    ),
     ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
+    (
+        "icons/zoom-in.svg",
+        include_bytes!("../assets/icons/zoom-in.svg"),
+    ),
     ("app-icon.png", include_bytes!("../assets/icon.png")),
 ];
 
