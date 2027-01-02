@@ -208,8 +208,9 @@ impl ImageStrip {
             .saturating_mul(self.height as usize)
             .saturating_mul(4);
         let mut out = Vec::with_capacity(expected);
-        let mut decoder = flate2::read::DeflateDecoder::new(&self.compressed_bgra[..]);
-        let ok = Read::read_to_end(&mut decoder, &mut out).is_ok() && out.len() == expected;
+        let decoder = flate2::read::DeflateDecoder::new(&self.compressed_bgra[..]);
+        let mut limited = decoder.take((expected as u64).saturating_add(1));
+        let ok = Read::read_to_end(&mut limited, &mut out).is_ok() && out.len() == expected;
         let img = if ok {
             RgbaImage::from_raw(self.width, self.height, out)
         } else {
@@ -1577,7 +1578,13 @@ fn try_decode_huge_jpeg_scaled_reader(
 
     let req_w_u16 = u16::try_from(req_w.max(1)).unwrap_or(u16::MAX);
     let req_h_u16 = u16::try_from(req_h.max(1)).unwrap_or(u16::MAX);
-    let _ = decoder.scale(req_w_u16, req_h_u16);
+    let (est_sw, est_sh) = match decoder.scale(req_w_u16, req_h_u16) {
+        Ok((sw, sh)) => (u32::from(sw), u32::from(sh)),
+        Err(_) => (orig_w, orig_h),
+    };
+    if u64::from(est_sw).saturating_mul(u64::from(est_sh)) > MAX_RASTER_DECODE_PIXELS {
+        return None;
+    }
 
     let pixels = decoder.decode().ok()?;
     let scaled_info = decoder.info()?;
@@ -1691,9 +1698,10 @@ fn try_decode_ico_embedded_png(raw_bytes: &[u8]) -> Option<DynamicImage> {
     }
 
     let (_, _, png_slice) = best?;
-    let mut reader = image::ImageReader::with_format(Cursor::new(png_slice), ImageFormat::Png);
-    reader.limits(high_res_decode_limits());
-    reader.decode().ok()
+    let reader = image::ImageReader::with_format(Cursor::new(png_slice), ImageFormat::Png);
+    decode_reader_with_guard_and_icc(reader, png_slice.len())
+        .ok()
+        .map(|(img, _)| img)
 }
 
 /// 非流式光栅解码的硬像素上限（3 亿像素：放行 `1080×262144` 超长截图与 1.2 亿像素航拍，
@@ -2011,13 +2019,16 @@ fn decode_raster_bytes(
         // 绕过单张 GPU 纹理 16384px 硬件上限，保持 100% 物理像素级锐利（如 `800×64000` / `800×128000`）。
         if proxy_max_edge == Some(MAX_GPU_TEXTURE_EDGE) && should_use_strip_tiling(raw_w, raw_h) {
             let (dst_w, dst_h) = fit_strip_dimensions(raw_w, raw_h);
-            let work_rgb = if dst_w < raw_w || dst_h < raw_h {
+            let mut work_rgb = if dst_w < raw_w || dst_h < raw_h {
                 let resized = simd_resize_rgb(&rgb, dst_w, dst_h);
                 drop(rgb);
                 resized
             } else {
                 rgb
             };
+            if let Some(ref icc) = icc_transform {
+                icc.apply_rgb_inplace(work_rgb.as_mut());
+            }
             let oriented = apply_exif_orientation_rgb(work_rgb, orientation);
             let (ov_w, ov_h) = fit_strip_overview_dimensions(oriented.width(), oriented.height());
             let overview_rgb = simd_resize_rgb(&oriented, ov_w, ov_h);
@@ -2044,13 +2055,16 @@ fn decode_raster_bytes(
 
         if proxy_max_edge == Some(MAX_GPU_TEXTURE_EDGE) && should_use_tile_grid(raw_w, raw_h) {
             let (dst_w, dst_h) = fit_strip_dimensions(raw_w, raw_h);
-            let work_rgb = if dst_w < raw_w || dst_h < raw_h {
+            let mut work_rgb = if dst_w < raw_w || dst_h < raw_h {
                 let resized = simd_resize_rgb(&rgb, dst_w, dst_h);
                 drop(rgb);
                 resized
             } else {
                 rgb
             };
+            if let Some(ref icc) = icc_transform {
+                icc.apply_rgb_inplace(work_rgb.as_mut());
+            }
             let oriented = apply_exif_orientation_rgb(work_rgb, orientation);
             let (ov_w, ov_h) = fit_strip_overview_dimensions(oriented.width(), oriented.height());
             let overview_rgb = simd_resize_rgb(&oriented, ov_w, ov_h);
@@ -2115,13 +2129,16 @@ fn decode_raster_bytes(
     let rgba = decoded.into_rgba8();
     if proxy_max_edge == Some(MAX_GPU_TEXTURE_EDGE) && should_use_strip_tiling(raw_w, raw_h) {
         let (dst_w, dst_h) = fit_strip_dimensions(raw_w, raw_h);
-        let work_rgba = if dst_w < raw_w || dst_h < raw_h {
+        let mut work_rgba = if dst_w < raw_w || dst_h < raw_h {
             let resized = simd_resize_rgba(&rgba, dst_w, dst_h);
             drop(rgba);
             resized
         } else {
             rgba
         };
+        if let Some(ref icc) = icc_transform {
+            icc.apply_rgba_inplace(work_rgba.as_mut());
+        }
         let oriented = apply_exif_orientation_rgba(work_rgba, orientation);
         let (ov_w, ov_h) = fit_strip_overview_dimensions(oriented.width(), oriented.height());
         let overview_rgba = simd_resize_rgba(&oriented, ov_w, ov_h);
@@ -2147,13 +2164,16 @@ fn decode_raster_bytes(
 
     if proxy_max_edge == Some(MAX_GPU_TEXTURE_EDGE) && should_use_tile_grid(raw_w, raw_h) {
         let (dst_w, dst_h) = fit_strip_dimensions(raw_w, raw_h);
-        let work_rgba = if dst_w < raw_w || dst_h < raw_h {
+        let mut work_rgba = if dst_w < raw_w || dst_h < raw_h {
             let resized = simd_resize_rgba(&rgba, dst_w, dst_h);
             drop(rgba);
             resized
         } else {
             rgba
         };
+        if let Some(ref icc) = icc_transform {
+            icc.apply_rgba_inplace(work_rgba.as_mut());
+        }
         let oriented = apply_exif_orientation_rgba(work_rgba, orientation);
         let (ov_w, ov_h) = fit_strip_overview_dimensions(oriented.width(), oriented.height());
         let overview_rgba = simd_resize_rgba(&oriented, ov_w, ov_h);
@@ -2290,8 +2310,25 @@ fn finalize_scaled_rgb(
     }
 }
 
+/// 校验动图画布尺寸是否处于安全内存与 GPU 纹理边界内，防止畸形超大动图绕过压缩炸弹防护。
+fn anim_canvas_within_budget(w: u32, h: u32, raw_len: usize) -> bool {
+    if w == 0 || h == 0 || w > MAX_GPU_TEXTURE_EDGE || h > MAX_GPU_TEXTURE_EDGE {
+        return false;
+    }
+    if check_raster_bomb_guard(w, h, raw_len).is_err() {
+        return false;
+    }
+    let frame_bytes = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
+    frame_bytes <= (MAX_ANIM_BYTES as u64) / 2
+}
+
 fn try_decode_gif_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
-    let decoder = GifDecoder::new(Cursor::new(raw_bytes)).ok()?;
+    let mut decoder = GifDecoder::new(Cursor::new(raw_bytes)).ok()?;
+    let (w, h) = decoder.dimensions();
+    if !anim_canvas_within_budget(w, h, raw_bytes.len()) {
+        return None;
+    }
+    let _ = decoder.set_limits(high_res_decode_limits());
     let frames = collect_animation_frames(decoder.into_frames());
     if frames.len() < 2 {
         return None;
@@ -2300,10 +2337,15 @@ fn try_decode_gif_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
 }
 
 fn try_decode_webp_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
-    let decoder = WebPDecoder::new(Cursor::new(raw_bytes)).ok()?;
+    let mut decoder = WebPDecoder::new(Cursor::new(raw_bytes)).ok()?;
     if !decoder.has_animation() {
         return None;
     }
+    let (w, h) = decoder.dimensions();
+    if !anim_canvas_within_budget(w, h, raw_bytes.len()) {
+        return None;
+    }
+    let _ = decoder.set_limits(high_res_decode_limits());
     let frames = collect_animation_frames(decoder.into_frames());
     if frames.len() < 2 {
         return None;
@@ -2312,10 +2354,15 @@ fn try_decode_webp_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
 }
 
 fn try_decode_apng_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
-    let decoder = PngDecoder::new(Cursor::new(raw_bytes)).ok()?;
+    let mut decoder = PngDecoder::new(Cursor::new(raw_bytes)).ok()?;
     if !decoder.is_apng().ok()? {
         return None;
     }
+    let (w, h) = decoder.dimensions();
+    if !anim_canvas_within_budget(w, h, raw_bytes.len()) {
+        return None;
+    }
+    let _ = decoder.set_limits(high_res_decode_limits());
     let apng = decoder.apng().ok()?;
     let frames = collect_animation_frames(apng.into_frames());
     if frames.len() < 2 {
@@ -2348,7 +2395,7 @@ fn collect_animation_frames(frames_iter: image::Frames<'_>) -> Vec<AnimationFram
         let frame_bytes = (width as usize)
             .saturating_mul(height as usize)
             .saturating_mul(4);
-        if !frames.is_empty() && total_bytes.saturating_add(frame_bytes) > MAX_ANIM_BYTES {
+        if total_bytes.saturating_add(frame_bytes) > MAX_ANIM_BYTES {
             break;
         }
         total_bytes = total_bytes.saturating_add(frame_bytes);
@@ -2412,12 +2459,33 @@ fn svg_system_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
     Arc::new(db)
 }
 
+/// 对 `.svgz`（gzip 压缩 SVG）执行有界预解压，防止几百 KB 压缩炸弹在 `usvg` 内膨胀为数 GB XML。
+#[cfg(any(feature = "svg", test))]
+fn decompress_svgz_bounded(raw: &[u8], max_bytes: u64) -> Result<Vec<u8>, DecodeError> {
+    let decoder = flate2::read::GzDecoder::new(raw);
+    let mut out = Vec::new();
+    let limit = max_bytes.saturating_add(1);
+    decoder.take(limit).read_to_end(&mut out)?;
+    if (out.len() as u64) > max_bytes {
+        return Err(DecodeError::Io(std::io::Error::other(format!(
+            "SVGZ 解压后体积超过安全上限（{:.0} MiB），已拦截防内存溢出",
+            max_bytes as f64 / (1024.0 * 1024.0)
+        ))));
+    }
+    Ok(out)
+}
+
 #[cfg(feature = "svg")]
 fn decode_svg(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, DecodeError> {
     use resvg::tiny_skia::Pixmap;
     use resvg::usvg::{Options, Transform, Tree};
 
-    let svg_data = read_file_bounded(path, MAX_SVG_FILE_BYTES, "SVG ")?;
+    let raw_svg = read_file_bounded(path, MAX_SVG_FILE_BYTES, "SVG ")?;
+    let svg_data = if raw_svg.starts_with(&[0x1f, 0x8b]) {
+        decompress_svgz_bounded(&raw_svg, MAX_SVG_FILE_BYTES)?
+    } else {
+        raw_svg
+    };
     let fontdb = if svg_needs_system_fonts(&svg_data) {
         svg_system_fontdb()
     } else {
@@ -2618,6 +2686,7 @@ fn decode_avif_windows_wic_inner(
         .or_else(|_| decoder.PixelHeight())
         .map_err(|e| format!("读取 AVIF 高度失败：{e}"))?
         .max(1);
+    check_raster_bomb_guard(orig_width, orig_height, raw_bytes.len()).map_err(|e| e.to_string())?;
 
     let (dst_w, dst_h, is_proxy) = match proxy_max_edge {
         Some(limit) => {
@@ -2695,16 +2764,24 @@ fn decode_avif_macos_imageio(
     path: &Path,
     proxy_max_edge: Option<u32>,
 ) -> Result<DecodedImage, String> {
+    use std::os::unix::fs::DirBuilderExt;
     use std::process::Command;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    let temp_path = std::env::temp_dir().join(format!(
-        "viewrs_avif_{}_{}.png",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
+    static AVIF_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = AVIF_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_dir =
+        std::env::temp_dir().join(format!("viewrs-avif-{}-{nanos}-{seq}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder
+        .create(&temp_dir)
+        .map_err(|e| format!("创建 AVIF 临时目录失败：{e}"))?;
+    let temp_path = temp_dir.join("decoded.png");
 
     const SWIFT_SCRIPT: &str = r#"
 import Foundation
@@ -2729,10 +2806,13 @@ try png.write(to: URL(fileURLWithPath: dst))
     let output = Command::new("/usr/bin/swift")
         .args(["-e", SWIFT_SCRIPT, src_str, dst_str])
         .output()
-        .map_err(|e| format!("调用 macOS ImageIO 解码 AVIF 失败：{e}"))?;
+        .map_err(|e| {
+            let _ = fs::remove_dir_all(&temp_dir);
+            format!("调用 macOS ImageIO 解码 AVIF 失败：{e}")
+        })?;
 
     if !output.status.success() {
-        let _ = fs::remove_file(&temp_path);
+        let _ = fs::remove_dir_all(&temp_dir);
         return Err("macOS ImageIO 无法解码该 AVIF 文件（需要 macOS 13+）".to_owned());
     }
 
@@ -2740,7 +2820,7 @@ try png.write(to: URL(fileURLWithPath: dst))
         d.format_label = "AVIF".to_owned();
         d
     });
-    let _ = fs::remove_file(&temp_path);
+    let _ = fs::remove_dir_all(&temp_dir);
     res.map_err(|e| e.to_string())
 }
 
@@ -5049,5 +5129,39 @@ mod tests {
             rss_after_idle,
             evicted_total
         );
+    }
+
+    #[test]
+    fn anim_canvas_within_budget_blocks_bombs_and_oversized_frames() {
+        assert!(!anim_canvas_within_budget(0, 100, 1024));
+        assert!(!anim_canvas_within_budget(100, 0, 1024));
+        assert!(!anim_canvas_within_budget(20_000, 20_000, 8 * 1024));
+        assert!(!anim_canvas_within_budget(16_385, 100, 8 * 1024));
+        // 5000×5000×4 = 100 MiB > MAX_ANIM_BYTES / 2 (64 MiB)
+        assert!(!anim_canvas_within_budget(5_000, 5_000, 1024 * 1024));
+        // 常规 1080p 动图放行
+        assert!(anim_canvas_within_budget(1920, 1080, 512 * 1024));
+    }
+
+    #[test]
+    fn decompress_svgz_bounded_rejects_gzip_bomb_and_accepts_valid() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+
+        let valid_svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'/>";
+        let mut gz_ok = GzEncoder::new(Vec::new(), Compression::fast());
+        gz_ok.write_all(valid_svg).expect("write valid svgz");
+        let compressed_ok = gz_ok.finish().expect("finish valid svgz");
+        let out = decompress_svgz_bounded(&compressed_ok, 1024).expect("valid svgz passes");
+        assert_eq!(out, valid_svg);
+
+        // 构造解压后 16 KiB 但压缩态仅数百字节的 gzip 炸弹，配 1 KiB 上限应被拦截。
+        let bomb_payload = vec![b' '; 16 * 1024];
+        let mut gz_bomb = GzEncoder::new(Vec::new(), Compression::best());
+        gz_bomb.write_all(&bomb_payload).expect("write bomb");
+        let compressed_bomb = gz_bomb.finish().expect("finish bomb");
+        assert!(compressed_bomb.len() < 1024);
+        assert!(decompress_svgz_bounded(&compressed_bomb, 1024).is_err());
     }
 }

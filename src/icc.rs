@@ -23,13 +23,16 @@ pub struct RgbIccTransform {
     matrix: [f32; 9],
 }
 
+/// 允许解析的 ICC 配置文件最大字节数（4 MiB，正常 RGB Matrix-TRC 仅数百字节至数 KB）。
+const MAX_ICC_BYTES: usize = 4 * 1024 * 1024;
+
 impl RgbIccTransform {
     /// 解析嵌入式 ICC 配置文件字节流并构建到 sRGB 的快速变换器。
     ///
     /// - 非 RGB/XYZ Matrix-TRC 配置、畸形数据或已经等价于标准 sRGB 的配置返回 `None`（零开销跳过）。
     #[must_use]
     pub fn from_icc_bytes(data: &[u8]) -> Option<Self> {
-        if data.len() < 132 {
+        if data.len() < 132 || data.len() > MAX_ICC_BYTES {
             return None;
         }
         // 校验 ICC 魔数 `acsp`、输入色彩空间 `RGB ` 与连接空间 `XYZ `。
@@ -137,9 +140,9 @@ impl RgbIccTransform {
             let sr = (m[0] * lr + m[1] * lg + m[2] * lb).clamp(0.0, 1.0);
             let sg = (m[3] * lr + m[4] * lg + m[5] * lb).clamp(0.0, 1.0);
             let sb = (m[6] * lr + m[7] * lg + m[8] * lb).clamp(0.0, 1.0);
-            px[0] = enc[(sr * 4095.0 + 0.5) as usize];
-            px[1] = enc[(sg * 4095.0 + 0.5) as usize];
-            px[2] = enc[(sb * 4095.0 + 0.5) as usize];
+            px[0] = enc[((sr * 4095.0 + 0.5) as usize).min(4095)];
+            px[1] = enc[((sg * 4095.0 + 0.5) as usize).min(4095)];
+            px[2] = enc[((sb * 4095.0 + 0.5) as usize).min(4095)];
         }
     }
 
@@ -157,9 +160,9 @@ impl RgbIccTransform {
             let sr = (m[0] * lr + m[1] * lg + m[2] * lb).clamp(0.0, 1.0);
             let sg = (m[3] * lr + m[4] * lg + m[5] * lb).clamp(0.0, 1.0);
             let sb = (m[6] * lr + m[7] * lg + m[8] * lb).clamp(0.0, 1.0);
-            px[0] = enc[(sr * 4095.0 + 0.5) as usize];
-            px[1] = enc[(sg * 4095.0 + 0.5) as usize];
-            px[2] = enc[(sb * 4095.0 + 0.5) as usize];
+            px[0] = enc[((sr * 4095.0 + 0.5) as usize).min(4095)];
+            px[1] = enc[((sg * 4095.0 + 0.5) as usize).min(4095)];
+            px[2] = enc[((sb * 4095.0 + 0.5) as usize).min(4095)];
         }
     }
 }
@@ -202,7 +205,11 @@ fn parse_trc_lut(tag: &[u8]) -> Option<[f32; 256]> {
                 let gamma = f64::from(u16::from_be_bytes([tag[12], tag[13]])) / 256.0;
                 for (i, slot) in lut.iter_mut().enumerate() {
                     let x = i as f64 / 255.0;
-                    *slot = x.powf(gamma).clamp(0.0, 1.0) as f32;
+                    let y = x.powf(gamma);
+                    if !y.is_finite() {
+                        return None;
+                    }
+                    *slot = y.clamp(0.0, 1.0) as f32;
                 }
                 return Some(lut);
             }
@@ -288,6 +295,9 @@ fn parse_trc_lut(tag: &[u8]) -> Option<[f32; 256]> {
                     }
                     _ => x,
                 };
+                if !y.is_finite() {
+                    return None;
+                }
                 *slot = y.clamp(0.0, 1.0) as f32;
             }
             Some(lut)
@@ -409,5 +419,8 @@ mod tests {
     fn malformed_icc_returns_none_safely() {
         assert!(RgbIccTransform::from_icc_bytes(&[]).is_none());
         assert!(RgbIccTransform::from_icc_bytes(&[0xff; 200]).is_none());
+        // 超出 MAX_ICC_BYTES（4 MiB）直接拒收
+        let oversized = vec![0u8; MAX_ICC_BYTES + 1];
+        assert!(RgbIccTransform::from_icc_bytes(&oversized).is_none());
     }
 }
