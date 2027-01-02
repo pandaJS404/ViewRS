@@ -82,7 +82,7 @@ jxl-oxide = { version = "0.12", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # Windows 10/11 原生 WinRT OCR 与进程内窗口定位/DWM 边框控制
-windows = { version = "0.62.2", default-features = false, features = [
+windows = { version = "0.101.0", default-features = false, features = [
     "Foundation",
     "Foundation_Collections",
     "Globalization",
