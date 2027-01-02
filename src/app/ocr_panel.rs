@@ -804,8 +804,9 @@ impl ViewRsApp {
                 let last_g = &line.glyphs[c1 - 1];
                 let pad_y = 2.5_f32;
                 let (piv_x, piv_y) = line_rotation_pivot_px(line, safe_w, safe_h);
-                let left = (first_g.x * safe_w).clamp(0.0, safe_w);
-                let right = ((last_g.x + last_g.w) * safe_w).clamp(left + 2.0, safe_w);
+                let left = (first_g.x * safe_w).clamp(0.0, (safe_w - 2.0).max(0.0));
+                let right =
+                    ((last_g.x + last_g.w) * safe_w).clamp((left + 2.0).min(safe_w), safe_w);
                 let top = line.y * safe_h - pad_y;
                 let bottom = (line.y + line.h) * safe_h + pad_y;
                 let angle_rad = line.angle_deg.to_radians();

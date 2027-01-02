@@ -15,6 +15,19 @@ use super::theme::{ThemeMode, ThemePalette};
 use super::{ViewRsApp, shift_selection_after_remove};
 use crate::i18n::TextKey;
 
+/// 重命名文件名主干最大允许字符数（匹配 NTFS/APFS/ext4 单段 255 字节/字符常见上限并留出扩展名余量）。
+const MAX_RENAME_STEM_CHARS: usize = 240;
+
+fn truncate_to_max_chars(s: &str, max_chars: usize) -> &str {
+    if max_chars == 0 {
+        return "";
+    }
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &s[..byte_idx],
+        None => s,
+    }
+}
+
 impl ViewRsApp {
     pub(super) fn trash_current(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
@@ -229,9 +242,8 @@ impl ViewRsApp {
     }
 
     fn rename_selection(&self) -> Range<usize> {
-        let len = self.rename_stem.len();
-        let anchor = self.rename_anchor.min(len);
-        let cursor = self.rename_cursor.min(len);
+        let anchor = clamp_to_char_boundary(&self.rename_stem, self.rename_anchor);
+        let cursor = clamp_to_char_boundary(&self.rename_stem, self.rename_cursor);
         anchor.min(cursor)..anchor.max(cursor)
     }
 
@@ -251,7 +263,7 @@ impl ViewRsApp {
     }
 
     fn rename_move_cursor(&mut self, new_cursor: usize, keep_anchor: bool) {
-        let clamped = new_cursor.min(self.rename_stem.len());
+        let clamped = clamp_to_char_boundary(&self.rename_stem, new_cursor);
         self.rename_cursor = clamped;
         if !keep_anchor {
             self.rename_anchor = clamped;
@@ -446,9 +458,14 @@ impl ViewRsApp {
 
     fn rename_insert_text(&mut self, text: &str) {
         self.rename_delete_selection();
-        let pos = self.rename_cursor.min(self.rename_stem.len());
-        self.rename_stem.insert_str(pos, text);
-        self.rename_cursor = pos + text.len();
+        let remaining = MAX_RENAME_STEM_CHARS.saturating_sub(self.rename_stem.chars().count());
+        let clipped = truncate_to_max_chars(text, remaining);
+        if clipped.is_empty() {
+            return;
+        }
+        let pos = clamp_to_char_boundary(&self.rename_stem, self.rename_cursor);
+        self.rename_stem.insert_str(pos, clipped);
+        self.rename_cursor = pos + clipped.len();
         self.rename_anchor = self.rename_cursor;
         self.rename_error = None;
     }
@@ -919,7 +936,7 @@ fn clamp_to_char_boundary(s: &str, byte_idx: usize) -> usize {
 }
 
 fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
-    let clamped = byte_idx.min(s.len());
+    let clamped = clamp_to_char_boundary(s, byte_idx);
     s[..clamped]
         .char_indices()
         .next_back()
@@ -927,7 +944,7 @@ fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
 }
 
 fn next_char_boundary(s: &str, byte_idx: usize) -> usize {
-    let clamped = byte_idx.min(s.len());
+    let clamped = clamp_to_char_boundary(s, byte_idx);
     s[clamped..]
         .chars()
         .next()
@@ -939,7 +956,7 @@ fn is_word_char(ch: char) -> bool {
 }
 
 fn prev_word_boundary(s: &str, byte_idx: usize) -> usize {
-    let clamped = byte_idx.min(s.len());
+    let clamped = clamp_to_char_boundary(s, byte_idx);
     let mut iter = s[..clamped].char_indices().rev().peekable();
     // 先跳过光标左侧连续的非词字符（如连字符、空格、点号）
     while let Some(&(_, ch)) = iter.peek() {
@@ -960,7 +977,7 @@ fn prev_word_boundary(s: &str, byte_idx: usize) -> usize {
 }
 
 fn next_word_boundary(s: &str, byte_idx: usize) -> usize {
-    let clamped = byte_idx.min(s.len());
+    let clamped = clamp_to_char_boundary(s, byte_idx);
     let mut iter = s[clamped..].char_indices().peekable();
     // 先跳过光标右侧连续的非词字符
     while let Some(&(_, ch)) = iter.peek() {
@@ -981,7 +998,8 @@ fn next_word_boundary(s: &str, byte_idx: usize) -> usize {
 }
 
 fn utf8_to_utf16_offset(s: &str, utf8_idx: usize) -> usize {
-    s[..utf8_idx.min(s.len())].encode_utf16().count()
+    let clamped = clamp_to_char_boundary(s, utf8_idx);
+    s[..clamped].encode_utf16().count()
 }
 
 fn utf16_to_utf8_offset(s: &str, utf16_idx: usize) -> usize {
@@ -1063,10 +1081,14 @@ impl EntityInputHandler for ViewRsApp {
         } else {
             self.rename_selection()
         };
-        let start = replace_range.start.min(self.rename_stem.len());
-        let end = replace_range.end.min(self.rename_stem.len()).max(start);
-        self.rename_stem.replace_range(start..end, &clean);
-        self.rename_cursor = start + clean.len();
+        let start = clamp_to_char_boundary(&self.rename_stem, replace_range.start);
+        let end = clamp_to_char_boundary(&self.rename_stem, replace_range.end).max(start);
+        let kept_chars =
+            self.rename_stem[..start].chars().count() + self.rename_stem[end..].chars().count();
+        let clipped =
+            truncate_to_max_chars(&clean, MAX_RENAME_STEM_CHARS.saturating_sub(kept_chars));
+        self.rename_stem.replace_range(start..end, clipped);
+        self.rename_cursor = start + clipped.len();
         self.rename_anchor = self.rename_cursor;
         self.rename_marked_range = None;
         self.rename_error = None;
@@ -1093,17 +1115,21 @@ impl EntityInputHandler for ViewRsApp {
         } else {
             self.rename_selection()
         };
-        let start = replace_range.start.min(self.rename_stem.len());
-        let end = replace_range.end.min(self.rename_stem.len()).max(start);
-        self.rename_stem.replace_range(start..end, new_text);
-        if new_text.is_empty() {
+        let start = clamp_to_char_boundary(&self.rename_stem, replace_range.start);
+        let end = clamp_to_char_boundary(&self.rename_stem, replace_range.end).max(start);
+        let kept_chars =
+            self.rename_stem[..start].chars().count() + self.rename_stem[end..].chars().count();
+        let clipped =
+            truncate_to_max_chars(new_text, MAX_RENAME_STEM_CHARS.saturating_sub(kept_chars));
+        self.rename_stem.replace_range(start..end, clipped);
+        if clipped.is_empty() {
             self.rename_marked_range = None;
             self.rename_cursor = start;
         } else {
-            self.rename_marked_range = Some(start..(start + new_text.len()));
+            self.rename_marked_range = Some(start..(start + clipped.len()));
             self.rename_cursor = match new_selected_range_utf16 {
-                Some(sel) => start + utf16_to_utf8_offset(new_text, sel.end),
-                None => start + new_text.len(),
+                Some(sel) => start + utf16_to_utf8_offset(clipped, sel.end),
+                None => start + clipped.len(),
             };
         }
         self.rename_anchor = self.rename_cursor;
@@ -1173,5 +1199,17 @@ mod tests {
         let u16_p3 = utf8_to_utf16_offset(s, p3);
         assert_eq!(u16_p3, 4); // 2 BMP CJK chars + 2 UTF-16 code units for emoji
         assert_eq!(utf16_to_utf8_offset(s, u16_p3), p3);
+    }
+
+    #[test]
+    fn truncate_to_max_chars_and_boundary_helpers_stay_utf8_safe() {
+        let s = "照片😀_测试文件名";
+        assert_eq!(truncate_to_max_chars(s, 0), "");
+        assert_eq!(truncate_to_max_chars(s, 3), "照片😀");
+        assert_eq!(truncate_to_max_chars(s, 100), s);
+        // 即使传入非字符边界字节偏移也绝不 panic
+        assert_eq!(prev_char_boundary(s, 1), 0);
+        assert_eq!(next_char_boundary(s, 1), 3);
+        assert_eq!(utf8_to_utf16_offset(s, 4), 1);
     }
 }

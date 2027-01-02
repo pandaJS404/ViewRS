@@ -1767,7 +1767,7 @@ impl ViewRsApp {
             let lo_cx = slots[lo_idx - render_start].center_x;
             let hi_cx = slots[hi_idx - render_start].center_x;
             let cam_x = lo_cx + (hi_cx - lo_cx) * frac;
-            (inner_w * 0.5 - cam_x).clamp(inner_w - track_total_w, 0.0)
+            (inner_w * 0.5 - cam_x).clamp((inner_w - track_total_w).min(0.0), 0.0)
         };
 
         let mut track = div()
