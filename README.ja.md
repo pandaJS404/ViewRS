@@ -147,19 +147,18 @@
 
 ## ショートカット
 
-macOS では `Ctrl` が自動的に `Cmd` へマッピングされます。
+macOS では <kbd>Ctrl</kbd> が自動的に <kbd>Cmd</kbd> へマッピングされます。
 
-| 分類 | ショートカット | 操作 |
-| --- | --- | --- |
-| 移動 | `Left` / `Right`（`PageUp` / `PageDown`、`A` / `D`、マウスサイドボタン） | 前 / 次の画像（拡大時は `↑` / `↓` でパン移動） |
-| 移動 | `Home` / `End` | 最初 / 最後の画像 |
-| ズーム | `Ctrl` + `+` / `=`、`Ctrl` + `-`、`Ctrl` + `1` / `2` / `3`、ダブルクリック | 拡大 / 縮小 / フィット / 1:1 / フレームレス |
-| 回転・反転 | `R` / `Shift+R`、`Shift+H` / `Shift+V` | 時計回り・反時計回り 90° / 左右・上下反転 |
-| 表示 | `F11` / `F`、`F5` / `Ctrl/Cmd+R`、`F6`、`Space`、`Esc` | フルスクリーン / 再読み込み / スライドショー開始・終了 / スライドショー・動図の一時停止 / モード終了・閉じる（設定で `Esc` 終了可） |
-| 文字認識 | `O`、`Ctrl+A` | OS ネイティブ OCR テキスト認識 / 認識テキスト全選択 |
-| ファイル | `Ctrl+O`、`Ctrl+Shift+O`、`Ctrl+W`、`Ctrl+C`、`Ctrl+E`、`Alt+E`、`Ctrl+S`、`Ctrl+P`、`Ctrl+T`、`Ctrl+,`、`F2`、`Delete` | 開く / フォルダ / 現在の画像を閉じる / コピー / 編集 / 別のアプリで開く / 変換 / 印刷 / 最前面固定 / 設定 / 名前変更 / ゴミ箱（`Enter` 確認対応） |
-| マウス | 右クリック / 中クリック（設定可） | 右クリックメニュー / 中クリック操作（既定：なし） |
-| 外観 | `I`（`Ctrl+I` / `Alt+Enter`）、`G`、`H`、`T`、`L` | EXIF 情報 / サムネイル欄 / ツールバー表示切替 / チェック柄 / テーマ |
+| ショートカット / マウス操作 | 操作 |
+| --- | --- |
+| <kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Home</kbd> <kbd>End</kbd> · マウスサイドボタン | 前 / 次 / 最初 / 最後の画像（拡大時は <kbd>↑</kbd> <kbd>↓</kbd> でパン移動） |
+| <kbd>+</kbd> / <kbd>-</kbd> · <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> · ホイール · ダブルクリック | 拡大 / 縮小 / フィット / `1:1` / フレームレス |
+| <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> · <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd> | 時計回り・反時計回り `90°` · 左右・上下反転 |
+| <kbd>F11</kbd> / <kbd>F</kbd> · <kbd>F5</kbd> · <kbd>F6</kbd> · <kbd>Space</kbd> · <kbd>Esc</kbd> | フルスクリーン · 再読み込み · スライドショー · 一時停止 · モード終了（設定で終了可） |
+| <kbd>O</kbd> · <kbd>Ctrl</kbd>+<kbd>A</kbd> | OS ネイティブ OCR テキスト認識 · 認識テキスト全選択 |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Shift</kbd>+<kbd>O</kbd> / <kbd>W</kbd> / <kbd>C</kbd> / <kbd>E</kbd> / <kbd>S</kbd> / <kbd>P</kbd> / <kbd>T</kbd> / <kbd>,</kbd> | 開く / フォルダ / 閉じる / コピー / 編集 / 変換 / 印刷 / 最前面固定 / 設定 |
+| <kbd>Alt</kbd>+<kbd>E</kbd> · <kbd>F2</kbd> · <kbd>Delete</kbd> | 別のアプリで開く · 名前変更 · ゴミ箱（<kbd>Enter</kbd> 確認対応） |
+| <kbd>I</kbd>（<kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd>）· <kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | EXIF 情報 · サムネイル欄 · ツールバー · チェック柄 · テーマ |
 
 ## ビルド方法
 

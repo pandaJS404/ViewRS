@@ -139,18 +139,18 @@
 
 ## 快捷鍵速查
 
-在 macOS 上 `Ctrl` 自動對應為 `Cmd`。
+在 macOS 上 <kbd>Ctrl</kbd> 自動對應為 <kbd>Cmd</kbd>。
 
-| 分類 | 快捷鍵 | 功能 |
-| --- | --- | --- |
-| **翻圖** | `Left` / `Right`、`PageUp` / `PageDown`、`A` / `D`、`Ctrl+滾輪`、滑鼠側鍵前/後退 | 上一張 / 下一張（放大後 `↑` / `↓` 平滑平移） |
-| **縮放** | `Ctrl` + `+` / `-` / `1` / `2` / `3`、滾輪、雙擊圖片 | 放大 / 縮小 / 適應視窗 / 1:1 / 無邊框貼圖 |
-| **旋轉與翻轉** | `R` / `Shift+R`、`Shift+H` / `Shift+V` | 順/逆時針旋轉 90° / 水平與垂直翻轉 |
-| **檢視** | `F11` / `F`、`F5` / `Ctrl/Cmd+R`、`F6`、`Space`、`Esc` | 全螢幕 / 重新整理目前圖片與目錄 / 開始或退出沉浸式投影片 / 暫停繼續投影片或動圖 / 逐層退出模式與浮層（設定可開啟 Esc 退出） |
-| **文字辨識** | `O`、`Ctrl+A` | 系統原生 OCR 實況文字 / 實況文字全選 |
-| **檔案** | `Ctrl+O`、`Ctrl+Shift+O`、`Ctrl+W`、`Ctrl+C`、`Ctrl+E`、`Alt+E`、`Ctrl+S`、`Ctrl+P`、`Ctrl+T`、`Ctrl+,`、`F2`、`Delete` | 開啟 / 資料夾 / 關閉目前圖片 / 複製 / 編輯 / 開啟方式 / 轉檔 / 列印 / 視窗置頂 / 設定 / 重新命名 / 回收筒（支援 `Enter` 確認） |
-| **滑鼠** | 右鍵畫布 / 中鍵畫布（可設定） | 精簡右鍵選單 / 中鍵快捷操作（預設無） |
-| **外觀** | `I`（`Ctrl+I` / `Alt+Enter`）、`G`、`H`、`T`、`L`、雙擊左上角檔名 | 圖片資訊 / 縮圖列 / 顯示隱藏工具列 / 棋盤格 / 主題 / 重新命名 |
+| 快捷鍵 / 滑鼠手勢 | 功能 |
+| --- | --- |
+| <kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Ctrl</kbd>+<kbd>滾輪</kbd> · 滑鼠側鍵 | 上一張 / 下一張（放大後 <kbd>↑</kbd> <kbd>↓</kbd> 平滑平移） |
+| <kbd>+</kbd> / <kbd>-</kbd> · <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> · 滾輪 · 雙擊圖片 | 放大 / 縮小 / 適應視窗 / `1:1` / 無邊框貼圖 |
+| <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> · <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd> | 順/逆時針旋轉 `90°` · 水平與垂直翻轉 |
+| <kbd>F11</kbd> / <kbd>F</kbd> · <kbd>F5</kbd> · <kbd>F6</kbd> · <kbd>Space</kbd> · <kbd>Esc</kbd> | 全螢幕 · 重新整理 · 投影片 · 暫停/繼續投影片或動圖 · 逐層退出（設定可開啟退出程式） |
+| <kbd>O</kbd> · <kbd>Ctrl</kbd>+<kbd>A</kbd> | 系統原生 OCR 實況文字 · 實況文字全選 |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Shift</kbd>+<kbd>O</kbd> / <kbd>W</kbd> / <kbd>C</kbd> / <kbd>E</kbd> / <kbd>S</kbd> / <kbd>P</kbd> / <kbd>T</kbd> / <kbd>,</kbd> | 開啟 / 資料夾 / 關閉圖片 / 複製 / 編輯 / 轉檔 / 列印 / 置頂 / 設定 |
+| <kbd>Alt</kbd>+<kbd>E</kbd> · <kbd>F2</kbd> / 雙擊檔名 · <kbd>Delete</kbd> | 開啟方式 · 重新命名 · 移至回收筒（支援 <kbd>Enter</kbd> 確認） |
+| <kbd>I</kbd>（<kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd>）· <kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | 圖片資訊 · 縮圖列 · 工具列 · 棋盤格 · 深淺雙主題 |
 
 ## 從原始碼建置
 

@@ -193,42 +193,48 @@ Supports **43 file extensions** with magic-byte container detection (resistant t
 
 ## Keyboard Shortcuts
 
-On macOS, `Ctrl` automatically maps to `Cmd`.
+On macOS, <kbd>Ctrl</kbd> automatically maps to <kbd>Cmd</kbd>.
 
-| Category | Shortcut | Action |
-| --- | --- | --- |
-| **Navigation** | `Left` / `Right` (`PageUp` / `PageDown`, `A` / `D`, `Ctrl+Scroll`, Mouse Back / Forward) | Previous / Next image |
-| **Navigation** | `Home` / `End` | First / Last image |
-| **Panning** | `↑` / `↓` (or arrow keys when zoomed) | Smoothly pan zoomed image |
-| **Zoom** | `Ctrl` + `+` / `=` (or `+` / `=`, scroll up) | Zoom in |
-| **Zoom** | `Ctrl` + `-` (or `-`, scroll down) | Zoom out |
-| **Zoom** | `Ctrl` + `1` (or `1`) | Fit window |
-| **Zoom** | `Ctrl` + `2` (or `2`) | 1:1 actual size |
-| **Pin** | `Ctrl` + `3` (or `3`) | Frameless Pin mode (scroll to resize, `Ctrl+Shift+Scroll` opacity, `Esc` to exit) |
-| **Zoom** | Double-click image | Toggle Fit ↔ 1:1 |
-| **Rotate & Flip** | `Ctrl` + `R` (or `R`) / `Shift` + `R` | Rotate 90° CW / CCW |
-| **Rotate & Flip** | `Shift` + `H` / `Shift` + `V` | Flip horizontal / vertical |
-| **View & Playback** | `F11` (or `F`) | Toggle pure-black fullscreen |
-| **View & Playback** | `F5` / `Ctrl/Cmd+R` | Reload current image & rescan folder (keeps zoom/pan) |
-| **View & Playback** | `F6` | Start / exit immersive slideshow (auto-fullscreen by default; configurable in Settings) |
-| **View & Playback** | `Space` | Pause / resume slideshow (or play / pause animated GIF / WebP / APNG) |
-| **View & Playback** | `Esc` | Exit slideshow → dialog/menu → OCR → pin → fullscreen → info → restore toolbar → toast (optional quit toggle in Settings) |
-| **File & Info** | `I` / `Ctrl` + `I` / `Alt` + `Enter` | Toggle EXIF info overlay |
-| **File & Info** | `Ctrl` + `W` | Close current image to welcome screen (press again to close window) |
-| **File & Info** | `O` | Recognize text (OS-native Live Text OCR) |
-| **File & Info** | `Ctrl` + `A` | Select all recognized text in Live Text mode |
-| **File & Info** | `Ctrl` + `O` / `Ctrl` + `Shift` + `O` | Open image / Open folder |
-| **File & Info** | `Ctrl` + `C` | Copy image (or selected OCR text) to clipboard |
-| **File & Info** | `Ctrl` + `E` | Light editor & visual crop |
-| **File & Info** | `Alt` + `E` (macOS: `⌥E`) | System native "Open With…" chooser |
-| **File & Info** | `Ctrl` + `S` | Export / batch format conversion & resize |
-| **File & Info** | `Ctrl` + `P` | Print preview & batch printing |
-| **File & Info** | `Ctrl` + `T` | Toggle Always on Top |
-| **File & Info** | `Ctrl` + `,` | Settings center (Appearance / Browsing / Default Apps / Shortcuts / Updates) |
-| **File & Info** | Double-click filename / `F2` | Rename image (preserves extension) |
-| **File & Info** | `Delete` | Move to Recycle Bin / Trash (confirmable with `Enter`) |
-| **Mouse** | Right-click / Middle-click (configurable) | Compact context menu / Middle-click action (default: None) |
-| **Appearance** | `G` / `H` / `T` / `L` | Toggle filmstrip / toolbar / checkerboard / dark-light theme |
+### Navigation, Zoom & Rotation
+
+| Shortcut / Gesture | Action |
+| --- | --- |
+| <kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Ctrl</kbd>+<kbd>Scroll</kbd> · Mouse Back/Forward | Previous / Next image |
+| <kbd>Home</kbd> / <kbd>End</kbd> | First / Last image |
+| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> (when zoomed) · Left-drag | Smoothly pan canvas |
+| <kbd>+</kbd> / <kbd>-</kbd> (or <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd>, Scroll) | Zoom in / out |
+| <kbd>1</kbd> / <kbd>2</kbd> / Double-click image | Fit window / `1:1` actual size / Toggle `Fit ↔ 1:1` |
+| <kbd>3</kbd> (or <kbd>Ctrl</kbd>+<kbd>3</kbd>) | Frameless Pin mode (scroll to resize, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Scroll</kbd> opacity, <kbd>Esc</kbd> to exit) |
+| <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> | Rotate `90°` CW / CCW |
+| <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd> | Flip horizontal / vertical |
+
+### View, Playback & Appearance
+
+| Shortcut / Gesture | Action |
+| --- | --- |
+| <kbd>F11</kbd> / <kbd>F</kbd> | Toggle pure-black fullscreen |
+| <kbd>F6</kbd> | Start / exit immersive slideshow (auto-fullscreen by default; configurable in Settings) |
+| <kbd>Space</kbd> | Pause / resume slideshow (or play / pause animated GIF · WebP · APNG) |
+| <kbd>F5</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd> | Reload current image & rescan folder (keeps zoom/pan) |
+| <kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | Filmstrip · Toggle toolbar · Checkerboard · Dark/Light theme |
+| <kbd>Ctrl</kbd>+<kbd>T</kbd> | Toggle Always on Top |
+| <kbd>Esc</kbd> | Exit slideshow → dialog/menu → OCR → pin → fullscreen → info → restore toolbar (optional quit toggle in Settings) |
+| Right-click / Middle-click | Compact context menu / Configurable middle-click action |
+
+### Files, OCR & Tools
+
+| Shortcut | Action |
+| --- | --- |
+| <kbd>I</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd> | Toggle EXIF / GPS / AI info overlay |
+| <kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>A</kbd> | Recognize text (OS-native Live Text OCR) / Select all recognized text |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | Open image / Open folder |
+| <kbd>Ctrl</kbd>+<kbd>W</kbd> | Close current image to welcome screen (press again to close window) |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy image (or selected OCR text) to clipboard |
+| <kbd>Ctrl</kbd>+<kbd>E</kbd> / <kbd>Alt</kbd>+<kbd>E</kbd> | Light editor & crop / Native "Open With…" chooser (macOS: <kbd>⌥</kbd>+<kbd>E</kbd>) |
+| <kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>P</kbd> | Batch format conversion & resize / Print preview & batch printing |
+| <kbd>F2</kbd> / Double-click filename | Rename image in-place (preserves extension) |
+| <kbd>Delete</kbd> | Move to Recycle Bin / Trash (confirmable with <kbd>Enter</kbd>) |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd> | Open Settings center |
 
 ## Building from Source
 
