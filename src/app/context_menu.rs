@@ -168,7 +168,16 @@ impl ViewRsApp {
         } else {
             0
         };
-        let est_h = if has_image {
+        let est_h = if has_image && self.frameless_fit_mode {
+            let regular_rows = if cfg!(target_os = "macos") { 6 } else { 7 };
+            let dividers = if ocr_active { 4 } else { 3 };
+            let quick_bar_h = 34.0_f32;
+            let chrome_h = 18.0_f32;
+            quick_bar_h
+                + ((regular_rows + ocr_rows) as f32) * row_h
+                + (dividers as f32) * divider_h
+                + chrome_h
+        } else if has_image {
             // 顶部快捷图标栏 + 常规菜单项 + 分隔线 + 上下内边距与边框
             let regular_rows = if ocr_active { 16 } else { 17 };
             let dividers = if ocr_active { 6 } else { 5 };
@@ -385,7 +394,7 @@ impl ViewRsApp {
                 let lang_label = locale.fmt_ocr_language(lang_cur);
                 panel = panel.child(menu_item(
                     "ctx-ocr-lang",
-                    "icons/settings.svg",
+                    "icons/globe.svg",
                     &lang_label,
                     "",
                     false,
@@ -429,133 +438,70 @@ impl ViewRsApp {
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let reveal_label = locale.t(TextKey::MenuShowInFolder);
 
-            let quick_bar = div()
-                .mx_1p5()
-                .px_0p5()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(quick_icon_btn(
-                    "ctx-quick-copy",
-                    "icons/copy.svg",
-                    copy_tip,
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.copy_current_to_clipboard(cx);
-                    })),
-                ))
-                .child(quick_icon_btn(
-                    "ctx-quick-rot-ccw",
-                    "icons/rotate-ccw.svg",
-                    locale.t(TextKey::MenuRotateLeft90),
-                    Box::new(cx.listener(|this, _, w, cx| {
-                        this.close_context_menu(cx);
-                        this.rotate_current(Rotation::Ccw90, w, cx);
-                    })),
-                ))
-                .child(quick_icon_btn(
-                    "ctx-quick-rot-cw",
-                    "icons/rotate-cw.svg",
-                    locale.t(TextKey::MenuRotateRight90),
-                    Box::new(cx.listener(|this, _, w, cx| {
-                        this.close_context_menu(cx);
-                        this.rotate_current(Rotation::Cw90, w, cx);
-                    })),
-                ))
-                .child(quick_icon_btn(
-                    "ctx-quick-fit",
-                    "icons/actual-size.svg",
-                    locale.t(TextKey::MenuToggleFitActual),
-                    Box::new(cx.listener(|this, _, w, cx| {
-                        this.close_context_menu(cx);
-                        if this.viewport.mode() == crate::viewer::FitMode::ActualSize {
-                            this.set_fit_window(w, cx);
-                        } else {
-                            this.set_actual_size(w, cx);
-                        }
-                    })),
-                ));
+            if self.frameless_fit_mode {
+                let frameless_quick_bar = div()
+                    .mx_1p5()
+                    .px_0p5()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(quick_icon_btn(
+                        "ctx-quick-copy",
+                        "icons/copy.svg",
+                        copy_tip,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.copy_current_to_clipboard(cx);
+                        })),
+                    ))
+                    .child(quick_icon_btn(
+                        "ctx-quick-rot-ccw",
+                        "icons/rotate-ccw.svg",
+                        locale.t(TextKey::MenuRotateLeft90),
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.rotate_current(Rotation::Ccw90, w, cx);
+                        })),
+                    ))
+                    .child(quick_icon_btn(
+                        "ctx-quick-rot-cw",
+                        "icons/rotate-cw.svg",
+                        locale.t(TextKey::MenuRotateRight90),
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.rotate_current(Rotation::Cw90, w, cx);
+                        })),
+                    ));
 
-            panel = panel
-                .child(quick_bar)
-                .child(divider())
-                .child(menu_item(
-                    "ctx-flip-h",
-                    "icons/flip-horizontal.svg",
-                    locale.t(TextKey::CommonFlipHorizontal),
-                    "Shift+H",
-                    false,
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.flip_current(true, cx);
-                    })),
-                ))
-                .child(menu_item(
-                    "ctx-flip-v",
-                    "icons/flip-vertical.svg",
-                    locale.t(TextKey::CommonFlipVertical),
-                    "Shift+V",
-                    false,
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.flip_current(false, cx);
-                    })),
-                ))
-                .child(divider())
-                .child(menu_item(
-                    "ctx-reload",
-                    "icons/refresh-cw.svg",
-                    locale.t(TextKey::MenuRefresh),
-                    "F5",
-                    false,
-                    Box::new(cx.listener(|this, _, w, cx| {
-                        this.close_context_menu(cx);
-                        this.reload_current_image(w, cx, true);
-                    })),
-                ))
-                .child(menu_item(
-                    "ctx-frameless",
-                    "icons/frameless.svg",
-                    frameless_label,
-                    "3",
-                    false,
-                    Box::new(cx.listener(|this, _, w, cx| {
-                        this.close_context_menu(cx);
-                        this.toggle_frameless_fit(w, cx);
-                    })),
-                ))
-                .child(menu_item(
-                    "ctx-toolbar",
-                    "icons/panel-top.svg",
-                    if self.settings.toolbar_disabled() {
-                        locale.t(TextKey::MenuShowToolbar)
-                    } else {
-                        locale.t(TextKey::MenuHideToolbar)
-                    },
-                    "H",
-                    false,
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.toggle_toolbar(cx);
-                    })),
-                ))
-                .child(menu_item(
-                    "ctx-fullscreen",
-                    if is_fullscreen {
-                        "icons/minimize.svg"
-                    } else {
-                        "icons/maximize.svg"
-                    },
-                    full_label,
-                    "F11",
-                    false,
-                    Box::new(cx.listener(|this, _, w, cx| {
-                        this.close_context_menu(cx);
-                        this.toggle_fullscreen_clean(w, cx);
-                    })),
-                ))
-                .child(divider())
-                .child(menu_item(
+                panel = panel
+                    .child(frameless_quick_bar)
+                    .child(divider())
+                    .child(menu_item(
+                        "ctx-frameless",
+                        "icons/frameless.svg",
+                        frameless_label,
+                        "3",
+                        false,
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.toggle_frameless_fit(w, cx);
+                        })),
+                    ));
+                #[cfg(not(target_os = "macos"))]
+                {
+                    panel = panel.child(menu_item(
+                        "ctx-frameless-pin",
+                        "icons/pin.svg",
+                        locale.t(TextKey::ToolbarAlwaysOnTop),
+                        "P",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.toggle_always_on_top(cx);
+                        })),
+                    ));
+                }
+                panel = panel.child(divider()).child(menu_item(
                     "ctx-info",
                     "icons/info.svg",
                     locale.t(TextKey::CommonImageInfo),
@@ -563,6 +509,7 @@ impl ViewRsApp {
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
                         this.close_context_menu(cx);
+                        this.mark_active();
                         this.show_info = !this.show_info;
                         if this.show_info {
                             this.show_ocr_panel = false;
@@ -571,264 +518,463 @@ impl ViewRsApp {
                         cx.notify();
                     })),
                 ));
-            if !ocr_active {
-                panel = panel.child(menu_item(
-                    "ctx-ocr",
-                    "icons/scan-text.svg",
-                    locale.t(TextKey::OcrRecognizeText),
-                    "O",
-                    false,
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.toggle_ocr_panel(cx);
-                    })),
-                ));
-            }
-            panel = panel
-                .child(menu_item(
-                    "ctx-edit",
-                    "icons/crop.svg",
-                    locale.t(TextKey::MenuEdit),
-                    k_edit,
-                    false,
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.open_editor_dialog(cx);
-                    })),
-                ))
-                .child(menu_item(
-                    "ctx-external-open",
-                    "icons/external-link.svg",
-                    locale.t(TextKey::MenuOpenWith),
-                    k_ext,
-                    false,
-                    Box::new(cx.listener(|this, _, w, cx| {
-                        this.close_context_menu(cx);
-                        this.open_with_system_chooser(w, cx);
-                    })),
-                ))
-                .child({
-                    let sub_open = self.context_menu_wallpaper_open;
-                    let sub_w = 188.0_f32;
-                    let open_left = left + menu_w + sub_w + 8.0 > vw;
-                    let trigger = div()
-                        .id("ctx-wallpaper-trigger")
-                        .min_h(px(28.0))
-                        .py_0p5()
-                        .mx_1p5()
-                        .px_2p5()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgb(if sub_open {
-                            palette.hover_bg
-                        } else {
-                            palette.surface_bg
-                        }))
-                        .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered {
-                                this.context_menu_wallpaper_gen =
-                                    this.context_menu_wallpaper_gen.wrapping_add(1);
-                                if !this.context_menu_wallpaper_open {
-                                    this.context_menu_wallpaper_open = true;
-                                    cx.notify();
-                                }
+                if !ocr_active {
+                    panel = panel.child(menu_item(
+                        "ctx-ocr",
+                        "icons/scan-text.svg",
+                        locale.t(TextKey::OcrRecognizeText),
+                        "O",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.toggle_ocr_panel(cx);
+                        })),
+                    ));
+                }
+                panel = panel
+                    .child(menu_item(
+                        "ctx-edit",
+                        "icons/crop.svg",
+                        locale.t(TextKey::MenuEdit),
+                        k_edit,
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.open_editor_dialog(cx);
+                        })),
+                    ))
+                    .child(divider())
+                    .child(menu_item(
+                        "ctx-reveal",
+                        "icons/folder.svg",
+                        reveal_label,
+                        "",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.reveal_current_in_file_manager(cx);
+                        })),
+                    ))
+                    .child(menu_item(
+                        "ctx-settings",
+                        "icons/settings.svg",
+                        locale.t(TextKey::MenuSettings),
+                        k_settings,
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.open_assoc_dialog(cx);
+                        })),
+                    ));
+            } else {
+                let quick_bar = div()
+                    .mx_1p5()
+                    .px_0p5()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(quick_icon_btn(
+                        "ctx-quick-copy",
+                        "icons/copy.svg",
+                        copy_tip,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.copy_current_to_clipboard(cx);
+                        })),
+                    ))
+                    .child(quick_icon_btn(
+                        "ctx-quick-rot-ccw",
+                        "icons/rotate-ccw.svg",
+                        locale.t(TextKey::MenuRotateLeft90),
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.rotate_current(Rotation::Ccw90, w, cx);
+                        })),
+                    ))
+                    .child(quick_icon_btn(
+                        "ctx-quick-rot-cw",
+                        "icons/rotate-cw.svg",
+                        locale.t(TextKey::MenuRotateRight90),
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.rotate_current(Rotation::Cw90, w, cx);
+                        })),
+                    ))
+                    .child(quick_icon_btn(
+                        "ctx-quick-fit",
+                        "icons/actual-size.svg",
+                        locale.t(TextKey::MenuToggleFitActual),
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            if this.viewport.mode() == crate::viewer::FitMode::ActualSize {
+                                this.set_fit_window(w, cx);
                             } else {
-                                this.schedule_wallpaper_submenu_close(cx);
+                                this.set_actual_size(w, cx);
                             }
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.context_menu_wallpaper_gen =
-                                this.context_menu_wallpaper_gen.wrapping_add(1);
-                            this.context_menu_wallpaper_open = !this.context_menu_wallpaper_open;
+                        })),
+                    ));
+
+                panel = panel
+                    .child(quick_bar)
+                    .child(divider())
+                    .child(menu_item(
+                        "ctx-flip-h",
+                        "icons/flip-horizontal.svg",
+                        locale.t(TextKey::CommonFlipHorizontal),
+                        "Shift+H",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.flip_current(true, cx);
+                        })),
+                    ))
+                    .child(menu_item(
+                        "ctx-flip-v",
+                        "icons/flip-vertical.svg",
+                        locale.t(TextKey::CommonFlipVertical),
+                        "Shift+V",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.flip_current(false, cx);
+                        })),
+                    ))
+                    .child(divider())
+                    .child(menu_item(
+                        "ctx-reload",
+                        "icons/refresh-cw.svg",
+                        locale.t(TextKey::MenuRefresh),
+                        "F5",
+                        false,
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.reload_current_image(w, cx, true);
+                        })),
+                    ))
+                    .child(menu_item(
+                        "ctx-frameless",
+                        "icons/frameless.svg",
+                        frameless_label,
+                        "3",
+                        false,
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.toggle_frameless_fit(w, cx);
+                        })),
+                    ))
+                    .child(menu_item(
+                        "ctx-toolbar",
+                        "icons/panel-top.svg",
+                        if self.settings.toolbar_disabled() {
+                            locale.t(TextKey::MenuShowToolbar)
+                        } else {
+                            locale.t(TextKey::MenuHideToolbar)
+                        },
+                        "H",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.toggle_toolbar(cx);
+                        })),
+                    ))
+                    .child(menu_item(
+                        "ctx-fullscreen",
+                        if is_fullscreen {
+                            "icons/minimize.svg"
+                        } else {
+                            "icons/maximize.svg"
+                        },
+                        full_label,
+                        "F11",
+                        false,
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.toggle_fullscreen_clean(w, cx);
+                        })),
+                    ))
+                    .child(divider())
+                    .child(menu_item(
+                        "ctx-info",
+                        "icons/info.svg",
+                        locale.t(TextKey::CommonImageInfo),
+                        "I",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.show_info = !this.show_info;
+                            if this.show_info {
+                                this.show_ocr_panel = false;
+                                this.ensure_metadata_details_loaded();
+                            }
                             cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2p5()
-                                .min_w_0()
-                                .child(
-                                    svg()
-                                        .path("icons/wallpaper.svg")
-                                        .size(px(14.0))
-                                        .text_color(rgb(palette.text_muted)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(palette.text_primary))
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .child(locale.t(TextKey::MenuSetWallpaper)),
-                                ),
-                        )
-                        .child(
-                            svg()
-                                .path("icons/chevron-right.svg")
-                                .size(px(12.0))
-                                .text_color(rgb(palette.text_muted)),
-                        );
-
-                    let mut wrapper = div().id("ctx-wallpaper-row").relative().child(trigger);
-
-                    if sub_open {
-                        let submenu = div()
-                            .id("ctx-wallpaper-submenu")
-                            .w(px(sub_w))
-                            .py_1p5()
-                            .rounded_xl()
-                            .bg(rgb(palette.surface_bg))
-                            .border_1()
-                            .border_color(rgb(palette.border_color))
-                            .shadow_lg()
-                            .flex()
-                            .flex_col()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                menu_item(
-                                    "ctx-wallpaper-desktop",
-                                    "icons/monitor.svg",
-                                    locale.t(TextKey::MenuSetDesktopWallpaper),
-                                    "",
-                                    false,
-                                    Box::new(cx.listener(|this, _, _, cx| {
-                                        this.close_context_menu(cx);
-                                        this.set_wallpaper_current(WallpaperTarget::Desktop, cx);
-                                    })),
-                                )
-                                .on_hover(cx.listener(
-                                    |this, hovered: &bool, _, _| {
-                                        if *hovered {
-                                            this.context_menu_wallpaper_gen =
-                                                this.context_menu_wallpaper_gen.wrapping_add(1);
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(
-                                menu_item(
-                                    "ctx-wallpaper-lock",
-                                    "icons/lock.svg",
-                                    locale.t(TextKey::MenuSetLockScreenWallpaper),
-                                    "",
-                                    false,
-                                    Box::new(cx.listener(|this, _, _, cx| {
-                                        this.close_context_menu(cx);
-                                        this.set_wallpaper_current(WallpaperTarget::LockScreen, cx);
-                                    })),
-                                )
-                                .on_hover(cx.listener(
-                                    |this, hovered: &bool, _, _| {
-                                        if *hovered {
-                                            this.context_menu_wallpaper_gen =
-                                                this.context_menu_wallpaper_gen.wrapping_add(1);
-                                        }
-                                    },
-                                )),
-                            );
-                        // 外层加 16px 重叠透明悬停桥接区，并在 hover + mouse_move 时持续保活。
-                        let bridge = div()
-                            .id("ctx-wallpaper-submenu-bridge")
-                            .absolute()
-                            .top(px(-8.0))
-                            .on_mouse_move(cx.listener(|this, _, _, _| {
-                                this.context_menu_wallpaper_gen =
-                                    this.context_menu_wallpaper_gen.wrapping_add(1);
+                        })),
+                    ));
+                if !ocr_active {
+                    panel = panel.child(menu_item(
+                        "ctx-ocr",
+                        "icons/scan-text.svg",
+                        locale.t(TextKey::OcrRecognizeText),
+                        "O",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.toggle_ocr_panel(cx);
+                        })),
+                    ));
+                }
+                panel = panel
+                    .child(menu_item(
+                        "ctx-edit",
+                        "icons/crop.svg",
+                        locale.t(TextKey::MenuEdit),
+                        k_edit,
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.open_editor_dialog(cx);
+                        })),
+                    ))
+                    .child(menu_item(
+                        "ctx-external-open",
+                        "icons/external-link.svg",
+                        locale.t(TextKey::MenuOpenWith),
+                        k_ext,
+                        false,
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.open_with_system_chooser(w, cx);
+                        })),
+                    ))
+                    .child({
+                        let sub_open = self.context_menu_wallpaper_open;
+                        let sub_w = 188.0_f32;
+                        let open_left = left + menu_w + sub_w + 8.0 > vw;
+                        let trigger = div()
+                            .id("ctx-wallpaper-trigger")
+                            .min_h(px(28.0))
+                            .py_0p5()
+                            .mx_1p5()
+                            .px_2p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgb(if sub_open {
+                                palette.hover_bg
+                            } else {
+                                palette.surface_bg
                             }))
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                                 if *hovered {
                                     this.context_menu_wallpaper_gen =
                                         this.context_menu_wallpaper_gen.wrapping_add(1);
+                                    if !this.context_menu_wallpaper_open {
+                                        this.context_menu_wallpaper_open = true;
+                                        cx.notify();
+                                    }
                                 } else {
                                     this.schedule_wallpaper_submenu_close(cx);
                                 }
                             }))
-                            .child(submenu);
-                        let bridge = if open_left {
-                            bridge.left(px(-sub_w - 4.0)).pr(px(16.0))
-                        } else {
-                            bridge.left(px(menu_w - 14.0)).pl(px(16.0))
-                        };
-                        wrapper = wrapper.child(bridge);
-                    }
-                    wrapper
-                })
-                .child(menu_item(
-                    "ctx-export",
-                    "icons/convert.svg",
-                    locale.t(TextKey::MenuConvertExport),
-                    k_export,
-                    false,
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.open_export_dialog(false, cx);
-                    })),
-                ))
-                .child(menu_item(
-                    "ctx-print",
-                    "icons/printer.svg",
-                    locale.t(TextKey::MenuPrint),
-                    k_print,
-                    false,
-                    Box::new(cx.listener(|this, _, w, cx| {
-                        this.close_context_menu(cx);
-                        this.print_current(w, cx);
-                    })),
-                ))
-                .child(divider())
-                .child(menu_item(
-                    "ctx-reveal",
-                    "icons/folder.svg",
-                    reveal_label,
-                    "",
-                    false,
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.reveal_current_in_file_manager(cx);
-                    })),
-                ))
-                .child(menu_item(
-                    "ctx-rename",
-                    "icons/pencil.svg",
-                    locale.t(TextKey::MenuRename),
-                    "F2",
-                    false,
-                    Box::new(cx.listener(|this, _, w, cx| {
-                        this.close_context_menu(cx);
-                        this.open_rename_dialog(w, cx);
-                    })),
-                ))
-                .child(menu_item(
-                    "ctx-trash",
-                    "icons/trash-2.svg",
-                    locale.t(TextKey::TrashMoveToTrash),
-                    k_trash,
-                    true,
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.trash_current(cx);
-                    })),
-                ))
-                .child(divider())
-                .child(menu_item(
-                    "ctx-settings",
-                    "icons/settings.svg",
-                    locale.t(TextKey::MenuSettings),
-                    k_settings,
-                    false,
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.open_assoc_dialog(cx);
-                    })),
-                ));
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.context_menu_wallpaper_gen =
+                                    this.context_menu_wallpaper_gen.wrapping_add(1);
+                                this.context_menu_wallpaper_open =
+                                    !this.context_menu_wallpaper_open;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .min_w_0()
+                                    .child(
+                                        svg()
+                                            .path("icons/wallpaper.svg")
+                                            .size(px(14.0))
+                                            .text_color(rgb(palette.text_muted)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(palette.text_primary))
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .child(locale.t(TextKey::MenuSetWallpaper)),
+                                    ),
+                            )
+                            .child(
+                                svg()
+                                    .path("icons/chevron-right.svg")
+                                    .size(px(12.0))
+                                    .text_color(rgb(palette.text_muted)),
+                            );
+
+                        let mut wrapper = div().id("ctx-wallpaper-row").relative().child(trigger);
+
+                        if sub_open {
+                            let submenu = div()
+                                .id("ctx-wallpaper-submenu")
+                                .w(px(sub_w))
+                                .py_1p5()
+                                .rounded_xl()
+                                .bg(rgb(palette.surface_bg))
+                                .border_1()
+                                .border_color(rgb(palette.border_color))
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    menu_item(
+                                        "ctx-wallpaper-desktop",
+                                        "icons/monitor.svg",
+                                        locale.t(TextKey::MenuSetDesktopWallpaper),
+                                        "",
+                                        false,
+                                        Box::new(cx.listener(|this, _, _, cx| {
+                                            this.close_context_menu(cx);
+                                            this.set_wallpaper_current(
+                                                WallpaperTarget::Desktop,
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .on_hover(cx.listener(
+                                        |this, hovered: &bool, _, _| {
+                                            if *hovered {
+                                                this.context_menu_wallpaper_gen =
+                                                    this.context_menu_wallpaper_gen.wrapping_add(1);
+                                            }
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    menu_item(
+                                        "ctx-wallpaper-lock",
+                                        "icons/lock.svg",
+                                        locale.t(TextKey::MenuSetLockScreenWallpaper),
+                                        "",
+                                        false,
+                                        Box::new(cx.listener(|this, _, _, cx| {
+                                            this.close_context_menu(cx);
+                                            this.set_wallpaper_current(
+                                                WallpaperTarget::LockScreen,
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .on_hover(cx.listener(
+                                        |this, hovered: &bool, _, _| {
+                                            if *hovered {
+                                                this.context_menu_wallpaper_gen =
+                                                    this.context_menu_wallpaper_gen.wrapping_add(1);
+                                            }
+                                        },
+                                    )),
+                                );
+                            // 外层加 16px 重叠透明悬停桥接区，并在 hover + mouse_move 时持续保活。
+                            let bridge = div()
+                                .id("ctx-wallpaper-submenu-bridge")
+                                .absolute()
+                                .top(px(-8.0))
+                                .on_mouse_move(cx.listener(|this, _, _, _| {
+                                    this.context_menu_wallpaper_gen =
+                                        this.context_menu_wallpaper_gen.wrapping_add(1);
+                                }))
+                                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                    if *hovered {
+                                        this.context_menu_wallpaper_gen =
+                                            this.context_menu_wallpaper_gen.wrapping_add(1);
+                                    } else {
+                                        this.schedule_wallpaper_submenu_close(cx);
+                                    }
+                                }))
+                                .child(submenu);
+                            let bridge = if open_left {
+                                bridge.left(px(-sub_w - 4.0)).pr(px(16.0))
+                            } else {
+                                bridge.left(px(menu_w - 14.0)).pl(px(16.0))
+                            };
+                            wrapper = wrapper.child(bridge);
+                        }
+                        wrapper
+                    })
+                    .child(menu_item(
+                        "ctx-export",
+                        "icons/convert.svg",
+                        locale.t(TextKey::MenuConvertExport),
+                        k_export,
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.open_export_dialog(false, cx);
+                        })),
+                    ))
+                    .child(menu_item(
+                        "ctx-print",
+                        "icons/printer.svg",
+                        locale.t(TextKey::MenuPrint),
+                        k_print,
+                        false,
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.print_current(w, cx);
+                        })),
+                    ))
+                    .child(divider())
+                    .child(menu_item(
+                        "ctx-reveal",
+                        "icons/folder.svg",
+                        reveal_label,
+                        "",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.reveal_current_in_file_manager(cx);
+                        })),
+                    ))
+                    .child(menu_item(
+                        "ctx-rename",
+                        "icons/pencil.svg",
+                        locale.t(TextKey::MenuRename),
+                        "F2",
+                        false,
+                        Box::new(cx.listener(|this, _, w, cx| {
+                            this.close_context_menu(cx);
+                            this.open_rename_dialog(w, cx);
+                        })),
+                    ))
+                    .child(menu_item(
+                        "ctx-trash",
+                        "icons/trash-2.svg",
+                        locale.t(TextKey::TrashMoveToTrash),
+                        k_trash,
+                        true,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.trash_current(cx);
+                        })),
+                    ))
+                    .child(divider())
+                    .child(menu_item(
+                        "ctx-settings",
+                        "icons/settings.svg",
+                        locale.t(TextKey::MenuSettings),
+                        k_settings,
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.open_assoc_dialog(cx);
+                        })),
+                    ));
+            }
         } else {
             panel = panel
                 .child(menu_item(

@@ -87,10 +87,6 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/grid-2x2.svg"),
     ),
     ("icons/hash.svg", include_bytes!("../assets/icons/hash.svg")),
-    (
-        "icons/images.svg",
-        include_bytes!("../assets/icons/images.svg"),
-    ),
     ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
     (
         "icons/keyboard.svg",
@@ -108,6 +104,10 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
     (
         "icons/maximize.svg",
         include_bytes!("../assets/icons/maximize.svg"),
+    ),
+    (
+        "icons/message-square.svg",
+        include_bytes!("../assets/icons/message-square.svg"),
     ),
     (
         "icons/minimize.svg",

@@ -956,7 +956,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/info.svg")
+                                                    .path("icons/message-square.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )

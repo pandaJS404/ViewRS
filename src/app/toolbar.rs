@@ -994,7 +994,6 @@ impl ViewRsApp {
         }
         if hovered {
             self.frameless_window_hovered = true;
-            self.wake_frameless_hud(cx);
         } else {
             // 无边框切图/旋转触发窗口尺寸重排期间，系统可能派发瞬时离焦事件；
             // 此时不立即隐藏工具栏，避免鼠标仍在窗内切图时工具栏闪没。
@@ -1294,7 +1293,7 @@ impl ViewRsApp {
                     }))
                     .child(
                         svg()
-                            .path("icons/images.svg")
+                            .path("icons/gallery-horizontal.svg")
                             .size(px(15.0))
                             .text_color(rgb(if self.show_filmstrip && self.files.len() >= 2 {
                                 palette.accent
