@@ -1412,7 +1412,7 @@ impl ViewRsApp {
             .items_center()
             .justify_end();
 
-        if has_files {
+        if has_files && self.current_image.is_some() {
             let ocr_active = self.show_ocr_panel;
             let ocr_tip = if ocr_active {
                 locale.t(TextKey::ToolbarExitLiveText)

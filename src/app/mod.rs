@@ -25,6 +25,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use arboard::{Clipboard, ImageData};
@@ -36,7 +37,10 @@ use theme::{CropDragMode, SettingsTab, TOAST_ERROR_DURATION, TOAST_INFO_DURATION
 use widgets::{current_viewport_size, sanitize_toast_message};
 
 use crate::associations::ExtensionStatus;
-use crate::cache::{ImageCache, Preloader, THUMBNAIL_MAX_EDGE, ThumbnailCache, ThumbnailLoader};
+use crate::cache::{
+    ImageCache, Preloader, THUMBNAIL_MAX_EDGE, THUMBNAIL_WINDOW_RADIUS, ThumbnailCache,
+    ThumbnailLoader,
+};
 use crate::decoder::{self, DecodedImage, Rotation};
 use crate::editor::{EditAdjustments, ExportSettings};
 use crate::i18n::{Locale, TextKey};
@@ -229,10 +233,12 @@ pub struct ViewRsApp {
     settings: AppSettings,
     settings_tab: SettingsTab,
     load_generation: u64,
+    load_gen_atomic: Arc<AtomicU64>,
     scan_generation: u64,
     full_res_loading_gen: Option<u64>,
     last_nav_dir: i8,
     last_nav_step_at: Option<Instant>,
+    rapid_nav_streak: u8,
     display_scale_factor: f32,
     always_on_top: bool,
     wheel_flip_accum: f32,
@@ -443,10 +449,12 @@ impl ViewRsApp {
             settings,
             settings_tab: SettingsTab::Appearance,
             load_generation: 0,
+            load_gen_atomic: Arc::new(AtomicU64::new(0)),
             scan_generation: 0,
             full_res_loading_gen: None,
             last_nav_dir: 1,
             last_nav_step_at: None,
+            rapid_nav_streak: 0,
             display_scale_factor,
             always_on_top: false,
             wheel_flip_accum: 0.0,
@@ -500,14 +508,34 @@ impl ViewRsApp {
     /// - 传入单张图片时：主线程零等待立即解码并显示该图片，同时在后台线程异步扫描同目录全部图片并无缝补全列表与预读。
     /// - 传入文件夹时：后台异步扫描目录（不阻塞窗口渲染），完成后自动加载第 1 张。
     pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.viewport_size = current_viewport_size(window);
+        self.window_size = current_viewport_size(window);
         self.scan_generation = self.scan_generation.wrapping_add(1);
         let scan_gen = self.scan_generation;
         let target_path = path.to_path_buf();
 
+        // 切换到其他目录时主动清空旧目录主图与缩略图缓存并释放 GPU 纹理，防止跨目录累积内存。
+        let prev_dir = self
+            .files
+            .first()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf);
+        let next_dir = if target_path.is_dir() {
+            Some(target_path.clone())
+        } else {
+            target_path.parent().map(Path::to_path_buf)
+        };
+        if prev_dir.is_some() && prev_dir != next_dir {
+            self.clear_active_strip_tiles(cx);
+            self.clear_sharp_viewport_tile(cx);
+            self.cache.clear();
+            self.thumbs.clear();
+            self.flush_evicted_textures(cx);
+        }
+
         if target_path.is_file() {
             // 1) 零等待首帧秒开：直接加载当前打开的图片，不受目录文件数量影响。
             self.files = vec![target_path.clone()];
+            self.viewport_size = self.stage_size(window);
             self.current_index = 0;
             self.filmstrip_anim_pos = 0.0;
             self.filmstrip_anim_vel = 0.0;
@@ -571,6 +599,7 @@ impl ViewRsApp {
                 match result {
                     Ok((files, index)) => {
                         app.files = files;
+                        app.viewport_size = app.stage_size(window);
                         app.current_index = index;
                         app.filmstrip_anim_pos = index as f32;
                         app.filmstrip_anim_vel = 0.0;
@@ -659,7 +688,13 @@ impl ViewRsApp {
     }
 
     fn start_thumb_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.files.len() <= 1 || self.thumbs.loaded_count_for(&self.files) >= self.files.len() {
+        if self.files.len() <= 1
+            || !self.thumbs.has_missing_in_window(
+                &self.files,
+                self.current_index,
+                THUMBNAIL_WINDOW_RADIUS,
+            )
+        {
             return;
         }
         self.thumb_poll_generation = self.thumb_poll_generation.wrapping_add(1);
@@ -678,12 +713,98 @@ impl ViewRsApp {
                         app.last_thumb_revision = rev;
                         cx.notify();
                     }
-                    app.thumbs.loaded_count_for(&app.files) < app.files.len()
+                    app.thumbs.has_missing_in_window(
+                        &app.files,
+                        app.current_index,
+                        THUMBNAIL_WINDOW_RADIUS,
+                    )
                 });
                 if !matches!(keep_going, Ok(true)) {
                     break;
                 }
             }
+        })
+        .detach();
+    }
+
+    /// 切图进入新区域时按需补齐当前索引周边缩略图滑动窗口（无需 Window 引用即可刷新）。
+    fn ensure_filmstrip_window_scheduled(&mut self, cx: &mut Context<Self>) {
+        if !self.show_filmstrip
+            || self.files.len() < 2
+            || !self
+                .thumbs
+                .has_missing_in_window(&self.files, self.current_index, 12)
+        {
+            return;
+        }
+        self.thumb_loader.schedule(&self.files, self.current_index);
+        self.thumb_poll_generation = self.thumb_poll_generation.wrapping_add(1);
+        let generation = self.thumb_poll_generation;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let keep_going = this.update(cx, |app, cx| {
+                    if app.thumb_poll_generation != generation {
+                        return false;
+                    }
+                    let rev = app.thumbs.revision();
+                    if rev != app.last_thumb_revision {
+                        app.last_thumb_revision = rev;
+                        cx.notify();
+                    }
+                    app.thumbs.has_missing_in_window(
+                        &app.files,
+                        app.current_index,
+                        THUMBNAIL_WINDOW_RADIUS,
+                    )
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 静置后按需回收超重邻近缓存、释放残留 GPU 纹理，并在 Windows 上紧缩进程堆与冷工作集。
+    pub(super) fn schedule_idle_memory_trim(
+        &self,
+        expected_gen: u64,
+        delay_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay_ms))
+                .await;
+            let should_trim_os = this
+                .update(cx, |app, cx| {
+                    if app.load_generation != expected_gen {
+                        return false;
+                    }
+                    if let Some(cur_path) = app.files.get(app.current_index) {
+                        // 超过 12 MiB 的非当前邻近缓存（如动图、切片长图或巨图）在空闲期及时让位。
+                        app.cache
+                            .trim_oversized_neighbors(cur_path, 12 * 1024 * 1024);
+                    }
+                    if app.cache.has_evicted() || app.thumbs.has_evicted() {
+                        app.flush_evicted_textures(cx);
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            #[cfg(target_os = "windows")]
+            if should_trim_os {
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::win32_window::trim_process_memory();
+                    })
+                    .await;
+            }
+            #[cfg(not(target_os = "windows"))]
+            let _ = should_trim_os;
         })
         .detach();
     }
@@ -726,7 +847,7 @@ impl ViewRsApp {
         }
     }
 
-    fn flush_evicted_textures(&self, cx: &mut Context<Self>) {
+    pub(super) fn flush_evicted_textures(&self, cx: &mut Context<Self>) {
         for evicted in self.cache.drain_evicted() {
             let kept_by_current = self
                 .current_image
@@ -736,8 +857,21 @@ impl ViewRsApp {
                 .transition_prev
                 .as_ref()
                 .is_some_and(|prev| Arc::ptr_eq(&evicted, &prev.image));
-            if !kept_by_current && !kept_by_prev {
+            let kept_by_proxy = self
+                .upgraded_from_proxy
+                .as_ref()
+                .is_some_and(|proxy| Arc::ptr_eq(&evicted, proxy));
+            if !kept_by_current && !kept_by_prev && !kept_by_proxy {
                 Self::drop_decoded_textures(&evicted, cx);
+            }
+        }
+        for thumb in self.thumbs.drain_evicted() {
+            let kept_by_loading = self
+                .loading_preview
+                .as_ref()
+                .is_some_and(|(preview, _, _)| Arc::ptr_eq(&thumb, preview));
+            if !kept_by_loading {
+                cx.drop_image(thumb, None);
             }
         }
     }
@@ -807,6 +941,19 @@ impl ViewRsApp {
         }
     }
 
+    /// 判断下一次切图/开图时视口是否会落在「适应窗口（FitWindow）」模式。
+    ///
+    /// 「记住选择」仅记住用户显式选择的「适应窗口（0）」或「1:1（1000）」；
+    /// 历史上残留的非 1000 临时手动缩放值安全回退为「适应窗口」。
+    #[inline]
+    fn will_open_in_fit_window(&self) -> bool {
+        self.slideshow_active
+            || self.frameless_fit_mode
+            || self.settings.image_open_zoom == ImageOpenZoom::FitWindow
+            || (self.settings.image_open_zoom == ImageOpenZoom::Remember
+                && self.settings.remembered_zoom_milli != 1000)
+    }
+
     fn apply_loaded_image(
         &mut self,
         path: PathBuf,
@@ -830,28 +977,13 @@ impl ViewRsApp {
         if reset_viewport {
             self.zoom_anim = None;
             self.frameless_anim = None;
-            let remembered = self.settings.remembered_zoom_milli;
-            let open_zoom = self.settings.image_open_zoom;
-            if self.slideshow_active
-                || self.frameless_fit_mode
-                || open_zoom == ImageOpenZoom::FitWindow
-                || (open_zoom == ImageOpenZoom::Remember && remembered == 0)
-            {
+            if self.will_open_in_fit_window() {
                 let (img_w, img_h) = self.image_logical_size(&decoded);
                 self.viewport
                     .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
             } else {
-                let zoom = if open_zoom == ImageOpenZoom::Remember {
-                    remembered as f32 / 1000.0
-                } else {
-                    1.0
-                };
-                let mode = if (zoom - 1.0).abs() < f32::EPSILON {
-                    FitMode::ActualSize
-                } else {
-                    FitMode::Manual
-                };
-                self.viewport.set_zoom_pan_mode(zoom, 0.0, 0.0, mode);
+                self.viewport
+                    .set_zoom_pan_mode(1.0, 0.0, 0.0, FitMode::ActualSize);
             }
         }
         self.current_file_sig = Self::read_file_sig(&path);
@@ -865,10 +997,13 @@ impl ViewRsApp {
             self.thumbs.insert(path, thumb);
         }
         let old = self.current_image.replace(decoded);
-        self.upgraded_from_proxy = None;
+        let old_proxy = self.upgraded_from_proxy.take();
         self.loading_preview = None;
         self.load_error = None;
+        self.clear_active_strip_tiles(cx);
+        self.clear_sharp_viewport_tile(cx);
         self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
+        self.drop_current_texture_if_replaced(old_proxy, self.current_image.as_ref(), cx);
         self.flush_evicted_textures(cx);
         self.metadata = Some(meta);
         self.anim_frame_idx = 0;
@@ -885,6 +1020,7 @@ impl ViewRsApp {
             self.pending_frameless_resize = true;
         }
         self.trigger_directional_preload();
+        self.ensure_filmstrip_window_scheduled(cx);
         self.on_image_changed_for_ocr(cx);
         let flush_gen = self.load_generation;
         cx.spawn(async move |this, cx| {
@@ -892,12 +1028,15 @@ impl ViewRsApp {
                 .timer(Duration::from_millis(450))
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if app.load_generation == flush_gen && app.cache.has_evicted() {
+                if app.load_generation == flush_gen
+                    && (app.cache.has_evicted() || app.thumbs.has_evicted())
+                {
                     app.flush_evicted_textures(cx);
                 }
             });
         })
         .detach();
+        self.schedule_idle_memory_trim(flush_gen, 2200, cx);
     }
 
     fn read_file_sig(path: &Path) -> Option<(PathBuf, u64, Option<SystemTime>)> {
@@ -942,6 +1081,8 @@ impl ViewRsApp {
         self.flush_evicted_textures(cx);
         self.current_file_sig = None;
         self.load_generation = self.load_generation.wrapping_add(1);
+        self.load_gen_atomic
+            .store(self.load_generation, Ordering::Release);
         self.full_res_loading_gen = None;
         let load_gen = self.load_generation;
 
@@ -964,6 +1105,7 @@ impl ViewRsApp {
                         && !files.is_empty()
                     {
                         app.files = files;
+                        app.viewport_size = app.stage_size(window);
                         app.current_index = index;
                         app.filmstrip_anim_pos = index as f32;
                         if app.show_filmstrip {
@@ -1025,6 +1167,8 @@ impl ViewRsApp {
         self.slideshow_paused = false;
         self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
         self.load_generation = self.load_generation.wrapping_add(1);
+        self.load_gen_atomic
+            .store(self.load_generation, Ordering::Release);
         self.scan_generation = self.scan_generation.wrapping_add(1);
         self.anim_generation = self.anim_generation.wrapping_add(1);
         self.full_res_loading_gen = None;
@@ -1066,7 +1210,10 @@ impl ViewRsApp {
 
         let old = self.current_image.take();
         self.drop_current_texture_if_replaced(old, None, cx);
+        self.cache.clear();
+        self.thumbs.clear();
         self.flush_evicted_textures(cx);
+        self.schedule_idle_memory_trim(self.load_generation, 300, cx);
         cx.notify();
     }
 
@@ -1082,7 +1229,6 @@ impl ViewRsApp {
         self.anim_generation = self.anim_generation.wrapping_add(1);
         self.anim_frame_idx = 0;
         self.on_image_changed_for_ocr(cx);
-        self.show_toast(err.to_string(), true, cx);
     }
 
     fn load_current_image(
@@ -1091,20 +1237,30 @@ impl ViewRsApp {
         transition_dir: Option<i8>,
         cx: &mut Context<Self>,
     ) {
-        self.remember_image_zoom();
         self.load_generation = self.load_generation.wrapping_add(1);
+        self.load_gen_atomic
+            .store(self.load_generation, Ordering::Release);
         self.full_res_loading_gen = None;
         self.load_error = None;
         let generation = self.load_generation;
 
         let now = Instant::now();
-        let is_rapid_nav = transition_dir.is_some()
+        let step_fast = transition_dir.is_some()
             && self
                 .last_nav_step_at
-                .is_some_and(|prev| now.duration_since(prev) <= Duration::from_millis(120));
+                .is_some_and(|prev| now.duration_since(prev) <= Duration::from_millis(95));
         if transition_dir.is_some() {
             self.last_nav_step_at = Some(now);
+            self.rapid_nav_streak = if step_fast {
+                self.rapid_nav_streak.saturating_add(1)
+            } else {
+                0
+            };
+        } else {
+            self.rapid_nav_streak = 0;
         }
+        // 仅在真正持续长按连翻（连续 3 次及以上间隔 ≤ 95ms）时启用快翻节流与占位，避免正常连点两次误触发。
+        let is_rapid_nav = self.rapid_nav_streak >= 2;
 
         let Some(path) = self.files.get(self.current_index).cloned() else {
             let old = self.current_image.take();
@@ -1140,9 +1296,14 @@ impl ViewRsApp {
             return;
         }
 
-        // 3) 浏览翻图未命中缓存：若缩略图已在内存中，主画布 0ms 立即用缩略图同步占位，
-        //    与底部缩略图栏保持同帧切换；等后台 2048px 清晰版解完后原地无缝替换。
-        let preview_shown = if let Some(thumb) = self.thumbs.get(&path) {
+        // 3) 仅当目标打开模式为「适应窗口（FitWindow）」时才允许使用 160px 缩略图占位：
+        //    在 1:1 或记住自定义缩放模式下，160px 缩略图无法预知目标原图分辨率，
+        //    若按适应窗口先绘制会必然出现「先缩小一下再弹回 100%」的视觉抖动。
+        let allow_preview = self.will_open_in_fit_window();
+        let preview_shown = if allow_preview
+            && is_rapid_nav
+            && let Some(thumb) = self.thumbs.get(&path)
+        {
             let sz = thumb.size(0);
             let pw = sz.width.0.max(1) as f32;
             let ph = sz.height.0.max(1) as f32;
@@ -1161,15 +1322,37 @@ impl ViewRsApp {
             false
         };
 
-        if self.frameless_fit_mode {
-            self.pending_frameless_resize = true;
+        if allow_preview && !preview_shown {
+            let gen_for_fallback = generation;
+            let path_for_fallback = path.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(220))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.load_generation == gen_for_fallback
+                        && app.loading_preview.is_none()
+                        && app.load_error.is_none()
+                        && app.will_open_in_fit_window()
+                        && !app.cache.contains_base(&path_for_fallback)
+                        && let Some(thumb) = app.thumbs.get(&path_for_fallback)
+                    {
+                        let sz = thumb.size(0);
+                        let pw = sz.width.0.max(1) as f32;
+                        let ph = sz.height.0.max(1) as f32;
+                        app.loading_preview = Some((thumb, pw, ph));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
 
         // 单次切换 0ms 立即启动后台解码；高频连按快翻时防抖 45ms，避免过期超大图塞满线程池拖慢最终停留图。
         // 周边预读延后到目标图加载完成后再触发，优先把全部 CPU 留给当前大图。
         let debounce_ms: u64 = if is_rapid_nav { 45 } else { 0 };
-        let cache = self.cache.clone();
         let path_for_worker = path.clone();
+        let gen_atomic = Arc::clone(&self.load_gen_atomic);
         let final_transition_dir = if preview_shown { None } else { transition_dir };
 
         cx.spawn(async move |this, cx| {
@@ -1177,18 +1360,24 @@ impl ViewRsApp {
                 cx.background_executor()
                     .timer(Duration::from_millis(debounce_ms))
                     .await;
-                let still_current = this
-                    .read_with(cx, |app, _| app.load_generation == generation)
-                    .unwrap_or(false);
-                if !still_current {
+                if gen_atomic.load(Ordering::Acquire) != generation {
                     return;
                 }
             }
 
             let result = cx
                 .background_executor()
-                .spawn(async move { cache.get_or_decode(&path_for_worker) })
+                .spawn(async move {
+                    // 后台线程池排队期间若用户已翻走，0µs 早退跳过磁盘读与像素解码，防止并发内存尖峰。
+                    if gen_atomic.load(Ordering::Acquire) != generation {
+                        return None;
+                    }
+                    Some(decoder::decode_file(&path_for_worker).map(Arc::new))
+                })
                 .await;
+            let Some(result) = result else {
+                return;
+            };
             let _ = this.update(cx, |app, cx| {
                 if app.load_generation != generation {
                     app.flush_evicted_textures(cx);
@@ -1196,6 +1385,8 @@ impl ViewRsApp {
                 }
                 match result {
                     Ok(decoded) => {
+                        // 仅在仍为当前图时写入 LRU 缓存，避免过期快翻图污染缓存并挤出有效邻近图。
+                        app.cache.insert_decoded(path.clone(), Arc::clone(&decoded));
                         app.apply_loaded_image(
                             path,
                             decoded,
@@ -1431,7 +1622,6 @@ impl ViewRsApp {
     }
 
     fn start_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.remember_image_zoom();
         self.last_activity = Instant::now();
         let locale = self.locale();
         if self.files.len() <= 1 {

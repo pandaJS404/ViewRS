@@ -1,6 +1,7 @@
 //! 视口缩放/适应、无边框贴合置顶模式、键鼠手势输入与窗口置顶控制。
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -70,6 +71,7 @@ impl ViewRsApp {
                         self.clear_sharp_viewport_tile(cx);
                         let old = self.current_image.replace(proxy);
                         self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
+                        self.schedule_idle_memory_trim(self.load_generation, 1200, cx);
                         cx.notify();
                     }
                 }
@@ -92,18 +94,40 @@ impl ViewRsApp {
             return;
         };
         let turns = self.rotation_turns;
+        let gen_atomic = Arc::clone(&self.load_gen_atomic);
         self.full_res_loading_gen = Some(generation);
 
-        let task = cx.background_executor().spawn(async move {
-            let mut full = decoder::decode_file_for_display_full(&path)?;
-            for _ in 0..(turns % 4) {
-                full = full.rotated(Rotation::Cw90);
-            }
-            Ok::<_, decoder::DecodeError>(Arc::new(full))
-        });
-
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            // 160ms 稳定防抖：在 1:1 模式下快速连翻多张 4K/8K/16K 图时，
+            // 不在后台线程池并发堆叠多份 33–274 MiB 全尺寸解码缓冲，彻底防止堆碎片和常驻内存暴涨。
+            cx.background_executor()
+                .timer(Duration::from_millis(160))
+                .await;
+            if gen_atomic.load(Ordering::Acquire) != generation {
+                return;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if gen_atomic.load(Ordering::Acquire) != generation {
+                        return None;
+                    }
+                    let mut full = match decoder::decode_file_for_display_full(&path) {
+                        Ok(img) => img,
+                        Err(err) => return Some(Err(err)),
+                    };
+                    if gen_atomic.load(Ordering::Acquire) != generation {
+                        return None;
+                    }
+                    for _ in 0..(turns % 4) {
+                        full = full.rotated(Rotation::Cw90);
+                    }
+                    Some(Ok::<_, decoder::DecodeError>(Arc::new(full)))
+                })
+                .await;
+            let Some(result) = result else {
+                return;
+            };
             let _ = this.update(cx, |app, cx| {
                 if app.load_generation != generation
                     || app.rotation_turns != turns
@@ -124,6 +148,7 @@ impl ViewRsApp {
                         app.upgraded_from_proxy = Some(Arc::clone(prev));
                     }
                     app.drop_current_texture_if_replaced(old, app.current_image.as_ref(), cx);
+                    app.schedule_idle_memory_trim(generation, 1800, cx);
                     cx.notify();
                 }
             });
@@ -132,7 +157,6 @@ impl ViewRsApp {
     }
 
     fn enter_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.remember_image_zoom();
         self.mark_active();
         self.display_scale_factor = window.scale_factor().max(1.0);
         let Some(image) = self.current_image.as_ref() else {
@@ -695,6 +719,7 @@ impl ViewRsApp {
         self.viewport
             .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
         self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
+        self.remember_image_zoom();
         cx.notify();
     }
 
@@ -726,6 +751,7 @@ impl ViewRsApp {
             self.viewport_size.1,
         );
         self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
+        self.remember_image_zoom();
         self.maybe_upgrade_proxy_to_full(window, cx);
         cx.notify();
     }
@@ -762,6 +788,7 @@ impl ViewRsApp {
             }
         }
         self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
+        self.remember_image_zoom();
         self.maybe_upgrade_proxy_to_full(window, cx);
         cx.notify();
     }
@@ -793,6 +820,7 @@ impl ViewRsApp {
             self.viewport_size.1,
         );
         self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
+        self.remember_image_zoom();
         self.maybe_upgrade_proxy_to_full(window, cx);
         cx.notify();
     }

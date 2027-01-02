@@ -21,7 +21,6 @@ use crate::actions::{
     ToggleCheckerboard, ToggleFilmstrip, ToggleFitOrActual, ToggleFramelessFit, ToggleFullscreen,
     ToggleInfo, ToggleSlideshow, ToggleTheme, ToggleToolbar, TrashImage, ZoomIn, ZoomOut,
 };
-use crate::cache::THUMBNAIL_MAX_EDGE;
 use crate::decoder::Rotation;
 use crate::i18n::TextKey;
 use crate::settings::{ToolbarPosition, TransitionMode};
@@ -125,6 +124,10 @@ impl ViewRsApp {
 
 impl Render for ViewRsApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 零锁原子检测并即时回收被淘汰的主图/缩略图 GPU 纹理，防止按住方向键狂翻时显存持续累积。
+        if self.cache.has_evicted() || self.thumbs.has_evicted() {
+            self.flush_evicted_textures(cx);
+        }
         let win_vp = window.viewport_size();
         self.window_size = (
             f32::from(win_vp.width).max(1.0),
@@ -252,6 +255,7 @@ impl Render for ViewRsApp {
             window.set_rem_size(target_rem);
         }
 
+        let mut frameless_resized_this_frame = false;
         if self.pending_frameless_resize && self.frameless_fit_mode {
             self.pending_frameless_resize = false;
             if let Some(image) = self.current_image.as_ref() {
@@ -266,6 +270,8 @@ impl Render for ViewRsApp {
                     ));
                 let (target_w, target_h) =
                     Viewport::frameless_window_size(orig_w, orig_h, budget_w, budget_h);
+                self.frameless_suppress_snap_until =
+                    Some(Instant::now() + std::time::Duration::from_millis(220));
                 self.apply_window_bounds(
                     target_w,
                     target_h,
@@ -277,6 +283,7 @@ impl Render for ViewRsApp {
                 );
                 self.viewport_size = (target_w, target_h);
                 self.viewport.reset_fit(orig_w, orig_h, target_w, target_h);
+                frameless_resized_this_frame = true;
             }
         }
 
@@ -287,9 +294,10 @@ impl Render for ViewRsApp {
         self.last_window_active = is_active;
 
         let new_size = self.stage_size(window);
-        if scale_changed
-            || (new_size.0 - self.viewport_size.0).abs() > 0.5
-            || (new_size.1 - self.viewport_size.1).abs() > 0.5
+        if !frameless_resized_this_frame
+            && (scale_changed
+                || (new_size.0 - self.viewport_size.0).abs() > 0.5
+                || (new_size.1 - self.viewport_size.1).abs() > 0.5)
         {
             // 若缩放动画尚未结束就遇到窗口尺寸变更，先落地动画目标模式与倍率，避免状态卡在半路。
             if let Some(anim) = self.zoom_anim.take() {
@@ -835,15 +843,9 @@ impl Render for ViewRsApp {
 
             let (draw_w, draw_h, pan_x, pan_y, frame_id, active_render_image) =
                 if let Some((ref preview_img, pw, ph)) = self.loading_preview {
-                    // 未命中高清缓存时，先以缩略图按相同比例铺满舞台区域占位，待高清版就绪原地无缝替换。
-                    let max_scale = if pw.max(ph) < (THUMBNAIL_MAX_EDGE as f32) - 2.0 {
-                        1.0
-                    } else {
-                        f32::INFINITY
-                    };
+                    // 连翻/慢图占位：按与 `Viewport::fit_zoom` 一致的等比 contain 铺满舞台，避免小图先缩成原像素再跳变。
                     let scale = (self.viewport_size.0 / pw)
                         .min(self.viewport_size.1 / ph)
-                        .min(max_scale)
                         .max(0.01);
                     (
                         pw * scale,
@@ -1144,9 +1146,6 @@ impl Render for ViewRsApp {
 
             if self.show_checkerboard {
                 frame = frame.bg(rgb(palette.checker_bg));
-                if !self.frameless_fit_mode {
-                    frame = frame.border_1().border_color(rgb(palette.border_color));
-                }
             }
 
             if let Some((sx, sy, sw, sh, sharp_tile)) = sharp_overlay_draw {
@@ -1173,6 +1172,17 @@ impl Render for ViewRsApp {
                 }
             } else {
                 frame = frame.child(img(active_render_image).size_full());
+            }
+
+            if self.show_checkerboard && !self.frameless_fit_mode {
+                // 边框独立绝对叠加在最外层，避免压缩正常流图片尺寸导致 45ms 后锐化层切入时出现 2px 弹跳。
+                frame = frame.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(rgb(palette.border_color)),
+                );
             }
 
             if self.show_ocr_panel && !self.has_modal_dialog() {

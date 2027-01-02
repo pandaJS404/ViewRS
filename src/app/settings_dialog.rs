@@ -184,21 +184,21 @@ impl ViewRsApp {
         .detach();
     }
 
-    /// 记住常规浏览的目标缩放，避免记录动画中间帧或特殊显示模式。
+    /// 记住用户显式选择的基准显示模式（仅「适应窗口」`0` 或「1:1」`1000`），
+    /// 忽略滚轮 / 捏合 / `+/-` 产生的临时手动缩放（`FitMode::Manual`），
+    /// 确保自适应下临时放大看细节后，切图自动恢复适应窗口。
     pub(super) fn remember_image_zoom(&mut self) {
         if self.current_image.is_none() || self.slideshow_active || self.frameless_fit_mode {
             return;
         }
-        let (zoom, mode) = self
+        let mode = self
             .zoom_anim
             .as_ref()
-            .map_or((self.viewport.zoom(), self.viewport.mode()), |anim| {
-                (anim.to_zoom, anim.to_mode)
-            });
-        let remembered = if mode == crate::viewer::FitMode::FitWindow {
-            0
-        } else {
-            (zoom * 1000.0).round().clamp(5.0, 10000.0) as u32
+            .map_or(self.viewport.mode(), |anim| anim.to_mode);
+        let remembered = match mode {
+            crate::viewer::FitMode::FitWindow => 0,
+            crate::viewer::FitMode::ActualSize => 1000,
+            crate::viewer::FitMode::Manual => return,
         };
         if self.settings.remembered_zoom_milli != remembered {
             self.settings.remembered_zoom_milli = remembered;
@@ -215,7 +215,6 @@ impl ViewRsApp {
 
     /// 记录当前窗口位置、尺寸与最大化状态到 `settings.ini`（无边框贴图与全屏下不覆盖常规窗口记忆）。
     pub(super) fn save_window_state(&mut self, window: &gpui::Window) {
-        self.remember_image_zoom();
         if self.frameless_fit_mode || window.is_fullscreen() {
             return;
         }
