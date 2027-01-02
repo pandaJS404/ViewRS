@@ -221,15 +221,52 @@
 
 ### 双主题色板
 
-| 角色 | 深色主题（默认） | 浅色主题 |
-| --- | --- | --- |
-| 画布背景 | `#131314` | `#F8F9FA` |
-| 悬浮栏 / 状态栏 | `#1E1F20` | `#FFFFFF` |
-| 1px 细边框 | `#2F3133` | `#DADCE0` |
-| 悬停背景 | `#2B2D30` | `#F0F4F9` |
-| 主文字 | `#E3E3E3` | `#1F1F1F` |
-| 次文字 | `#9AA0A6` | `#5F6368` |
-| 强调色 | `#8AB4F8` | `#1A73E8` |
+<table>
+  <thead>
+    <tr>
+      <th align="left" width="240">角色</th>
+      <th align="left" width="340">深色主题（默认）</th>
+      <th align="left" width="340">浅色主题</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>画布背景</td>
+      <td><img src="docs/images/swatches/131314.svg" width="14" height="14" align="absmiddle" alt="#131314" /> <code>#131314</code></td>
+      <td><img src="docs/images/swatches/f8f9fa.svg" width="14" height="14" align="absmiddle" alt="#F8F9FA" /> <code>#F8F9FA</code></td>
+    </tr>
+    <tr>
+      <td>悬浮栏 / 状态栏</td>
+      <td><img src="docs/images/swatches/1e1f20.svg" width="14" height="14" align="absmiddle" alt="#1E1F20" /> <code>#1E1F20</code></td>
+      <td><img src="docs/images/swatches/ffffff.svg" width="14" height="14" align="absmiddle" alt="#FFFFFF" /> <code>#FFFFFF</code></td>
+    </tr>
+    <tr>
+      <td>1px 细边框</td>
+      <td><img src="docs/images/swatches/2f3133.svg" width="14" height="14" align="absmiddle" alt="#2F3133" /> <code>#2F3133</code></td>
+      <td><img src="docs/images/swatches/dadce0.svg" width="14" height="14" align="absmiddle" alt="#DADCE0" /> <code>#DADCE0</code></td>
+    </tr>
+    <tr>
+      <td>悬停背景</td>
+      <td><img src="docs/images/swatches/2b2d30.svg" width="14" height="14" align="absmiddle" alt="#2B2D30" /> <code>#2B2D30</code></td>
+      <td><img src="docs/images/swatches/f0f4f9.svg" width="14" height="14" align="absmiddle" alt="#F0F4F9" /> <code>#F0F4F9</code></td>
+    </tr>
+    <tr>
+      <td>主文字</td>
+      <td><img src="docs/images/swatches/e3e3e3.svg" width="14" height="14" align="absmiddle" alt="#E3E3E3" /> <code>#E3E3E3</code></td>
+      <td><img src="docs/images/swatches/1f1f1f.svg" width="14" height="14" align="absmiddle" alt="#1F1F1F" /> <code>#1F1F1F</code></td>
+    </tr>
+    <tr>
+      <td>次文字</td>
+      <td><img src="docs/images/swatches/9aa0a6.svg" width="14" height="14" align="absmiddle" alt="#9AA0A6" /> <code>#9AA0A6</code></td>
+      <td><img src="docs/images/swatches/5f6368.svg" width="14" height="14" align="absmiddle" alt="#5F6368" /> <code>#5F6368</code></td>
+    </tr>
+    <tr>
+      <td>强调色</td>
+      <td><img src="docs/images/swatches/8ab4f8.svg" width="14" height="14" align="absmiddle" alt="#8AB4F8" /> <code>#8AB4F8</code></td>
+      <td><img src="docs/images/swatches/1a73e8.svg" width="14" height="14" align="absmiddle" alt="#1A73E8" /> <code>#1A73E8</code></td>
+    </tr>
+  </tbody>
+</table>
 
 ## 快捷键速查
 
