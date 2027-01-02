@@ -7,7 +7,7 @@
 ## 一、日常开发与更新规则
 
 ### 1. 代码安全与质量红线
-- **禁止**在生产代码中引入 `unsafe`、`catch_unwind`、`.unwrap()`、`LiteralPath` 或 shell 字符串拼接（调用外部命令统一使用参数数组）。
+- **禁止**在生产代码中引入 `catch_unwind`、`.unwrap()`、`LiteralPath` 或 shell 字符串拼接（调用外部命令统一使用参数数组）；`unsafe` 仅允许严格隔离在 `src/win32_window.rs`（Windows 窗口定位/DWM FFI，且须逐处附 `// SAFETY:` 注释），其余业务代码严禁 `unsafe`。
 - 每次改动合并前必须通过：
   - `cargo fmt --check`
   - `cargo clippy --all-targets --offline -- -D warnings`

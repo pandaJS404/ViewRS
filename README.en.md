@@ -2,7 +2,7 @@
   <img src="assets/icon.png" alt="ViewRS Logo" width="96" height="96" />
   <h1>ViewRS</h1>
   <p><strong>A Fast, Minimalist, GPU-Accelerated Cross-Platform Image Viewer</strong></p>
-  <p>Built with Rust &amp; <a href="https://github.com/zed-industries/gpui">GPUI</a> · Zero <code>unsafe</code> in <code>src/</code> · Ultra-long &amp; gigapixel ready · OS-native OCR · Windows Photos shortcuts</p>
+  <p>Built with Rust &amp; <a href="https://github.com/zed-industries/gpui">GPUI</a> · Ultra-long &amp; gigapixel ready · OS-native OCR · Windows Photos shortcuts</p>
 
   <p>
     <a href="README.md">简体中文</a> ·
@@ -17,7 +17,7 @@
     <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/downloads/pandaJS404/ViewRS/total?color=1A73E8" alt="Downloads" /></a>
     <img src="https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust&logoColor=white" alt="Rust 2024" />
     <img src="https://img.shields.io/badge/GPUI-0.3.0-1A73E8" alt="GPUI 0.3.0" />
-    <img src="https://img.shields.io/badge/unsafe-0-2E7D32" alt="Zero Unsafe" />
+    <img src="https://img.shields.io/badge/Rust-Safe%20Core-2E7D32" alt="Safe Rust Core" />
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platforms" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License MIT" /></a>
   </p>
@@ -116,7 +116,7 @@
 | **Chrome** | Integrated `52px` titlebar + `40px` status bar; unified auto-hide (Persistent / 2–5s / Hidden) & wake-mode settings in windowed & fullscreen modes; pure `#000000` fullscreen & slideshow canvas |
 | **Responsiveness & Memory** | SIMD (`fast_image_resize` AVX2/SSE4.1/NEON) `2048px` display proxy + ultra-long strip tiling + async non-blocking decode + directional `Preloader` (±1 neighbor) + `3 entries / 32 MiB` rotation-aware LRU cache |
 | **Shortcuts** | Full compatibility with Windows Photo Viewer / Windows Photos (`Ctrl` maps to `Cmd` on macOS) |
-| **Safety** | Zero `unsafe` in `src/`, zero `catch_unwind`, zero shell string interpolation in print & OS commands |
+| **Safety** | Safe Rust core (minimal isolated Win32 window FFI in `src/win32_window.rs` only), zero `catch_unwind`, zero shell string interpolation in print & OS commands |
 | **Portability** | All 29 Lucide SVG icons and the transparent app icon are embedded in the single binary |
 
 ## Features

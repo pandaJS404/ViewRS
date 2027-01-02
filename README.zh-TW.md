@@ -2,7 +2,7 @@
   <img src="assets/icon.png" alt="ViewRS Logo" width="96" height="96" />
   <h1>ViewRS</h1>
   <p><strong>極簡、跨平台、GPU 加速的桌面圖片檢視器</strong></p>
-  <p>基於 Rust 與 <a href="https://github.com/zed-industries/gpui">GPUI</a> 建構 · 主程式零 <code>unsafe</code> · 億級像素與超長圖直開 · 系統原生 OCR · 相容 Windows 相片快捷鍵</p>
+  <p>基於 Rust 與 <a href="https://github.com/zed-industries/gpui">GPUI</a> 建構 · 億級像素與超長圖直開 · 系統原生 OCR · 相容 Windows 相片快捷鍵</p>
 
   <p>
     <a href="README.md">简体中文</a> ·
@@ -17,7 +17,7 @@
     <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/downloads/pandaJS404/ViewRS/total?color=1A73E8" alt="Downloads" /></a>
     <img src="https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust&logoColor=white" alt="Rust 2024" />
     <img src="https://img.shields.io/badge/GPUI-0.3.0-1A73E8" alt="GPUI 0.3.0" />
-    <img src="https://img.shields.io/badge/unsafe-0-2E7D32" alt="Zero Unsafe" />
+    <img src="https://img.shields.io/badge/Rust-Safe%20Core-2E7D32" alt="Safe Rust Core" />
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platforms" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License MIT" /></a>
   </p>

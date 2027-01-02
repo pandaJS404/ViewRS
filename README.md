@@ -2,7 +2,7 @@
   <img src="assets/icon.png" alt="ViewRS Logo" width="96" height="96" />
   <h1>ViewRS</h1>
   <p><strong>极简、跨平台、GPU 加速的桌面图片查看器</strong></p>
-  <p>基于 Rust 与 <a href="https://github.com/zed-industries/gpui">GPUI</a> 构建 · 主程序零 <code>unsafe</code> · 亿级像素与超长图直开 · 系统原生 OCR · 兼容 Windows 照片快捷键</p>
+  <p>基于 Rust 与 <a href="https://github.com/zed-industries/gpui">GPUI</a> 构建 · 亿级像素与超长图直开 · 系统原生 OCR · 兼容 Windows 照片快捷键</p>
 
   <p>
     <strong>简体中文</strong> ·
@@ -17,7 +17,7 @@
     <a href="https://github.com/pandaJS404/ViewRS/releases"><img src="https://img.shields.io/github/downloads/pandaJS404/ViewRS/total?color=1A73E8" alt="Downloads" /></a>
     <img src="https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust&logoColor=white" alt="Rust 2024" />
     <img src="https://img.shields.io/badge/GPUI-0.3.0-1A73E8" alt="GPUI 0.3.0" />
-    <img src="https://img.shields.io/badge/unsafe-0-2E7D32" alt="Zero Unsafe" />
+    <img src="https://img.shields.io/badge/Rust-Safe%20Core-2E7D32" alt="Safe Rust Core" />
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platforms" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License MIT" /></a>
   </p>
@@ -122,7 +122,7 @@
 | **界面与专注度** | 一体化单层顶栏 + 通栏 `40px` 底栏，窗口与全屏统一支持工具栏自动隐藏（常驻 / 2–5s / 隐藏）及唤醒方式配置，小窗口自动紧凑隐藏，全屏与幻灯片模式强制纯黑 |
 | **翻图速度与低内存** | SIMD（AVX2 / SSE4.1 / NEON）高速 `2048px` 显示代理 + 超长图压缩分段切片 + 异步非阻塞解码 + 方向预读（±1 张）+ `3 张 / 32 MiB` 旋转感知 LRU 缓存 |
 | **操作习惯** | 完整兼容 Windows 图片查看器 / Windows 照片（Photos）标准快捷键，macOS 自动映射 `Cmd` |
-| **安全性** | 主应用 `src/` 零 `unsafe`、零 `catch_unwind`、打印与系统调用严禁 shell 字符串拼接 |
+| **安全性** | 核心业务代码零 `unsafe`（仅 `src/win32_window.rs` 隔离少量 Win32 窗口 FFI）、零 `catch_unwind`、打印与系统调用严禁 shell 字符串拼接 |
 | **分发体积** | 29 个 Lucide SVG 与透明底应用图标编译内嵌，单文件 `.exe` 解压即用，零外部资源目录依赖 |
 
 ## 核心特性

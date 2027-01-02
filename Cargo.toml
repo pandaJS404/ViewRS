@@ -81,7 +81,7 @@ resvg = { version = "0.45", optional = true }
 jxl-oxide = { version = "0.12", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-# Windows 10/11 原生 WinRT OCR（零外部模型、零 unsafe）
+# Windows 10/11 原生 WinRT OCR 与进程内窗口定位/DWM 边框控制
 windows = { version = "0.62.2", default-features = false, features = [
     "Foundation",
     "Foundation_Collections",
@@ -89,6 +89,12 @@ windows = { version = "0.62.2", default-features = false, features = [
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]
