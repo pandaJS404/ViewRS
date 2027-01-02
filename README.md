@@ -187,22 +187,15 @@
 
 ## 支持的图片格式
 
-| 格式 | 扩展名 | 启用方式 | EXIF 方向纠偏 |
-| --- | --- | --- | --- |
-| JPEG | `.jpg`, `.jpeg` | 默认内置 | ✅ |
-| PNG | `.png` | 默认内置 | ✅ |
-| WebP | `.webp` | 默认内置 | ✅ |
-| GIF | `.gif` | 默认内置 | — |
-| BMP | `.bmp` | 默认内置 | — |
-| TIFF | `.tif`, `.tiff` | 默认内置 | ✅ |
-| ICO | `.ico` | 默认内置 | — |
-| QOI | `.qoi` | 默认内置 | — |
-| PNM | `.pnm`, `.ppm`, `.pgm`, `.pbm` | 默认内置 | — |
-| TGA | `.tga` | 默认内置 | — |
-| SVG | `.svg`, `.svgz` | 默认内置（基于 `resvg`） | — |
-| JPEG XL | `.jxl` | 默认内置（基于 `jxl-oxide`） | — |
-| AVIF | `.avif` | 系统原生零依赖（Windows WIC / macOS 13+ ImageIO） | ✅（系统自动） |
-| 相机 RAW | `.cr2`, `.cr3`, `.crw`, `.nef`, `.nrw`, `.arw`, `.sr2`, `.srf`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef`, `.srw`, `.x3f`, `.mrw`, `.erf`, `.kdc`, `.dcr`, `.iiq`, `.3fr`, `.rwl`, `.gpr`, `.raw` | 默认内置（提取容器内最大内嵌 JPEG 预览图，不做去马赛克；佳能 / 尼康 / 索尼新机型 / DNG 多为全尺寸，富士 / OM / 松下等为 1616~4416px 级） | ✅ |
+共支持 **43 种图片扩展名**，全部通过文件头魔数自动识别（防后缀名伪装）：
+
+| 分类 | 扩展名 | 启用方式与特性 | EXIF 方向 |
+| --- | --- | --- | :---: |
+| **常用光栅** | <kbd>.jpg</kbd> <kbd>.jpeg</kbd> <kbd>.png</kbd> <kbd>.webp</kbd> <kbd>.bmp</kbd> <kbd>.tif</kbd> <kbd>.tiff</kbd> <kbd>.ico</kbd> | 默认内置；含纯 Rust ICC 色彩管理、JPEG DCT 缩解与超大 TIFF 流式解码 | ✅ |
+| **多帧动图** | <kbd>.gif</kbd> <kbd>.webp</kbd> <kbd>.png</kbd> *(APNG)* | 默认内置；支持 `Space` 暂停/继续、帧进度显示与旋转后继续播放 | — |
+| **现代与矢量** | <kbd>.avif</kbd> <kbd>.jxl</kbd> <kbd>.svg</kbd> <kbd>.svgz</kbd> | JXL（`jxl-oxide`）/ SVG（`resvg`）默认内置；AVIF 走系统原生零依赖（Win WIC / macOS 13+） | ✅ |
+| **传统与专业** | <kbd>.qoi</kbd> <kbd>.tga</kbd> <kbd>.pnm</kbd> <kbd>.ppm</kbd> <kbd>.pgm</kbd> <kbd>.pbm</kbd> | 默认内置；Windows 支持可选资源管理器缩略图补全 | — |
+| **相机 RAW** *(24 种)* | **佳能** <kbd>.cr2</kbd> <kbd>.cr3</kbd> <kbd>.crw</kbd><br />**尼康** <kbd>.nef</kbd> <kbd>.nrw</kbd><br />**索尼** <kbd>.arw</kbd> <kbd>.sr2</kbd> <kbd>.srf</kbd><br />**富士 / OM / 松下** <kbd>.raf</kbd> <kbd>.orf</kbd> <kbd>.rw2</kbd><br />**通用 / 其他** <kbd>.dng</kbd> <kbd>.pef</kbd> <kbd>.srw</kbd> <kbd>.x3f</kbd> <kbd>.mrw</kbd> <kbd>.erf</kbd> <kbd>.kdc</kbd> <kbd>.dcr</kbd> <kbd>.iiq</kbd> <kbd>.3fr</kbd> <kbd>.rwl</kbd> <kbd>.gpr</kbd> <kbd>.raw</kbd> | 默认内置（提取容器内最大内嵌 JPEG 预览图秒开，不做去马赛克；佳能 / 尼康 / 索尼新机型 / DNG 多为全尺寸，富士 / OM / 松下等为 1616–4416px 级） | ✅ |
 
 ## 核心特性
 

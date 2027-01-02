@@ -156,22 +156,15 @@ winget install pandaJS404.ViewRS
 
 ## Supported Formats
 
-| Format | Extensions | Enabled By | EXIF Orientation |
-| --- | --- | --- | --- |
-| JPEG | `.jpg`, `.jpeg` | Default | ✅ |
-| PNG | `.png` | Default | ✅ |
-| WebP | `.webp` | Default | ✅ |
-| GIF | `.gif` | Default | — |
-| BMP | `.bmp` | Default | — |
-| TIFF | `.tif`, `.tiff` | Default | ✅ |
-| ICO | `.ico` | Default | — |
-| QOI | `.qoi` | Default | — |
-| PNM | `.pnm`, `.ppm`, `.pgm`, `.pbm` | Default | — |
-| TGA | `.tga` | Default | — |
-| SVG | `.svg`, `.svgz` | Default (`resvg`) | — |
-| JPEG XL | `.jxl` | Default (`jxl-oxide`) | — |
-| AVIF | `.avif` | OS-native (Windows WIC / macOS 13+ ImageIO) | ✅ (OS-handled) |
-| Camera RAW | `.cr2`, `.cr3`, `.crw`, `.nef`, `.nrw`, `.arw`, `.sr2`, `.srf`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef`, `.srw`, `.x3f`, `.mrw`, `.erf`, `.kdc`, `.dcr`, `.iiq`, `.3fr`, `.rwl`, `.gpr`, `.raw` | Built-in (extracts the largest embedded JPEG preview, no demosaicing; Canon / Nikon / newer Sony / DNG are usually full-size, Fujifilm / OM / Panasonic are 1616–4416px class) | ✅ |
+Supports **43 file extensions** with magic-byte container detection (resistant to misnamed extensions):
+
+| Category | Extensions | Backend & Notes | EXIF Orientation |
+| --- | --- | --- | :---: |
+| **Common Raster** | <kbd>.jpg</kbd> <kbd>.jpeg</kbd> <kbd>.png</kbd> <kbd>.webp</kbd> <kbd>.bmp</kbd> <kbd>.tif</kbd> <kbd>.tiff</kbd> <kbd>.ico</kbd> | Built-in; includes pure-Rust ICC color management, JPEG DCT scaled decode, and huge TIFF streaming | ✅ |
+| **Animated** | <kbd>.gif</kbd> <kbd>.webp</kbd> <kbd>.png</kbd> *(APNG)* | Built-in; `Space` pause/resume, frame progress, stays animated after rotation | — |
+| **Modern & Vector** | <kbd>.avif</kbd> <kbd>.jxl</kbd> <kbd>.svg</kbd> <kbd>.svgz</kbd> | Built-in JXL (`jxl-oxide`) & SVG (`resvg`); OS-native zero-dep AVIF (Windows WIC / macOS 13+ ImageIO) | ✅ |
+| **Classic & Niche** | <kbd>.qoi</kbd> <kbd>.tga</kbd> <kbd>.pnm</kbd> <kbd>.ppm</kbd> <kbd>.pgm</kbd> <kbd>.pbm</kbd> | Built-in; optional Windows Explorer thumbnail provider supported | — |
+| **Camera RAW** *(24)* | **Canon** <kbd>.cr2</kbd> <kbd>.cr3</kbd> <kbd>.crw</kbd><br />**Nikon** <kbd>.nef</kbd> <kbd>.nrw</kbd><br />**Sony** <kbd>.arw</kbd> <kbd>.sr2</kbd> <kbd>.srf</kbd><br />**Fuji / OM / Panasonic** <kbd>.raf</kbd> <kbd>.orf</kbd> <kbd>.rw2</kbd><br />**Universal / Others** <kbd>.dng</kbd> <kbd>.pef</kbd> <kbd>.srw</kbd> <kbd>.x3f</kbd> <kbd>.mrw</kbd> <kbd>.erf</kbd> <kbd>.kdc</kbd> <kbd>.dcr</kbd> <kbd>.iiq</kbd> <kbd>.3fr</kbd> <kbd>.rwl</kbd> <kbd>.gpr</kbd> <kbd>.raw</kbd> | Built-in (extracts largest embedded JPEG preview without demosaicing; Canon / Nikon / newer Sony / DNG are usually full-size, Fujifilm / OM / Panasonic are 1616–4416px class) | ✅ |
 
 ## Features
 
