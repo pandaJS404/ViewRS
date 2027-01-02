@@ -39,9 +39,9 @@ pub const NAV_BUTTONS_HIDE_OPTIONS: &[u64] = &[NAV_BUTTONS_OFF, 2, 3, 5, 0];
 /// 打开或手动切换图片时的默认缩放策略。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ImageOpenZoom {
-    #[default]
     FitWindow,
     ActualSize,
+    #[default]
     Remember,
 }
 
@@ -545,6 +545,8 @@ pub struct AppSettings {
     pub ocr_continuous_mode: bool,
     /// 按 `Esc`（无弹窗/全屏/浮层时）直接退出应用（默认关闭）。
     pub esc_quit_app: bool,
+    /// 进入无边框贴图模式时自动置顶窗口，退出时恢复原有置顶状态（默认开启）。
+    pub frameless_auto_top: bool,
     /// 左右切换按钮鼠标静置自动隐藏的秒数（`0` 表示常驻，`NAV_BUTTONS_OFF` 表示不显示）。
     pub nav_buttons_hide_secs: u64,
     /// 切换图片时的过渡动画模式。
@@ -594,7 +596,7 @@ impl Default for AppSettings {
             sort_field: SortField::Name,
             sort_ascending: true,
             free_drag_image: true,
-            image_open_zoom: ImageOpenZoom::FitWindow,
+            image_open_zoom: ImageOpenZoom::Remember,
             remembered_zoom_milli: 0,
             wheel_zoom_percent: 12,
             anim_auto_play: true,
@@ -603,6 +605,7 @@ impl Default for AppSettings {
             editor_overwrite_original: false,
             ocr_continuous_mode: false,
             esc_quit_app: false,
+            frameless_auto_top: true,
             nav_buttons_hide_secs: 3,
             transition_mode: TransitionMode::Fade,
             wheel_action: WheelAction::Zoom,
@@ -706,6 +709,7 @@ impl AppSettings {
              editor_overwrite_original={}\n\
              ocr_continuous_mode={}\n\
              esc_quit_app={}\n\
+             frameless_auto_top={}\n\
              nav_buttons_hide_secs={}\n\
              transition_mode={}\n\
              wheel_action={}\n\
@@ -742,6 +746,7 @@ impl AppSettings {
             self.editor_overwrite_original,
             self.ocr_continuous_mode,
             self.esc_quit_app,
+            self.frameless_auto_top,
             nav_hide,
             self.transition_mode.as_key(),
             self.wheel_action.as_key(),
@@ -894,6 +899,11 @@ impl AppSettings {
                 "esc_quit_app" => {
                     if let Ok(b) = val.parse::<bool>() {
                         s.esc_quit_app = b;
+                    }
+                }
+                "frameless_auto_top" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        s.frameless_auto_top = b;
                     }
                 }
                 "nav_buttons_hide_secs" => {
@@ -1215,6 +1225,7 @@ mod tests {
             editor_overwrite_original: true,
             ocr_continuous_mode: true,
             esc_quit_app: true,
+            frameless_auto_top: false,
             nav_buttons_hide_secs: 5,
             transition_mode: TransitionMode::Slide,
             wheel_action: WheelAction::Navigate,
@@ -1268,7 +1279,7 @@ mod tests {
             "remembered_zoom_milli=10001\n",
         ] {
             let settings = AppSettings::from_ini(ini);
-            assert_eq!(settings.image_open_zoom, ImageOpenZoom::FitWindow);
+            assert_eq!(settings.image_open_zoom, ImageOpenZoom::Remember);
             assert_eq!(settings.remembered_zoom_milli, 0);
         }
     }

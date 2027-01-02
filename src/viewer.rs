@@ -244,9 +244,14 @@ impl Viewport {
         view_h: f32,
     ) {
         let old_zoom = self.zoom;
-        let new_zoom = (old_zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let mut new_zoom = (old_zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         if (new_zoom - old_zoom).abs() < f32::EPSILON {
             return;
+        }
+        // 滚轮 / 键盘缩放回到接近 100%（±0.8%）时自动吸附为精确 1:1 实际尺寸，避免顶栏 1:1 状态丢失。
+        let snapped_actual = (new_zoom - 1.0).abs() < 0.008;
+        if snapped_actual {
+            new_zoom = 1.0;
         }
 
         let rel_x = cursor_x - view_w * 0.5;
@@ -256,7 +261,11 @@ impl Viewport {
         self.pan_x = rel_x - (rel_x - self.pan_x) * ratio;
         self.pan_y = rel_y - (rel_y - self.pan_y) * ratio;
         self.zoom = new_zoom;
-        self.mode = FitMode::Manual;
+        self.mode = if snapped_actual {
+            FitMode::ActualSize
+        } else {
+            FitMode::Manual
+        };
         self.clamp_pan(img_w, img_h, view_w, view_h);
     }
 
@@ -286,7 +295,9 @@ impl Viewport {
         }
         self.pan_x += dx;
         self.pan_y += dy;
-        self.mode = FitMode::Manual;
+        if self.mode != FitMode::ActualSize {
+            self.mode = FitMode::Manual;
+        }
         self.clamp_pan(img_w, img_h, view_w, view_h);
     }
 
@@ -294,7 +305,9 @@ impl Viewport {
     pub fn pan_by(&mut self, dx: f32, dy: f32, img_w: f32, img_h: f32, view_w: f32, view_h: f32) {
         self.pan_x += dx;
         self.pan_y += dy;
-        self.mode = FitMode::Manual;
+        if self.mode != FitMode::ActualSize {
+            self.mode = FitMode::Manual;
+        }
         self.clamp_free_pan(img_w, img_h, view_w, view_h);
     }
 
@@ -518,6 +531,35 @@ mod tests {
         assert_eq!(vp.mode(), FitMode::FitWindow);
         assert_eq!(vp.pan_x(), 0.0);
         assert_eq!(vp.pan_y(), 0.0);
+    }
+
+    #[test]
+    fn pan_preserves_actual_size_mode_for_toggle() {
+        let mut vp = Viewport::new();
+        vp.toggle_fit_or_actual(2000.0, 1000.0, 1000.0, 600.0);
+        assert_eq!(vp.mode(), FitMode::ActualSize);
+
+        vp.pan_by_clamped(-80.0, 40.0, 2000.0, 1000.0, 1000.0, 600.0, false);
+        assert_eq!(vp.mode(), FitMode::ActualSize);
+        assert!((vp.pan_x() + 80.0).abs() < 1e-4);
+
+        // 在 1:1 下平移后再切换应直接回到适应窗口，不会掉回 Manual 需点两次。
+        vp.toggle_fit_or_actual(2000.0, 1000.0, 1000.0, 600.0);
+        assert_eq!(vp.mode(), FitMode::FitWindow);
+    }
+
+    #[test]
+    fn zoom_at_returning_to_actual_size_restores_actual_mode() {
+        let mut vp = Viewport::new();
+        vp.toggle_fit_or_actual(2000.0, 1000.0, 1000.0, 600.0);
+        assert_eq!(vp.mode(), FitMode::ActualSize);
+
+        vp.zoom_at(1.12, 500.0, 300.0, 2000.0, 1000.0, 1000.0, 600.0);
+        assert_eq!(vp.mode(), FitMode::Manual);
+
+        vp.zoom_at(1.0 / 1.12, 500.0, 300.0, 2000.0, 1000.0, 1000.0, 600.0);
+        assert_eq!(vp.mode(), FitMode::ActualSize);
+        assert!((vp.zoom() - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]
