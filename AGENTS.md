@@ -30,7 +30,7 @@
 ### 3. 更新机制与 Cloudflare 镜像约束
 - 应用更新采用双源回退：**优先请求 GitHub Releases**（短超时连接探测），不可达或超时时自动回退至 Cloudflare Worker 边缘缓存镜像 `https://dl.942159879.xyz/latest.json`（5 分钟缓存 + WAF 单 IP 限流），以节省 CF 免费额度。
 - 严格保留受信任 HTTPS 主机白名单（`is_trusted_update_url`）与纯 Rust SHA-256 强制校验。
-- 更新功能/默认行为（如自动检查频率、镜像地址）变更时，必须同步更新 4 份 README 与 `src/updater.rs` 顶部注释，避免文案与实现脱节。
+- 更新功能/默认行为（如自动检查频率、镜像地址）变更时，必须同步更新 5 份 README 与 `src/updater.rs` 顶部注释，避免文案与实现脱节。
 
 ### 4. 提交与操作边界
 - **未经用户明确要求或确认，禁止擅自 `git commit`、`git push`、打 tag、发版或关闭 GitHub Issues。**
@@ -48,11 +48,12 @@
 2. **`Cargo.lock`**：执行 `cargo check --offline` 或 `cargo test --offline` 同步 `viewrs` 包版本并一并提交。
 3. **`CHANGELOG.md`**：在顶部新增 `## [vx.y.z] - YYYY-MM-DD` 章节。
    - 必须准确编写面向用户的中文条目——**应用内升级弹窗、Cloudflare `/latest.json` 镜像与 `.github/scripts/build_release_notes.py` 均直接解析此文件**。
-4. **4 份语言 README**（有新功能、快捷键变更、设置项新增或行为调整时必须同步）：
+4. **5 份语言 README**（有新功能、快捷键变更、设置项新增或行为调整时必须同步）：
    - `README.md`（简体中文，含项目结构目录说明）
    - `README.en.md`
    - `README.zh-TW.md`
    - `README.ja.md`
+   - `README.ru.md`
 5. **按需检查的辅助文档**：
    - `THIRD_PARTY_NOTICES.md`：新增或更换第三方依赖/许可证时更新。
    - `TESTING.md`：测试或验收流程变更时更新。
@@ -74,7 +75,7 @@
 
 ### 自动构建核对（`.github/workflows/release.yml`）
 - [ ] `windows-latest`、`ubuntu-latest`、`macos-15-intel`（含 `arm64` 交叉编译）全部成功。
-- [ ] `Publish GitHub Release` 成功上传 **9 个安装包 + 9 个 `.sha256` 校验文件**（便携压缩包均已包含 `README.md` / `README.en.md` / `README.zh-TW.md` / `README.ja.md`）。
+- [ ] `Publish GitHub Release` 成功上传 **9 个安装包 + 9 个 `.sha256` 校验文件**（便携压缩包均已包含 `README.md` / `README.en.md` / `README.zh-TW.md` / `README.ja.md` / `README.ru.md`）。
 - [ ] GitHub Release Notes 已由 `.github/scripts/build_release_notes.py` 自动填入：直接下载表、SmartScreen / macOS `xattr -cr` 首次启动提示、`.sha256` 说明及 `CHANGELOG.md` 对应中文更新内容。
 
 ### 发版后收尾
