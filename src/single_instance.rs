@@ -14,7 +14,7 @@ use std::fs;
 #[cfg(not(target_os = "macos"))]
 use std::hash::{BuildHasher, Hasher};
 #[cfg(not(target_os = "macos"))]
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(not(target_os = "macos"))]
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 #[cfg(any(not(target_os = "macos"), test))]
@@ -104,6 +104,13 @@ fn generate_token() -> String {
     format!("{:016x}{:016x}", h1.finish(), h2.finish())
 }
 
+/// 单实例本地 IPC 单行请求最大允许字节数（64 KiB，防异常本机进程无换行灌流 OOM）。
+#[cfg(not(target_os = "macos"))]
+const MAX_IPC_LINE_BYTES: u64 = 64 * 1024;
+/// 单实例本地 IPC 响应行最大允许字节数（256 B）。
+#[cfg(not(target_os = "macos"))]
+const MAX_IPC_RESP_BYTES: u64 = 256;
+
 /// 尝试将打开请求转发给已在运行的 ViewRS 主实例。
 ///
 /// 返回 `true` 表示主实例已成功接收并确认（当前进程应立即退出）。
@@ -130,9 +137,9 @@ pub fn try_forward_to_existing(path: Option<&Path>) -> bool {
         return false;
     }
 
-    let mut reader = BufReader::new(stream);
+    let reader = BufReader::new(stream);
     let mut resp = String::new();
-    reader.read_line(&mut resp).is_ok() && resp.trim() == "OK"
+    reader.take(MAX_IPC_RESP_BYTES).read_line(&mut resp).is_ok() && resp.trim() == "OK"
 }
 
 /// 主实例单实例锁守卫与消息接收端；Drop 时清理自己的 `instance.lock`。
@@ -187,9 +194,13 @@ pub fn start_server() -> Option<SingleInstanceServer> {
                 let Ok(cloned) = stream.try_clone() else {
                     continue;
                 };
-                let mut reader = BufReader::new(cloned);
+                let reader = BufReader::new(cloned);
                 let mut line = String::new();
-                if reader.read_line(&mut line).is_err() {
+                if reader
+                    .take(MAX_IPC_LINE_BYTES)
+                    .read_line(&mut line)
+                    .is_err()
+                {
                     continue;
                 }
                 if let Some(maybe_path) = decode_request(&line, &expected_token) {

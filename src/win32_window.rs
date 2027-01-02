@@ -61,8 +61,9 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     if pid != state.target_pid {
         return BOOL(1);
     }
-    // SAFETY: 只读查询窗口可见性与所有者，不修改窗口状态。
+    // SAFETY: 只读查询窗口可见性，不修改窗口状态。
     let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+    // SAFETY: 只读查询窗口所有者句柄，不修改窗口状态。
     let has_owner = unsafe { GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| !owner.is_invalid()) };
     if visible && !has_owner {
         state.found = Some(hwnd);
@@ -307,6 +308,7 @@ pub fn restore_saved_window_bounds(saved: SavedWin32Bounds) -> Result<(), String
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: `mi` 已初始化且 `cbSize` 匹配。
     let (x, y, w, h) = if unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
         let work_w = (mi.rcWork.right - mi.rcWork.left).max(160);
         let work_h = (mi.rcWork.bottom - mi.rcWork.top).max(96);
@@ -393,6 +395,7 @@ pub fn resize_frameless_window_fast(
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: `mi` 已初始化且 `cbSize` 匹配。
     if !unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
         return Err("GetMonitorInfoW 调用失败".to_owned());
     }
@@ -405,8 +408,8 @@ pub fn resize_frameless_window_fast(
     let delta = compute_client_border_delta(hwnd);
     let (x, y, outer_w, outer_h) = Viewport::frameless_window_bounds(
         delta.cur_rect,
-        target_client_w + delta.border_w,
-        target_client_h + delta.border_h,
+        target_client_w.saturating_add(delta.border_w),
+        target_client_h.saturating_add(delta.border_h),
         work_area,
         false,
     );
@@ -470,8 +473,8 @@ pub fn restore_and_position_window(
     let delta = compute_client_border_delta(hwnd);
     let (x, y, outer_w, outer_h) = Viewport::frameless_window_bounds(
         delta.cur_rect,
-        target_client_w + delta.border_w,
-        target_client_h + delta.border_h,
+        target_client_w.saturating_add(delta.border_w),
+        target_client_h.saturating_add(delta.border_h),
         work_area,
         force_center || was_zoomed,
     );

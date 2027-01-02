@@ -873,8 +873,19 @@ pub fn parse_sha256_text(raw: &str) -> Option<String> {
     }
 }
 
-/// 强制 curl 仅允许 HTTPS（含重定向），防止被降级到 `http://` 或其他协议。
-const CURL_HTTPS_ONLY_ARGS: [&str; 4] = ["--proto", "=https", "--proto-redir", "=https"];
+/// 强制 curl 仅允许 HTTPS（含重定向）并限制最大重定向次数，防止降级或重定向循环。
+const CURL_HTTPS_ONLY_ARGS: [&str; 6] = [
+    "--proto",
+    "=https",
+    "--proto-redir",
+    "=https",
+    "--max-redirs",
+    "5",
+];
+/// 文本类更新接口（Release JSON / CHANGELOG / SHA-256）最大响应体积（4 MiB）。
+const MAX_UPDATE_TEXT_BYTES: usize = 4 * 1024 * 1024;
+/// 更新安装包最大允许下载体积（256 MiB，防 chunked 无限流写满磁盘）。
+const MAX_UPDATE_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
 
 fn curl_command() -> Command {
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
@@ -930,24 +941,27 @@ fn curl_effective_url(url: &str) -> Result<String, String> {
         return Err(format!("检查更新失败：{msg}"));
     }
     let effective = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if effective.starts_with("https://") {
+    if is_trusted_update_url(&effective) {
         Ok(effective)
     } else {
-        Err("检查更新失败：重定向地址无效".to_owned())
+        Err("检查更新失败：重定向地址不在受信任白名单内".to_owned())
     }
 }
 
 fn curl_get_text(url: &str) -> Result<String, String> {
-    if !url.starts_with("https://") {
-        return Err("仅允许 HTTPS 请求".to_owned());
+    if !is_trusted_update_url(url) {
+        return Err("仅允许请求受信任的 HTTPS 更新地址".to_owned());
     }
     let ua = format!("ViewRS/{CURRENT_VERSION} (+https://github.com/{GITHUB_REPO})");
+    let max_size = MAX_UPDATE_TEXT_BYTES.to_string();
     let output = curl_command()
         .args(CURL_HTTPS_ONLY_ARGS)
         .args([
             "-fsSL",
             "--max-time",
             "12",
+            "--max-filesize",
+            &max_size,
             "-H",
             "Accept: application/vnd.github+json",
             "-H",
@@ -964,6 +978,9 @@ fn curl_get_text(url: &str) -> Result<String, String> {
             .find(|l| !l.is_empty())
             .unwrap_or("网络请求失败");
         return Err(format!("检查更新失败：{msg}"));
+    }
+    if output.stdout.len() > MAX_UPDATE_TEXT_BYTES {
+        return Err("更新元数据体积超过安全上限".to_owned());
     }
     String::from_utf8(output.stdout).map_err(|_| "更新响应不是有效 UTF-8".to_owned())
 }
@@ -1000,16 +1017,19 @@ fn curl_content_length(url: &str) -> Option<u64> {
 }
 
 fn curl_download_file(url: &str, dest: &Path, progress: &DownloadProgress) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err("仅允许 HTTPS 下载".to_owned());
+    if !is_trusted_update_url(url) {
+        return Err("仅允许从受信任的 HTTPS 地址下载".to_owned());
     }
     let ua = format!("ViewRS/{CURRENT_VERSION}");
+    let max_size = MAX_UPDATE_INSTALLER_BYTES.to_string();
     let mut child = curl_command()
         .args(CURL_HTTPS_ONLY_ARGS)
         .args([
             "-fsSL",
             "--max-time",
             "180",
+            "--max-filesize",
+            &max_size,
             "-H",
             &format!("User-Agent: {ua}"),
             "-o",
@@ -1023,14 +1043,23 @@ fn curl_download_file(url: &str, dest: &Path, progress: &DownloadProgress) -> Re
 
     loop {
         if let Ok(meta) = fs::metadata(dest) {
-            progress
-                .downloaded_bytes
-                .store(meta.len(), Ordering::Relaxed);
+            let len = meta.len();
+            if len > MAX_UPDATE_INSTALLER_BYTES {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(dest);
+                return Err("下载安装包体积超过安全上限（256 MiB），已中止".to_owned());
+            }
+            progress.downloaded_bytes.store(len, Ordering::Relaxed);
         }
         match child.try_wait() {
             Ok(Some(status)) => {
                 if let Ok(meta) = fs::metadata(dest) {
                     let len = meta.len();
+                    if len > MAX_UPDATE_INSTALLER_BYTES {
+                        let _ = fs::remove_file(dest);
+                        return Err("下载安装包体积超过安全上限（256 MiB），已删除".to_owned());
+                    }
                     progress.downloaded_bytes.store(len, Ordering::Relaxed);
                     if progress.total_bytes.load(Ordering::Relaxed) == 0 && len > 0 {
                         progress.total_bytes.store(len, Ordering::Relaxed);

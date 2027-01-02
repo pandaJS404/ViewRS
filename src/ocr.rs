@@ -442,21 +442,57 @@ fn recognize_windows(image: &RgbaImage, language_tag: Option<&str>) -> Result<Oc
     })
 }
 
+/// 在本进程独占的 `0o700` 临时子目录中以 `create_new` + `0o600` 写入 OCR 临时 PNG，
+/// 防止多用户系统 `/tmp` 下的符号链接覆盖竞争。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn write_ocr_temp_png(
+    image: &RgbaImage,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    use std::io::{BufWriter, Write};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = OCR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_dir =
+        std::env::temp_dir().join(format!("viewrs-ocr-{}-{nanos}-{seq}", std::process::id()));
+    let mut dir_builder = std::fs::DirBuilder::new();
+    dir_builder.mode(0o700);
+    dir_builder
+        .create(&temp_dir)
+        .map_err(|e| format!("创建 OCR 临时目录失败：{e}"))?;
+    let temp_path = temp_dir.join("input.png");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp_path)
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            format!("创建 OCR 临时图失败：{e}")
+        })?;
+    let mut writer = BufWriter::new(file);
+    if let Err(e) = image
+        .write_to(&mut writer, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())
+        .and_then(|()| writer.flush().map_err(|e| e.to_string()))
+    {
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        return Err(format!("保存 OCR 临时图失败：{e}"));
+    }
+    Ok((temp_dir, temp_path))
+}
+
 #[cfg(target_os = "macos")]
 fn recognize_macos(image: &RgbaImage) -> Result<OcrOutput, String> {
     use std::process::Command;
 
-    let temp_path = std::env::temp_dir().join(format!(
-        "viewrs_ocr_{}_{}.png",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    image
-        .save(&temp_path)
-        .map_err(|e| format!("保存 OCR 临时图失败：{e}"))?;
+    let (temp_dir, temp_path) = write_ocr_temp_png(image)?;
 
     const SWIFT_SCRIPT: &str = r#"
 import Foundation
@@ -497,13 +533,14 @@ do {
 }
 "#;
 
-    let path_str = temp_path
-        .to_str()
-        .ok_or_else(|| "临时路径无效".to_owned())?;
+    let path_str = temp_path.to_str().ok_or_else(|| {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        "临时路径无效".to_owned()
+    })?;
     let output = Command::new("/usr/bin/swift")
         .args(["-e", SWIFT_SCRIPT, path_str])
         .output();
-    let _ = std::fs::remove_file(&temp_path);
+    let _ = std::fs::remove_dir_all(&temp_dir);
 
     let output = output.map_err(|e| format!("调用 macOS Vision OCR 失败：{e}"))?;
     if !output.status.success() {
@@ -555,21 +592,12 @@ do {
 fn recognize_linux(image: &RgbaImage, language_tag: Option<&str>) -> Result<OcrOutput, String> {
     use std::process::Command;
 
-    let temp_path = std::env::temp_dir().join(format!(
-        "viewrs_ocr_{}_{}.png",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    image
-        .save(&temp_path)
-        .map_err(|e| format!("保存 OCR 临时图失败：{e}"))?;
+    let (temp_dir, temp_path) = write_ocr_temp_png(image)?;
 
-    let path_str = temp_path
-        .to_str()
-        .ok_or_else(|| "临时路径无效".to_owned())?;
+    let path_str = temp_path.to_str().ok_or_else(|| {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        "临时路径无效".to_owned()
+    })?;
     let lang = language_tag.unwrap_or("chi_sim+eng");
     let mut output = Command::new("tesseract")
         .args([path_str, "stdout", "--psm", "3", "-l", lang])
@@ -582,7 +610,7 @@ fn recognize_linux(image: &RgbaImage, language_tag: Option<&str>) -> Result<OcrO
             .args([path_str, "stdout", "--psm", "3"])
             .output();
     }
-    let _ = std::fs::remove_file(&temp_path);
+    let _ = std::fs::remove_dir_all(&temp_dir);
 
     let output = output.map_err(|_| {
         "未检测到 tesseract 命令。请先安装：sudo apt install tesseract-ocr tesseract-ocr-chi-sim"
