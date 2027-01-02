@@ -1,5 +1,6 @@
 /target
 /dist
+/tests_hell
 *.zip
 *.msi
 *.dmg
