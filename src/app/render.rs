@@ -214,6 +214,23 @@ impl Render for ViewRsApp {
             self.slideshow_hud_hovered = false;
         }
 
+        let want_frameless_hud = self.frameless_fit_mode
+            && !self.has_modal_dialog()
+            && self.context_menu_pos.is_none()
+            && (self.frameless_hud_visible || self.frameless_hud_hovered);
+        self.frameless_hud_fade.set_target(
+            if want_frameless_hud { 1.0 } else { 0.0 },
+            CHROME_REVEAL_MS,
+            CHROME_HIDE_MS,
+            reduce_motion,
+        );
+        if self.frameless_hud_fade.advance(reduce_motion) {
+            window.request_animation_frame();
+        }
+        if !self.frameless_hud_fade.is_visible() {
+            self.frameless_hud_hovered = false;
+        }
+
         let want_info = self.show_info && self.metadata.is_some();
         self.info_fade.set_target(
             if want_info { 1.0 } else { 0.0 },
@@ -249,7 +266,15 @@ impl Render for ViewRsApp {
                     ));
                 let (target_w, target_h) =
                     Viewport::frameless_window_size(orig_w, orig_h, budget_w, budget_h);
-                self.apply_window_bounds(target_w, target_h, false, false, window, cx);
+                self.apply_window_bounds(
+                    target_w,
+                    target_h,
+                    false,
+                    false,
+                    super::viewport_input::FramelessBoundsMode::ResizeInPlace,
+                    window,
+                    cx,
+                );
                 self.viewport_size = (target_w, target_h);
                 self.viewport.reset_fit(orig_w, orig_h, target_w, target_h);
             }
@@ -266,7 +291,12 @@ impl Render for ViewRsApp {
             || (new_size.0 - self.viewport_size.0).abs() > 0.5
             || (new_size.1 - self.viewport_size.1).abs() > 0.5
         {
-            self.zoom_anim = None;
+            // 若缩放动画尚未结束就遇到窗口尺寸变更，先落地动画目标模式与倍率，避免状态卡在半路。
+            if let Some(anim) = self.zoom_anim.take() {
+                let (z, px_val, py_val, _) = anim.sample(true);
+                self.viewport
+                    .set_zoom_pan_mode(z, px_val, py_val, anim.to_mode);
+            }
             self.viewport_size = new_size;
             if let Some(image) = self.current_image.as_ref() {
                 let (img_w, img_h) = self.image_logical_size(image);
@@ -274,6 +304,9 @@ impl Render for ViewRsApp {
                     .on_resize(img_w, img_h, new_size.0, new_size.1);
                 if self.frameless_fit_mode
                     && self.viewport.mode() == crate::viewer::FitMode::FitWindow
+                    && self
+                        .frameless_suppress_snap_until
+                        .is_none_or(|until| Instant::now() >= until)
                 {
                     let ratio_scale =
                         (new_size.0 / img_w.max(1.0)).min(new_size.1 / img_h.max(1.0));
@@ -310,7 +343,15 @@ impl Render for ViewRsApp {
                                 let th = (img_h * s).round().clamp(96.0, win_h.max(96.0));
                                 if (win_w - tw).abs() > 2.0 || (win_h - th).abs() > 2.0 {
                                     app.frameless_budget_size = Some((tw, th));
-                                    app.apply_window_bounds(tw, th, false, false, window, cx);
+                                    app.apply_window_bounds(
+                                        tw,
+                                        th,
+                                        false,
+                                        false,
+                                        super::viewport_input::FramelessBoundsMode::ResizeInPlace,
+                                        window,
+                                        cx,
+                                    );
                                 }
                             });
                         })
@@ -348,6 +389,9 @@ impl Render for ViewRsApp {
             .items_center()
             .justify_center()
             .bg(rgb(canvas_bg))
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                this.set_frameless_window_hovered(*hovered, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenFile, w, cx| {
                 if !this.has_modal_dialog() {
                     this.open_file_dialog(w, cx);
@@ -441,15 +485,7 @@ impl Render for ViewRsApp {
                 if this.has_modal_dialog() {
                     return;
                 }
-                this.mark_active();
-                if this.frameless_fit_mode {
-                    this.frameless_fit_mode = false;
-                    this.pre_frameless_size = None;
-                    this.frameless_budget_size = None;
-                    this.frameless_bounds_gen = this.frameless_bounds_gen.wrapping_add(1);
-                }
-                w.toggle_fullscreen();
-                cx.notify();
+                this.toggle_fullscreen_clean(w, cx);
             }))
             .on_action(cx.listener(|this, _: &ReloadImage, w, cx| {
                 if !this.has_modal_dialog() {
@@ -661,6 +697,14 @@ impl Render for ViewRsApp {
                 if matches!(event.keystroke.key.as_str(), "up" | "down")
                     && let Some(image) = this.current_image.as_ref()
                 {
+                    if let Some(prev_anim) = this.zoom_anim.take() {
+                        this.viewport.set_zoom_pan_mode(
+                            prev_anim.to_zoom,
+                            prev_anim.to_pan_x,
+                            prev_anim.to_pan_y,
+                            prev_anim.to_mode,
+                        );
+                    }
                     let (img_w, img_h) = this.image_logical_size(image);
                     let pan_step = (this.viewport_size.1 * 0.12).clamp(48.0, 140.0);
                     let dy = if event.keystroke.key.as_str() == "up" {
@@ -835,15 +879,30 @@ impl Render for ViewRsApp {
                     )
                 };
 
+            let (fl_scale, fl_opacity) = if let Some(anim) = self.frameless_anim {
+                let (s, o, finished) = anim.sample(reduce_motion);
+                if finished {
+                    self.frameless_anim = None;
+                    (1.0_f32, 1.0_f32)
+                } else {
+                    window.request_animation_frame();
+                    (s, o)
+                }
+            } else {
+                (1.0_f32, 1.0_f32)
+            };
+
             let scale = self.display_scale_factor.max(1.0);
             let win_size = window.viewport_size();
             let stage_w = f32::from(win_size.width).max(1.0);
             let stage_h = (f32::from(win_size.height) - top_inset - bottom_inset).max(1.0);
-            let mut frame_w = draw_w * anim_scale;
-            let mut frame_h = draw_h * anim_scale;
+            let mut frame_w = draw_w * anim_scale * fl_scale;
+            let mut frame_h = draw_h * anim_scale * fl_scale;
+            let frame_opacity = anim_opacity * fl_opacity;
             let frameless_exact_fit = self.frameless_fit_mode
                 && self.viewport.mode() == crate::viewer::FitMode::FitWindow
                 && self.zoom_anim.is_none()
+                && self.frameless_anim.is_none()
                 && transition_raw.is_none()
                 && pan_x.abs() < 0.5
                 && pan_y.abs() < 0.5
@@ -857,15 +916,18 @@ impl Render for ViewRsApp {
             let raw_left = (stage_w - frame_w) * 0.5 + pan_x + anim_dx;
             let raw_top = (stage_h - frame_h) * 0.5 + pan_y;
             // 静止态将画布左上角对齐到物理整像素边界，避免高分屏 0.5px 亚像素采样造成细线/小字发虚。
-            let (snap_dx, snap_dy) =
-                if !frameless_exact_fit && self.zoom_anim.is_none() && transition_raw.is_none() {
-                    (
-                        ((raw_left * scale).round() - raw_left * scale) / scale,
-                        ((raw_top * scale).round() - raw_top * scale) / scale,
-                    )
-                } else {
-                    (0.0, 0.0)
-                };
+            let (snap_dx, snap_dy) = if !frameless_exact_fit
+                && self.zoom_anim.is_none()
+                && self.frameless_anim.is_none()
+                && transition_raw.is_none()
+            {
+                (
+                    ((raw_left * scale).round() - raw_left * scale) / scale,
+                    ((raw_top * scale).round() - raw_top * scale) / scale,
+                )
+            } else {
+                (0.0, 0.0)
+            };
             let local_left = raw_left + snap_dx;
             let local_top = raw_top + snap_dy;
 
@@ -881,7 +943,7 @@ impl Render for ViewRsApp {
             if let Some(ref strips) = active_strips {
                 const MAX_ACTIVE_STRIPS: usize = 4;
                 let mut visible_indices: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
-                if self.zoom_anim.is_none() {
+                if self.zoom_anim.is_none() && self.frameless_anim.is_none() {
                     let margin = 128.0_f32;
                     match strips.orientation {
                         crate::decoder::StripOrientation::Vertical => {
@@ -966,6 +1028,7 @@ impl Render for ViewRsApp {
                 && image.animation.is_none()
                 && (!image.is_proxy || has_hi_res_source)
                 && self.zoom_anim.is_none()
+                && self.frameless_anim.is_none()
                 && transition_raw.is_none()
                 && !self.is_dragging
                 && (self.viewport.zoom() > 1.05 || (has_hi_res_source && upscaled_from_base));
@@ -1077,7 +1140,7 @@ impl Render for ViewRsApp {
                 .top(px(pan_y + snap_dy))
                 .w(px(frame_w))
                 .h(px(frame_h))
-                .opacity(anim_opacity);
+                .opacity(frame_opacity);
 
             if self.show_checkerboard {
                 frame = frame.bg(rgb(palette.checker_bg));
@@ -1168,7 +1231,10 @@ impl Render for ViewRsApp {
             }
 
             stage = stage.child(frame);
-            if self.canvas_window_drag_active() {
+            if self.canvas_window_drag_active()
+                && !(self.frameless_fit_mode
+                    && cfg!(any(target_os = "windows", target_os = "linux")))
+            {
                 let mut drag_layer = div()
                     .id("frameless-window-drag")
                     .absolute()
@@ -1177,12 +1243,20 @@ impl Render for ViewRsApp {
                     .bottom_0()
                     .window_control_area(WindowControlArea::Drag);
                 drag_layer = if self.frameless_fit_mode {
-                    drag_layer.top_0()
+                    // macOS 无边框顶部留出 46px 感应条，保证悬浮高频工具栏可正常悬停与点击。
+                    drag_layer.top(px(46.0))
                 } else {
                     // 顶部留出 22px 感应条，避免 HTCAPTION 拦截顶部边缘呼出顶栏。
                     drag_layer.top(px(22.0))
                 };
                 stage = stage.child(drag_layer);
+            }
+            if self.frameless_fit_mode && self.frameless_hud_fade.is_visible() {
+                stage = stage.child(self.render_frameless_hud(
+                    palette,
+                    self.frameless_hud_fade.value(),
+                    cx,
+                ));
             }
             stage = if self.is_dragging {
                 stage.cursor_grabbing()

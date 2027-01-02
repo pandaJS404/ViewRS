@@ -21,6 +21,8 @@ mod single_instance;
 mod updater;
 mod viewer;
 mod wallpaper;
+#[cfg(target_os = "windows")]
+mod win32_window;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

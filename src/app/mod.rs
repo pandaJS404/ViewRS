@@ -30,7 +30,7 @@ use std::time::{Duration, Instant, SystemTime};
 use arboard::{Clipboard, ImageData};
 use gpui::{App, Context, FocusHandle, Focusable, Pixels, Point, RenderImage, Window};
 
-use motion::{FadeState, ToastAnimState, ZoomAnimState};
+use motion::{FadeState, FramelessAnimState, ToastAnimState, ZoomAnimState};
 pub use theme::ThemeMode;
 use theme::{CropDragMode, SettingsTab, TOAST_ERROR_DURATION, TOAST_INFO_DURATION, TransitionPrev};
 use widgets::{current_viewport_size, sanitize_toast_message};
@@ -118,9 +118,23 @@ pub struct ViewRsApp {
     peeking_top_bar: bool,
     frameless_fit_mode: bool,
     pre_frameless_size: Option<(f32, f32)>,
+    #[cfg(target_os = "windows")]
+    pre_frameless_win32_bounds: Option<crate::win32_window::SavedWin32Bounds>,
+    pre_frameless_viewport: Option<(usize, f32, f32, f32, FitMode)>,
     frameless_budget_size: Option<(f32, f32)>,
     frameless_bounds_gen: u64,
     frameless_aspect_snap_seq: u64,
+    frameless_suppress_snap_until: Option<Instant>,
+    frameless_anim: Option<FramelessAnimState>,
+    frameless_temp_topmost: bool,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    frameless_opacity_pct: u8,
+    frameless_hud_visible: bool,
+    frameless_hud_hovered: bool,
+    frameless_hud_timer_active: bool,
+    frameless_hud_fade: FadeState,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    frameless_drag_press: Option<Point<Pixels>>,
     pending_frameless_resize: bool,
     nav_buttons_visible: bool,
     nav_hide_timer_active: bool,
@@ -318,9 +332,21 @@ impl ViewRsApp {
             peeking_top_bar: false,
             frameless_fit_mode: false,
             pre_frameless_size: None,
+            #[cfg(target_os = "windows")]
+            pre_frameless_win32_bounds: None,
+            pre_frameless_viewport: None,
             frameless_budget_size: None,
             frameless_bounds_gen: 0,
             frameless_aspect_snap_seq: 0,
+            frameless_suppress_snap_until: None,
+            frameless_anim: None,
+            frameless_temp_topmost: false,
+            frameless_opacity_pct: 100,
+            frameless_hud_visible: false,
+            frameless_hud_hovered: false,
+            frameless_hud_timer_active: false,
+            frameless_hud_fade: FadeState::new(0.0),
+            frameless_drag_press: None,
             pending_frameless_resize: false,
             nav_buttons_visible: settings.nav_buttons_hide_secs == 0,
             nav_hide_timer_active: false,
@@ -803,6 +829,7 @@ impl ViewRsApp {
         }
         if reset_viewport {
             self.zoom_anim = None;
+            self.frameless_anim = None;
             let remembered = self.settings.remembered_zoom_milli;
             let open_zoom = self.settings.image_open_zoom;
             if self.slideshow_active
@@ -992,7 +1019,7 @@ impl ViewRsApp {
     pub(super) fn close_current_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
         if self.frameless_fit_mode {
-            self.exit_frameless_fit(window, false, cx);
+            self.exit_frameless_fit(window, cx);
         }
         self.slideshow_active = false;
         self.slideshow_paused = false;
@@ -1027,6 +1054,13 @@ impl ViewRsApp {
         self.loading_preview = None;
         self.upgraded_from_proxy = None;
         self.zoom_anim = None;
+        self.frameless_anim = None;
+        self.pre_frameless_viewport = None;
+        self.frameless_hud_visible = false;
+        self.frameless_hud_hovered = false;
+        self.frameless_hud_timer_active = false;
+        self.frameless_hud_fade.snap(0.0);
+        self.frameless_drag_press = None;
         self.is_dragging = false;
         self.chrome_visible = true;
 
@@ -1390,7 +1424,7 @@ impl ViewRsApp {
 
     fn toggle_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.slideshow_active {
-            self.stop_slideshow(window, cx, true);
+            self.stop_slideshow(window, cx);
         } else {
             self.start_slideshow(window, cx);
         }
@@ -1406,7 +1440,7 @@ impl ViewRsApp {
         }
 
         if self.frameless_fit_mode {
-            self.exit_frameless_fit(window, false, cx);
+            self.exit_frameless_fit(window, cx);
         }
         self.show_info = false;
         self.close_ocr_panel(cx);
@@ -1434,19 +1468,11 @@ impl ViewRsApp {
         }
 
         self.wake_slideshow_hud(cx);
-        let secs = self.settings.slideshow_interval_secs;
-        let start_msg = locale.fmt_slideshow_started(secs);
-        self.show_toast_with_duration(start_msg, Duration::from_millis(900), cx);
         self.spawn_slideshow_timer(window, cx);
         cx.notify();
     }
 
-    pub(super) fn stop_slideshow(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        show_toast: bool,
-    ) {
+    pub(super) fn stop_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.slideshow_active {
             return;
         }
@@ -1467,14 +1493,6 @@ impl ViewRsApp {
         if !self.settings.toolbar_disabled() && !self.frameless_fit_mode {
             self.wake_chrome(cx);
         }
-        if show_toast {
-            let locale = self.locale();
-            self.show_toast_with_duration(
-                locale.t(TextKey::ViewerSlideshowStopped),
-                Duration::from_millis(650),
-                cx,
-            );
-        }
         cx.notify();
     }
 
@@ -1483,22 +1501,11 @@ impl ViewRsApp {
             return;
         }
         self.slideshow_paused = !self.slideshow_paused;
-        let locale = self.locale();
         if self.slideshow_paused {
             self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
-            self.show_toast_with_duration(
-                locale.t(TextKey::ViewerSlideshowPaused),
-                Duration::from_millis(650),
-                cx,
-            );
         } else {
             self.slideshow_last_step = Instant::now();
             self.spawn_slideshow_timer(window, cx);
-            self.show_toast_with_duration(
-                locale.t(TextKey::ViewerSlideshowResumed),
-                Duration::from_millis(650),
-                cx,
-            );
         }
         cx.notify();
     }
@@ -1538,13 +1545,11 @@ impl ViewRsApp {
                         return false;
                     }
                     if app.files.len() <= 1 {
-                        app.stop_slideshow(window, cx, false);
+                        app.stop_slideshow(window, cx);
                         return false;
                     }
                     if !app.settings.loop_navigation && app.current_index + 1 >= app.files.len() {
-                        app.stop_slideshow(window, cx, false);
-                        let loc = app.locale();
-                        app.show_toast(loc.t(TextKey::ViewerSlideshowFinished), false, cx);
+                        app.stop_slideshow(window, cx);
                         return false;
                     }
                     app.slideshow_last_step = Instant::now();
@@ -1634,16 +1639,6 @@ impl ViewRsApp {
         if restart_anim {
             self.start_animation_loop(cx);
         }
-        let locale = self.locale();
-        self.show_toast(
-            if horizontal {
-                locale.t(TextKey::ViewerFlippedHorizontal)
-            } else {
-                locale.t(TextKey::ViewerFlippedVertical)
-            },
-            false,
-            cx,
-        );
         cx.notify();
     }
 
@@ -1676,7 +1671,15 @@ impl ViewRsApp {
                 .unwrap_or(stage_size);
             let (target_w, target_h) =
                 Viewport::frameless_window_size(orig_w, orig_h, budget_w, budget_h);
-            self.apply_window_bounds(target_w, target_h, false, false, window, cx);
+            self.apply_window_bounds(
+                target_w,
+                target_h,
+                false,
+                false,
+                viewport_input::FramelessBoundsMode::ResizeInPlace,
+                window,
+                cx,
+            );
             self.viewport_size = (target_w, target_h);
             self.viewport.reset_fit(orig_w, orig_h, target_w, target_h);
         } else {
@@ -1697,15 +1700,6 @@ impl ViewRsApp {
         if restart_anim {
             self.start_animation_loop(cx);
         }
-        let locale = self.locale();
-        self.show_toast(
-            match direction {
-                Rotation::Cw90 => locale.t(TextKey::ViewerRotatedClockwise),
-                Rotation::Ccw90 => locale.t(TextKey::ViewerRotatedCounterClockwise),
-            },
-            false,
-            cx,
-        );
         window.refresh();
         cx.notify();
     }

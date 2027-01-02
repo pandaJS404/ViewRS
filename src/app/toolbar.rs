@@ -473,9 +473,7 @@ impl ViewRsApp {
             palette,
             is_fullscreen,
             cx.listener(|this, _, w, cx| {
-                this.mark_active();
-                w.toggle_fullscreen();
-                cx.notify();
+                this.toggle_fullscreen_clean(w, cx);
             }),
         ))
     }
@@ -911,7 +909,7 @@ impl ViewRsApp {
                     false,
                 )
                 .on_click(cx.listener(|this, _, w, cx| {
-                    this.stop_slideshow(w, cx, true);
+                    this.stop_slideshow(w, cx);
                 })),
             );
 
@@ -922,6 +920,252 @@ impl ViewRsApp {
             .right_0()
             .opacity(alpha)
             .flex()
+            .justify_center()
+            .child(pill)
+    }
+
+    pub(super) fn wake_frameless_hud(&mut self, cx: &mut Context<Self>) {
+        if !self.frameless_fit_mode || self.has_modal_dialog() || self.context_menu_pos.is_some() {
+            return;
+        }
+        let was_hidden = !self.frameless_hud_visible;
+        self.frameless_hud_visible = true;
+        self.last_activity = Instant::now();
+        if was_hidden {
+            cx.notify();
+        }
+        if self.frameless_hud_timer_active {
+            return;
+        }
+        self.frameless_hud_timer_active = true;
+        let timeout = Duration::from_millis(1800);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let remaining = this
+                    .update(cx, |app, cx| {
+                        if !app.frameless_fit_mode
+                            || app.has_modal_dialog()
+                            || app.context_menu_pos.is_some()
+                        {
+                            app.frameless_hud_visible = false;
+                            app.frameless_hud_timer_active = false;
+                            cx.notify();
+                            return None;
+                        }
+                        if app.frameless_hud_hovered || app.is_dragging {
+                            if app.frameless_hud_hovered {
+                                app.last_activity = Instant::now();
+                            }
+                            return Some(Duration::from_millis(350));
+                        }
+                        let elapsed = app.last_activity.elapsed();
+                        if elapsed >= timeout {
+                            app.frameless_hud_visible = false;
+                            app.frameless_hud_timer_active = false;
+                            cx.notify();
+                            None
+                        } else {
+                            Some(timeout - elapsed)
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                let Some(wait) = remaining else {
+                    break;
+                };
+                cx.background_executor().timer(wait).await;
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn set_frameless_hud_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.frameless_hud_hovered = hovered;
+        self.last_activity = Instant::now();
+        if hovered {
+            self.wake_frameless_hud(cx);
+        }
+    }
+
+    pub(super) fn set_frameless_window_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if !self.frameless_fit_mode {
+            return;
+        }
+        if hovered {
+            self.wake_frameless_hud(cx);
+        } else {
+            let changed = self.frameless_hud_visible || self.frameless_hud_hovered;
+            self.frameless_hud_visible = false;
+            self.frameless_hud_hovered = false;
+            self.frameless_hud_timer_active = false;
+            if changed {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn render_frameless_hud(
+        &self,
+        palette: ThemePalette,
+        alpha: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let locale = self.locale();
+        let theme = self.theme;
+        let win_w = self.window_size.0;
+
+        #[cfg(target_os = "macos")]
+        let copy_tip = locale.t(TextKey::ToolbarCopyImageMac);
+        #[cfg(not(target_os = "macos"))]
+        let copy_tip = locale.t(TextKey::ToolbarCopyImageWin);
+
+        let hud_btn = |id: &'static str, icon: &'static str, tip: &'static str, active: bool| {
+            let mut btn = div()
+                .id(id)
+                .tooltip(build_tooltip(tip, theme))
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_full()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .child(svg().path(icon).size(px(14.0)).text_color(rgb(if active {
+                    palette.accent
+                } else {
+                    palette.text_primary
+                })));
+            if active {
+                btn = btn.bg(rgb(palette.active_bg));
+            }
+            btn
+        };
+
+        let mut pill = div()
+            .id("frameless-hud-pill")
+            .h(px(38.0))
+            .px_1()
+            .rounded_full()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .shadow_md()
+            .flex()
+            .items_center()
+            .gap_1()
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                this.set_frameless_hud_hovered(*hovered, cx);
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            pill = pill.child(
+                hud_btn(
+                    "frameless-pin-btn",
+                    "icons/pin.svg",
+                    locale.t(TextKey::ToolbarAlwaysOnTop),
+                    self.always_on_top,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_always_on_top(cx);
+                })),
+            );
+        }
+
+        #[cfg(target_os = "windows")]
+        if win_w >= 235.0 {
+            let opacity_active = self.frameless_opacity_pct < 100;
+            let mut op_btn = div()
+                .id("frameless-opacity-btn")
+                .tooltip(build_tooltip(locale.t(TextKey::FramelessOpacityTip), theme))
+                .h(px(28.0))
+                .px_2()
+                .rounded_full()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
+                .text_color(rgb(if opacity_active {
+                    palette.accent
+                } else {
+                    palette.text_primary
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cycle_frameless_opacity(cx);
+                }))
+                .child(format!("{}%", self.frameless_opacity_pct));
+            if opacity_active {
+                op_btn = op_btn.bg(rgb(palette.active_bg));
+            }
+            pill = pill.child(op_btn);
+        }
+
+        if win_w >= 200.0 {
+            pill = pill.child(
+                hud_btn("frameless-copy-btn", "icons/copy.svg", copy_tip, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.copy_current_to_clipboard(cx);
+                    }),
+                ),
+            );
+        }
+
+        if win_w >= 285.0 {
+            pill = pill.child(
+                hud_btn(
+                    "frameless-rot-cw-btn",
+                    "icons/rotate-cw.svg",
+                    locale.t(TextKey::ToolbarRotateRight),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.rotate_current(Rotation::Cw90, w, cx);
+                })),
+            );
+        }
+
+        pill = pill
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h(px(14.0))
+                    .mx_0p5()
+                    .bg(rgb(palette.border_color)),
+            )
+            .child(
+                hud_btn(
+                    "frameless-exit-btn",
+                    "icons/x.svg",
+                    locale.t(TextKey::MenuExitFrameless),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.exit_frameless_fit(w, cx);
+                })),
+            );
+
+        let slide_offset = 4.0 * (1.0 - alpha);
+        div()
+            .absolute()
+            .top(px(12.0 - slide_offset))
+            .left_0()
+            .right_0()
+            .w_full()
+            .opacity(alpha)
+            .flex()
+            .items_center()
             .justify_center()
             .child(pill)
     }

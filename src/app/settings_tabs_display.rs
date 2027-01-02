@@ -144,8 +144,6 @@ impl ViewRsApp {
                         if secs == TOOLBAR_HIDE_OFF {
                             this.chrome_visible = false;
                             this.peeking_top_bar = false;
-                            let loc = this.locale();
-                            this.show_toast(loc.t(TextKey::SettingsToolbarHiddenToast), true, cx);
                         } else {
                             this.peeking_top_bar = false;
                             this.chrome_visible = true;
@@ -1837,6 +1835,53 @@ impl ViewRsApp {
                                         },
                                     )),
                             )
+                            .when(cfg!(not(target_os = "macos")), |card| {
+                                card.child(cell_divider()).child(
+                                    div()
+                                        .min_h(px(48.0))
+                                        .py_2()
+                                        .px_4()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2p5()
+                                                .min_w_0()
+                                                .child(
+                                                    svg()
+                                                        .path("icons/pin.svg")
+                                                        .size(px(15.0))
+                                                        .flex_shrink_0()
+                                                        .text_color(rgb(palette.text_muted)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(palette.text_primary))
+                                                        .child(
+                                                            locale.t(
+                                                                TextKey::SettingsFramelessAutoTop,
+                                                            ),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(switch_pill(
+                                            "settings-frameless-auto-top-toggle",
+                                            self.settings.frameless_auto_top,
+                                            |this, _, cx| {
+                                                this.settings.frameless_auto_top =
+                                                    !this.settings.frameless_auto_top;
+                                                this.persist_settings();
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                            })
                             .child(cell_divider())
                             .child(
                                 div()

@@ -551,9 +551,7 @@ impl ViewRsApp {
                     false,
                     Box::new(cx.listener(|this, _, w, cx| {
                         this.close_context_menu(cx);
-                        this.mark_active();
-                        w.toggle_fullscreen();
-                        cx.notify();
+                        this.toggle_fullscreen_clean(w, cx);
                     })),
                 ))
                 .child(divider())

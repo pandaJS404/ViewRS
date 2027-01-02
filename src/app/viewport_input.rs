@@ -9,16 +9,28 @@ use gpui::{
 };
 
 use super::ViewRsApp;
-use super::motion::{CHROME_WAKE_DEADZONE_PX, ZoomAnimState};
+use super::motion::{CHROME_WAKE_DEADZONE_PX, FramelessAnimState, ZoomAnimState};
 use super::theme::TOP_BAR_HEIGHT;
 use crate::decoder::{self, Rotation};
-use crate::i18n::TextKey;
 use crate::settings::{MiddleClickAction, WheelAction};
 use crate::viewer::{FitMode, Viewport};
 
-/// 顶栏按压后触发窗口拖动的位移阈值（逻辑像素），低于此值视为单击 / 双击。
-#[cfg(target_os = "linux")]
-const LINUX_TITLEBAR_DRAG_THRESHOLD: f32 = 3.0;
+/// 窗口尺寸定位与无边框贴图模式切换类型。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FramelessBoundsMode {
+    /// 已处于无边框贴图模式内的尺寸更新（切图 / 旋转 / 拖边横纵比吸附），不重播进出动效。
+    ResizeInPlace,
+    /// 无边框模式下的高速滚轮等比缩放窗口（不刷新 DWM 边框、零闪烁）。
+    ResizeFast,
+    /// 进入无边框贴图：单次定位完成后隐藏工具栏并播放 190ms 纯 GPU 锁帧落位过渡。
+    Enter,
+    /// 退出无边框贴图：单次定位完成后恢复工具栏、原位坐标/最大化及缩放/1:1 状态并播放 190ms 纯 GPU 锁帧过渡。
+    Exit,
+}
+
+/// 顶栏 / 无边框画布按压后触发系统原生拖窗的位移阈值（逻辑像素），低于此值视为单击 / 双击。
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const WINDOW_DRAG_THRESHOLD: f32 = 3.0;
 
 impl ViewRsApp {
     /// 当用户主动放大 / 切换 1:1 且物理渲染尺寸超过 `2048px` 显示代理纹理时，
@@ -154,9 +166,28 @@ impl ViewRsApp {
             .unwrap_or((win_w, win_h));
 
         if !self.frameless_fit_mode {
+            #[cfg(target_os = "windows")]
+            {
+                self.pre_frameless_win32_bounds = if was_fullscreen {
+                    None
+                } else {
+                    crate::win32_window::capture_window_bounds()
+                };
+            }
+            let (cur_zoom, cur_pan_x, cur_pan_y, cur_mode) = self.zoom_anim.as_ref().map_or(
+                (
+                    self.viewport.zoom(),
+                    self.viewport.pan_x(),
+                    self.viewport.pan_y(),
+                    self.viewport.mode(),
+                ),
+                |anim| (anim.to_zoom, anim.to_pan_x, anim.to_pan_y, anim.to_mode),
+            );
+            self.pre_frameless_viewport =
+                Some((self.current_index, cur_zoom, cur_pan_x, cur_pan_y, cur_mode));
             if was_fullscreen || was_maximized {
                 // 全屏或最大化下进入无边框贴图：使用显示器安全工作区作为贴合上限，
-                // 退出时恢复到一个居中且舒适的常规窗口尺寸。
+                // 退出时恢复到一个居中且舒适的常规窗口尺寸（Windows 非全屏最大化则按原位最大化还原）。
                 let restore_w = (disp_w * 0.72).clamp(960.0, 1440.0).min(disp_w);
                 let restore_h = (disp_h * 0.76).clamp(640.0, 920.0).min(disp_h);
                 self.pre_frameless_size = Some((restore_w, restore_h));
@@ -174,87 +205,312 @@ impl ViewRsApp {
         let (target_w, target_h) =
             Viewport::frameless_window_size(orig_w, orig_h, budget_w, budget_h);
 
-        self.frameless_fit_mode = true;
         self.pending_frameless_resize = false;
-        self.show_info = false;
         self.zoom_anim = None;
-        self.viewport_size = (target_w, target_h);
-        self.viewport.reset_fit(orig_w, orig_h, target_w, target_h);
         self.apply_window_bounds(
             target_w,
             target_h,
             was_fullscreen || was_maximized,
             was_fullscreen,
+            FramelessBoundsMode::Enter,
             window,
             cx,
         );
-        self.maybe_upgrade_proxy_to_full(window, cx);
-        let locale = self.locale();
-        self.show_toast(locale.t(TextKey::ViewerFramelessHint), true, cx);
-        cx.notify();
     }
 
-    pub(super) fn exit_frameless_fit(
-        &mut self,
-        window: &mut Window,
-        show_hint: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn exit_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.frameless_fit_mode {
             return;
         }
-        self.frameless_fit_mode = false;
         self.pending_frameless_resize = false;
         self.frameless_aspect_snap_seq = self.frameless_aspect_snap_seq.wrapping_add(1);
         self.frameless_budget_size = None;
         self.zoom_anim = None;
         if let Some((prev_w, prev_h)) = self.pre_frameless_size.take() {
-            self.apply_window_bounds(prev_w, prev_h, false, false, window, cx);
-            let bottom_inset = self.bottom_stage_inset(window.is_fullscreen());
-            let top_inset = if self.chrome_is_overlay(window.is_fullscreen()) {
-                0.0
-            } else {
-                TOP_BAR_HEIGHT
-            };
-            self.viewport_size = (
-                prev_w.max(1.0),
-                (prev_h - top_inset - bottom_inset).max(1.0),
+            self.apply_window_bounds(
+                prev_w,
+                prev_h,
+                false,
+                false,
+                FramelessBoundsMode::Exit,
+                window,
+                cx,
             );
         } else {
-            self.viewport_size = self.stage_size(window);
+            self.finish_frameless_transition(FramelessBoundsMode::Exit, window, cx);
         }
+    }
+
+    /// 退出无边框贴图后恢复进入前的视图模式（如 `1:1` 实际尺寸及平移偏移），避免退出无边框时丢掉 `1:1` 状态。
+    fn restore_post_frameless_viewport(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let stage = self.stage_size(window);
+        self.viewport_size = stage;
+        let saved = self.pre_frameless_viewport.take();
         if let Some(image) = self.current_image.as_ref() {
             let (img_w, img_h) = self.image_logical_size(image);
-            self.viewport
-                .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
+            match saved {
+                Some((saved_idx, _, saved_pan_x, saved_pan_y, FitMode::ActualSize)) => {
+                    if saved_idx == self.current_index {
+                        self.viewport.set_zoom_pan_mode(
+                            1.0,
+                            saved_pan_x,
+                            saved_pan_y,
+                            FitMode::ActualSize,
+                        );
+                        self.viewport.clamp_pan(img_w, img_h, stage.0, stage.1);
+                    } else {
+                        self.viewport
+                            .set_zoom_pan_mode(1.0, 0.0, 0.0, FitMode::ActualSize);
+                    }
+                    self.maybe_upgrade_proxy_to_full(window, cx);
+                }
+                Some((saved_idx, saved_zoom, saved_pan_x, saved_pan_y, FitMode::Manual))
+                    if saved_idx == self.current_index =>
+                {
+                    self.viewport.set_zoom_pan_mode(
+                        saved_zoom,
+                        saved_pan_x,
+                        saved_pan_y,
+                        FitMode::Manual,
+                    );
+                    self.viewport.clamp_pan(img_w, img_h, stage.0, stage.1);
+                    self.maybe_upgrade_proxy_to_full(window, cx);
+                }
+                _ => {
+                    self.viewport.reset_fit(img_w, img_h, stage.0, stage.1);
+                }
+            }
         }
-        if show_hint {
-            let locale = self.locale();
-            self.show_toast(locale.t(TextKey::ViewerExitedFrameless), false, cx);
+    }
+
+    /// 窗口单次定位完成后统一落地无边框状态、视口模式与纯 GPU 锁帧平滑过渡（零 1 帧挤压闪动）。
+    fn finish_frameless_transition(
+        &mut self,
+        mode: FramelessBoundsMode,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.display_scale_factor = window.scale_factor().max(1.0);
+        match mode {
+            FramelessBoundsMode::ResizeInPlace | FramelessBoundsMode::ResizeFast => {
+                let stage = self.stage_size(window);
+                self.viewport_size = stage;
+                if let Some(image) = self.current_image.as_ref() {
+                    let (img_w, img_h) = self.image_logical_size(image);
+                    self.viewport.reset_fit(img_w, img_h, stage.0, stage.1);
+                }
+            }
+            FramelessBoundsMode::Enter => {
+                self.frameless_fit_mode = true;
+                self.pending_frameless_resize = false;
+                self.show_info = false;
+                self.zoom_anim = None;
+                self.frameless_hud_visible = false;
+                self.frameless_hud_hovered = false;
+                self.frameless_hud_timer_active = false;
+                self.frameless_hud_fade.snap(0.0);
+                self.frameless_drag_press = None;
+                let stage = self.stage_size(window);
+                self.viewport_size = stage;
+                if let Some(image) = self.current_image.as_ref() {
+                    let (img_w, img_h) = self.image_logical_size(image);
+                    self.viewport.reset_fit(img_w, img_h, stage.0, stage.1);
+                }
+                self.maybe_upgrade_proxy_to_full(window, cx);
+                self.frameless_anim = FramelessAnimState::start(true, cx.reduce_motion());
+                #[cfg(not(target_os = "macos"))]
+                if self.settings.frameless_auto_top && !self.always_on_top {
+                    self.frameless_temp_topmost = true;
+                    self.always_on_top = true;
+                    self.apply_topmost_silent(true, cx);
+                }
+            }
+            FramelessBoundsMode::Exit => {
+                self.frameless_fit_mode = false;
+                self.pending_frameless_resize = false;
+                self.frameless_aspect_snap_seq = self.frameless_aspect_snap_seq.wrapping_add(1);
+                self.frameless_budget_size = None;
+                self.zoom_anim = None;
+                self.frameless_opacity_pct = 100;
+                self.frameless_hud_visible = false;
+                self.frameless_hud_hovered = false;
+                self.frameless_hud_timer_active = false;
+                self.frameless_hud_fade.snap(0.0);
+                self.frameless_drag_press = None;
+                if self.frameless_temp_topmost {
+                    self.frameless_temp_topmost = false;
+                    if self.always_on_top {
+                        self.always_on_top = false;
+                        self.apply_topmost_silent(false, cx);
+                    }
+                }
+                self.restore_post_frameless_viewport(window, cx);
+                self.frameless_anim = FramelessAnimState::start(false, cx.reduce_motion());
+            }
         }
         cx.notify();
     }
 
+    /// 静默设置窗口置顶（供无边框自动置顶与退出恢复使用，不弹提示）。
+    fn apply_topmost_silent(&self, enabled: bool, cx: &mut Context<Self>) {
+        let task = cx
+            .background_executor()
+            .spawn(async move { apply_window_always_on_top(enabled) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            if result.is_err() {
+                let _ = this.update(cx, |app, cx| {
+                    app.always_on_top = !enabled;
+                    app.frameless_temp_topmost = false;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 全屏切换（`F11` / 顶栏 / 右键菜单）：若当前处于无边框贴图模式，
+    /// 同步还原 Windows DWM 边框圆角、100% 不透明度与自动置顶状态，避免退出全屏后边框丢失。
+    pub(super) fn toggle_fullscreen_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        if self.frameless_fit_mode {
+            self.frameless_fit_mode = false;
+            self.pre_frameless_size = None;
+            self.pre_frameless_viewport = None;
+            self.frameless_budget_size = None;
+            self.frameless_anim = None;
+            self.frameless_opacity_pct = 100;
+            self.frameless_hud_visible = false;
+            self.frameless_hud_hovered = false;
+            self.frameless_hud_timer_active = false;
+            self.frameless_hud_fade.snap(0.0);
+            self.frameless_drag_press = None;
+            self.frameless_bounds_gen = self.frameless_bounds_gen.wrapping_add(1);
+            if self.frameless_temp_topmost {
+                self.frameless_temp_topmost = false;
+                if self.always_on_top {
+                    self.always_on_top = false;
+                    self.apply_topmost_silent(false, cx);
+                }
+            }
+            #[cfg(target_os = "windows")]
+            {
+                self.pre_frameless_win32_bounds = None;
+                cx.spawn_in(window, async move |_, _| {
+                    let _ = crate::win32_window::restore_normal_chrome();
+                })
+                .detach();
+            }
+        }
+        window.toggle_fullscreen();
+        cx.notify();
+    }
+
+    /// 调节无边框窗口透明度（`25..=100`）；仅 Windows 生效。
+    #[cfg(target_os = "windows")]
+    pub(super) fn set_frameless_opacity(&mut self, pct: u8, cx: &mut Context<Self>) {
+        let clamped = pct.clamp(25, 100);
+        if self.frameless_opacity_pct == clamped {
+            return;
+        }
+        self.frameless_opacity_pct = clamped;
+        let _ = crate::win32_window::set_window_opacity(clamped);
+        self.wake_frameless_hud(cx);
+        cx.notify();
+    }
+
+    /// 悬浮工具栏点击循环切换常用透明度档位：`100% → 80% → 60% → 40% → 100%`。
+    #[cfg(target_os = "windows")]
+    pub(super) fn cycle_frameless_opacity(&mut self, cx: &mut Context<Self>) {
+        let next = match self.frameless_opacity_pct {
+            86..=100 => 80,
+            66..=85 => 60,
+            46..=65 => 40,
+            _ => 100,
+        };
+        self.set_frameless_opacity(next, cx);
+    }
+
+    /// 无边框贴图模式下通过滚轮等比放大 / 缩小整个贴图窗口（`160×96` ～ 显示器工作区上限）。
+    fn resize_frameless_by_wheel(
+        &mut self,
+        factor: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(image) = self.current_image.as_ref() else {
+            return;
+        };
+        let (img_w, img_h) = self.image_logical_size(image);
+        if img_w <= 0.0 || img_h <= 0.0 {
+            return;
+        }
+        let cur = window.viewport_size();
+        let cur_w = f32::from(cur.width).max(1.0);
+        let cur_h = f32::from(cur.height).max(1.0);
+        let (max_w, max_h) = window
+            .display(cx)
+            .map(|d| {
+                let b = d.bounds();
+                (
+                    (f32::from(b.size.width) * 0.96).max(160.0),
+                    (f32::from(b.size.height) * 0.94).max(96.0),
+                )
+            })
+            .unwrap_or((cur_w.max(1280.0), cur_h.max(720.0)));
+
+        let cur_scale = (cur_w / img_w).min(cur_h / img_h);
+        let max_scale = (max_w / img_w).min(max_h / img_h).max(0.05);
+        let min_scale = (160.0 / img_w).max(96.0 / img_h).min(max_scale);
+        let next_scale = (cur_scale * factor).clamp(min_scale, max_scale);
+        let target_w = (img_w * next_scale).round().max(160.0);
+        let target_h = (img_h * next_scale).round().max(96.0);
+        if (target_w - cur_w).abs() < 1.0 && (target_h - cur_h).abs() < 1.0 {
+            return;
+        }
+        self.frameless_budget_size = Some((target_w, target_h));
+        self.apply_window_bounds(
+            target_w,
+            target_h,
+            false,
+            false,
+            FramelessBoundsMode::ResizeFast,
+            window,
+            cx,
+        );
+    }
+
     /// 统一调整窗口尺寸并处理全屏退出竞态、最大化还原及屏幕工作区越界居中兜底。
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_window_bounds(
         &mut self,
         target_w: f32,
         target_h: f32,
         force_center: bool,
         wait_for_fullscreen_exit: bool,
+        mode: FramelessBoundsMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.frameless_bounds_gen = self.frameless_bounds_gen.wrapping_add(1);
         let expected_gen = self.frameless_bounds_gen;
+        // 屏蔽程序自身改尺寸触发的 140ms 横纵比吸附，杜绝切换时二次抽动。
+        self.frameless_aspect_snap_seq = self.frameless_aspect_snap_seq.wrapping_add(1);
+        self.frameless_suppress_snap_until = Some(Instant::now() + Duration::from_millis(260));
 
         #[cfg(target_os = "windows")]
         {
             let scale = window.scale_factor().max(0.5);
             let target_w_phys = (target_w * scale).round().max(160.0) as i32;
             let target_h_phys = (target_h * scale).round().max(96.0) as i32;
-            let frameless_chrome = self.frameless_fit_mode;
+            let saved_restore = if mode == FramelessBoundsMode::Exit {
+                self.pre_frameless_win32_bounds.take()
+            } else {
+                None
+            };
 
+            // 必须在 `cx.spawn_in` 的事件循环空闲拍（未借用 GPUI `Window` 时）调用 `SetWindowPos`，
+            // 否则同步触发的 `WM_SIZE` 会因 GPUI 重入借用失败被丢弃，导致渲染表面与窗口尺寸错位。
             cx.spawn_in(window, async move |this, cx| {
                 if wait_for_fullscreen_exit {
                     // GPUI Windows 端 toggle_fullscreen() 为异步执行，先等待其还原样式与窗口框体再定位，避免位置乱串。
@@ -281,33 +537,45 @@ impl ViewRsApp {
                     return;
                 }
 
-                let res = cx
-                    .background_executor()
-                    .spawn(async move {
-                        restore_and_position_window_windows(
+                let res = match mode {
+                    FramelessBoundsMode::Exit => {
+                        if let Some(saved) = saved_restore {
+                            crate::win32_window::restore_saved_window_bounds(saved)
+                        } else {
+                            crate::win32_window::restore_and_position_window(
+                                target_w_phys,
+                                target_h_phys,
+                                force_center,
+                                false,
+                            )
+                        }
+                    }
+                    FramelessBoundsMode::ResizeFast => {
+                        crate::win32_window::resize_frameless_window_fast(
+                            target_w_phys,
+                            target_h_phys,
+                        )
+                    }
+                    FramelessBoundsMode::Enter | FramelessBoundsMode::ResizeInPlace => {
+                        crate::win32_window::restore_and_position_window(
                             target_w_phys,
                             target_h_phys,
                             force_center,
-                            frameless_chrome,
+                            true,
                         )
-                    })
-                    .await;
+                    }
+                };
 
                 let _ = this.update_in(cx, |app, window, cx| {
                     if app.frameless_bounds_gen != expected_gen {
                         return;
                     }
+                    app.frameless_suppress_snap_until =
+                        Some(Instant::now() + Duration::from_millis(260));
                     if res.is_err() {
                         window.resize(gpui::size(px(target_w), px(target_h)));
                     }
-                    let stage = app.stage_size(window);
-                    app.viewport_size = stage;
-                    app.display_scale_factor = window.scale_factor().max(1.0);
-                    if let Some(image) = app.current_image.as_ref() {
-                        let (img_w, img_h) = app.image_logical_size(image);
-                        app.viewport.reset_fit(img_w, img_h, stage.0, stage.1);
-                    }
-                    cx.notify();
+                    app.finish_frameless_transition(mode, window, cx);
                 });
             })
             .detach();
@@ -340,25 +608,20 @@ impl ViewRsApp {
                             window.zoom_window();
                         }
                         window.resize(gpui::size(px(target_w), px(target_h)));
-                        app.viewport_size = (target_w, target_h);
-                        app.display_scale_factor = window.scale_factor().max(1.0);
-                        if let Some(image) = app.current_image.as_ref() {
-                            let (img_w, img_h) = app.image_logical_size(image);
-                            app.viewport.reset_fit(img_w, img_h, target_w, target_h);
-                        }
-                        cx.notify();
+                        app.finish_frameless_transition(mode, window, cx);
                     });
                 })
                 .detach();
             } else {
                 window.resize(gpui::size(px(target_w), px(target_h)));
+                self.finish_frameless_transition(mode, window, cx);
             }
         }
     }
 
     pub(super) fn toggle_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.frameless_fit_mode {
-            self.exit_frameless_fit(window, true, cx);
+            self.exit_frameless_fit(window, cx);
         } else {
             self.enter_frameless_fit(window, cx);
         }
@@ -376,6 +639,7 @@ impl ViewRsApp {
         let to_pan_x = self.viewport.pan_x();
         let to_pan_y = self.viewport.pan_y();
         let to_mode = self.viewport.mode();
+        self.frameless_anim = None;
         if let Some(anim) = ZoomAnimState::start(
             from_zoom,
             from_pan_x,
@@ -414,7 +678,8 @@ impl ViewRsApp {
         self.mark_active();
         self.display_scale_factor = window.scale_factor().max(1.0);
         if self.frameless_fit_mode {
-            self.exit_frameless_fit(window, false, cx);
+            self.pre_frameless_viewport = None;
+            self.exit_frameless_fit(window, cx);
             return;
         }
         self.viewport_size = self.stage_size(window);
@@ -437,7 +702,10 @@ impl ViewRsApp {
         self.mark_active();
         self.display_scale_factor = window.scale_factor().max(1.0);
         if self.frameless_fit_mode {
-            self.exit_frameless_fit(window, false, cx);
+            self.pre_frameless_viewport =
+                Some((self.current_index, 1.0, 0.0, 0.0, FitMode::ActualSize));
+            self.exit_frameless_fit(window, cx);
+            return;
         }
         self.viewport_size = self.stage_size(window);
         let Some(image) = self.current_image.as_ref() else {
@@ -465,7 +733,7 @@ impl ViewRsApp {
     pub(super) fn toggle_fit_actual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
         if self.frameless_fit_mode {
-            self.exit_frameless_fit(window, true, cx);
+            self.exit_frameless_fit(window, cx);
             return;
         }
         self.viewport_size = self.stage_size(window);
@@ -478,32 +746,23 @@ impl ViewRsApp {
             self.viewport.pan_y(),
         );
         let (img_w, img_h) = self.image_logical_size(image);
+        // 纯两态切换（适应窗口 ↔ 1:1 实际尺寸，refs #88）；无边框贴图保留在快捷键 3 与右键菜单。
         match self.viewport.mode() {
-            FitMode::ActualSize => {
-                self.enter_frameless_fit(window, cx);
-                return;
-            }
-            FitMode::Manual => {
+            FitMode::ActualSize | FitMode::Manual => {
                 self.viewport
                     .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
-                self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
-                let locale = self.locale();
-                self.show_toast(locale.t(TextKey::CommonFitToWindow), false, cx);
-                cx.notify();
-                return;
             }
-            FitMode::FitWindow => {}
+            FitMode::FitWindow => {
+                self.viewport.toggle_fit_or_actual(
+                    img_w,
+                    img_h,
+                    self.viewport_size.0,
+                    self.viewport_size.1,
+                );
+            }
         }
-        self.viewport.toggle_fit_or_actual(
-            img_w,
-            img_h,
-            self.viewport_size.0,
-            self.viewport_size.1,
-        );
         self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
         self.maybe_upgrade_proxy_to_full(window, cx);
-        let locale = self.locale();
-        self.show_toast(locale.t(TextKey::CommonActualSize), false, cx);
         cx.notify();
     }
 
@@ -578,7 +837,7 @@ impl ViewRsApp {
     pub(super) fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
         if self.slideshow_active {
-            self.stop_slideshow(window, cx, true);
+            self.stop_slideshow(window, cx);
             return;
         }
         if self.show_print_dialog {
@@ -620,7 +879,7 @@ impl ViewRsApp {
             return;
         }
         if self.frameless_fit_mode {
-            self.exit_frameless_fit(window, true, cx);
+            self.exit_frameless_fit(window, cx);
             return;
         }
         if window.is_fullscreen() {
@@ -655,19 +914,16 @@ impl ViewRsApp {
     /// 切换工具栏显示 / 隐藏（`H` 键或右键菜单；独立于 `Esc`，避免退出全屏时误改用户偏好）。
     pub(super) fn toggle_toolbar(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
-        let locale = self.locale();
         if self.settings.toolbar_disabled() {
             self.settings.toolbar_hide_secs = 0;
             self.chrome_visible = true;
             self.peeking_top_bar = false;
             self.persist_settings();
-            self.show_toast(locale.t(TextKey::ViewerToolbarShown), false, cx);
         } else {
             self.settings.toolbar_hide_secs = crate::settings::TOOLBAR_HIDE_OFF;
             self.chrome_visible = false;
             self.peeking_top_bar = false;
             self.persist_settings();
-            self.show_toast(locale.t(TextKey::ViewerToolbarHidden), false, cx);
         }
         cx.notify();
     }
@@ -697,6 +953,7 @@ impl ViewRsApp {
         };
         // 触控板双指捏合始终 1:1 零延迟直驱，立即打断任何离散缩放过渡。
         self.zoom_anim = None;
+        self.frameless_anim = None;
         let stage_top = if self.chrome_is_overlay(window.is_fullscreen()) {
             0.0
         } else {
@@ -749,6 +1006,13 @@ impl ViewRsApp {
         if raw_y.abs() < f32::EPSILON {
             return;
         }
+        #[cfg(target_os = "windows")]
+        if self.frameless_fit_mode && event.modifiers.alt {
+            let delta: i16 = if raw_y > 0.0 { 5 } else { -5 };
+            let next = (i16::from(self.frameless_opacity_pct) + delta).clamp(25, 100) as u8;
+            self.set_frameless_opacity(next, cx);
+            return;
+        }
         let ctrl_or_cmd = if cfg!(target_os = "macos") {
             event.modifiers.platform
         } else {
@@ -776,6 +1040,7 @@ impl ViewRsApp {
         }
         self.wheel_flip_accum = 0.0;
         self.zoom_anim = None;
+        self.frameless_anim = None;
         let step = self.settings.wheel_zoom_factor();
         let factor = if is_pixels {
             step.powf((raw_y / 48.0).clamp(-3.0, 3.0))
@@ -784,6 +1049,10 @@ impl ViewRsApp {
         } else {
             1.0 / step
         };
+        if self.frameless_fit_mode {
+            self.resize_frameless_by_wheel(factor, window, cx);
+            return;
+        }
         let stage_cursor_y =
             (f32::from(event.position.y) - stage_top).clamp(0.0, self.viewport_size.1);
         let (img_w, img_h) = self.image_logical_size(image);
@@ -802,6 +1071,8 @@ impl ViewRsApp {
 
     pub(super) fn toggle_always_on_top(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
+        // 手动切换置顶后清除临时标记，确保退出无边框时尊重用户手动选择。
+        self.frameless_temp_topmost = false;
         let target = !self.always_on_top;
         self.always_on_top = target;
         cx.notify();
@@ -811,17 +1082,8 @@ impl ViewRsApp {
             .spawn(async move { apply_window_always_on_top(target) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(()) => {
-                    let locale = app.locale();
-                    let msg = if target {
-                        locale.t(TextKey::ViewerAlwaysOnTopOn)
-                    } else {
-                        locale.t(TextKey::ViewerAlwaysOnTopOff)
-                    };
-                    app.show_toast(msg, false, cx);
-                }
-                Err(err) => {
+            let _ = this.update(cx, |app, cx| {
+                if let Err(err) = result {
                     app.always_on_top = !target;
                     app.show_toast(err, true, cx);
                 }
@@ -848,10 +1110,14 @@ impl ViewRsApp {
         if self.settings.free_drag_image {
             return self.current_image.is_some();
         }
+        let effective_zoom = self
+            .zoom_anim
+            .as_ref()
+            .map_or(self.viewport.zoom(), |anim| anim.to_zoom);
         self.current_image.as_ref().is_some_and(|img| {
             let (img_w, img_h) = self.image_logical_size(img);
-            let draw_w = img_w * self.viewport.zoom();
-            let draw_h = img_h * self.viewport.zoom();
+            let draw_w = img_w * effective_zoom;
+            let draw_h = img_h * effective_zoom;
             draw_w > self.viewport_size.0 + 0.5 || draw_h > self.viewport_size.1 + 0.5
         })
     }
@@ -920,11 +1186,14 @@ impl ViewRsApp {
             return;
         }
         if event.click_count >= 2 && self.current_image.is_some() {
+            self.is_dragging = false;
+            self.last_mouse_pos = None;
+            self.frameless_drag_press = None;
             if self.canvas_window_drag_active() {
                 cx.stop_propagation();
             }
             if self.frameless_fit_mode {
-                self.exit_frameless_fit(window, true, cx);
+                self.exit_frameless_fit(window, cx);
             } else {
                 let stage_top = if self.chrome_is_overlay(window.is_fullscreen()) {
                     0.0
@@ -938,11 +1207,27 @@ impl ViewRsApp {
             return;
         }
         if self.canvas_window_drag_active() {
+            // Windows / Linux 无边框贴图模式下用 3px 阈值触发异步原生拖窗，
+            // 避免静态 HTCAPTION 区域屏蔽全屏悬停高频工具栏、双击与右键菜单。
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            if self.frameless_fit_mode {
+                self.frameless_drag_press = Some(event.position);
+                return;
+            }
             // 不消费按下事件，交由系统原生 WindowControlArea::Drag (HTCAPTION) 流畅拖动窗口。
             return;
         }
         if self.can_drag_image() {
-            self.zoom_anim = None;
+            self.frameless_anim = None;
+            // 拖图若在 180ms 缩放动画期间按下，先落地目标缩放倍率与模式，避免 1:1 状态卡在半路掉落。
+            if let Some(prev_anim) = self.zoom_anim.take() {
+                self.viewport.set_zoom_pan_mode(
+                    prev_anim.to_zoom,
+                    prev_anim.to_pan_x,
+                    prev_anim.to_pan_y,
+                    prev_anim.to_mode,
+                );
+            }
             self.is_dragging = true;
             self.last_mouse_pos = Some(event.position);
             cx.notify();
@@ -964,13 +1249,44 @@ impl ViewRsApp {
         }
         let dx = f32::from(event.position.x - start.x);
         let dy = f32::from(event.position.y - start.y);
-        if dx * dx + dy * dy < LINUX_TITLEBAR_DRAG_THRESHOLD * LINUX_TITLEBAR_DRAG_THRESHOLD {
+        if dx * dx + dy * dy < WINDOW_DRAG_THRESHOLD * WINDOW_DRAG_THRESHOLD {
             return;
         }
         self.linux_titlebar_press = None;
         if !window.is_maximized() {
             window.start_window_move();
         }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn handle_frameless_window_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] window: &mut Window,
+    ) -> bool {
+        let Some(start) = self.frameless_drag_press else {
+            return false;
+        };
+        if !self.frameless_fit_mode || event.pressed_button != Some(gpui::MouseButton::Left) {
+            self.frameless_drag_press = None;
+            return false;
+        }
+        let dx = f32::from(event.position.x - start.x);
+        let dy = f32::from(event.position.y - start.y);
+        if dx * dx + dy * dy < WINDOW_DRAG_THRESHOLD * WINDOW_DRAG_THRESHOLD {
+            return false;
+        }
+        self.frameless_drag_press = None;
+        self.is_dragging = false;
+        #[cfg(target_os = "windows")]
+        {
+            crate::win32_window::start_window_drag();
+        }
+        #[cfg(target_os = "linux")]
+        if !window.is_maximized() {
+            window.start_window_move();
+        }
+        true
     }
 
     pub(super) fn on_mouse_move(
@@ -981,6 +1297,13 @@ impl ViewRsApp {
     ) {
         #[cfg(target_os = "linux")]
         self.handle_linux_titlebar_drag(event, window);
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if self.handle_frameless_window_drag(event, window) {
+            return;
+        }
+        if self.frameless_fit_mode && !self.has_modal_dialog() && self.context_menu_pos.is_none() {
+            self.wake_frameless_hud(cx);
+        }
         let was_hidden = !self.chrome_visible;
         let mut peek_changed = false;
         let mouse_y = f32::from(event.position.y);
@@ -1083,6 +1406,7 @@ impl ViewRsApp {
     ) {
         self.is_dragging = false;
         self.last_mouse_pos = None;
+        self.frameless_drag_press = None;
         #[cfg(target_os = "linux")]
         {
             self.linux_titlebar_press = None;
@@ -1090,48 +1414,11 @@ impl ViewRsApp {
     }
 }
 
-/// 切换当前 ViewRS 窗口的置顶状态（零 `unsafe`，Windows 原生 `SetWindowPos` / Linux `wmctrl`）。
+/// 切换当前 ViewRS 窗口的置顶状态（Windows 进程内 `SetWindowPos` / Linux `wmctrl`）。
 fn apply_window_always_on_top(enabled: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = r#"
-$pidVal = [int]$env:VIEWRS_PID
-$topmost = $env:VIEWRS_TOPMOST -eq '1'
-$hwnd = (Get-Process -Id $pidVal -ErrorAction Stop).MainWindowHandle
-if ($hwnd -eq [System.IntPtr]::Zero) { throw '未找到主窗口句柄' }
-Add-Type -Namespace ViewRsWin -Name TopmostApi -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)] public static extern bool SetWindowPos(System.IntPtr hWnd, System.IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);' -ErrorAction SilentlyContinue
-$after = if ($topmost) { [System.IntPtr]::new(-1) } else { [System.IntPtr]::new(-2) }
-$ok = [ViewRsWin.TopmostApi]::SetWindowPos($hwnd, $after, 0, 0, 0, 0, 0x0013)
-if (-not $ok) { throw 'SetWindowPos 调用失败' }
-"#;
-        let output = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                script,
-            ])
-            .env("VIEWRS_PID", std::process::id().to_string())
-            .env("VIEWRS_TOPMOST", if enabled { "1" } else { "0" })
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|err| format!("窗口置顶调用失败：{err}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let msg = stderr
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .unwrap_or("切换窗口置顶失败");
-            return Err(format!("窗口置顶失败：{msg}"));
-        }
-        Ok(())
+        crate::win32_window::set_always_on_top(enabled)
     }
     #[cfg(target_os = "linux")]
     {
@@ -1151,189 +1438,4 @@ if (-not $ok) { throw 'SetWindowPos 调用失败' }
         let _ = enabled;
         Err("当前系统暂不支持窗口置顶".to_owned())
     }
-}
-
-/// Windows 端零 `unsafe` 原子还原最大化并按目标物理客户区尺寸定位窗口：
-/// - 若处于最大化状态则先调用 `ShowWindow(SW_RESTORE)` 还原，不再拦截用户操作；
-/// - 普通状态下围绕当前窗口中心点缩放；
-/// - 兜底策略：若来自全屏/最大化，或缩放后任意边缘将超出显示器工作区（不好显示），直接居中显示。
-#[cfg(target_os = "windows")]
-fn restore_and_position_window_windows(
-    target_client_w: i32,
-    target_client_h: i32,
-    force_center: bool,
-    frameless_chrome: bool,
-) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = r#"
-$pidVal = [int]$env:VIEWRS_PID
-$targetClientW = [Math]::Max(160, [int]$env:VIEWRS_TARGET_W)
-$targetClientH = [Math]::Max(96, [int]$env:VIEWRS_TARGET_H)
-$forceCenter = $env:VIEWRS_FORCE_CENTER -eq '1'
-$framelessChrome = $env:VIEWRS_FRAMELESS_CHROME -eq '1'
-
-$code = @'
-using System;
-using System.Runtime.InteropServices;
-
-namespace ViewRsWin {
-    [StructLayout(LayoutKind.Sequential)]
-    public struct RECT {
-        public int Left;
-        public int Top;
-        public int Right;
-        public int Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct MONITORINFO {
-        public int cbSize;
-        public RECT rcMonitor;
-        public RECT rcWork;
-        public uint dwFlags;
-    }
-
-    public static class BoundsApi {
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr dpiContext);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool IsZoomed(IntPtr hWnd);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
-
-        [DllImport("user32.dll")]
-        public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool SetWindowPos(
-            IntPtr hWnd, IntPtr hWndInsertAfter,
-            int X, int Y, int cx, int cy, uint uFlags);
-
-        [DllImport("dwmapi.dll", PreserveSig = true)]
-        public static extern int DwmSetWindowAttribute(
-            IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-    }
-}
-'@
-
-Add-Type -TypeDefinition $code -ErrorAction SilentlyContinue
-try { [void][ViewRsWin.BoundsApi]::SetProcessDpiAwarenessContext([IntPtr]::new(-4)) } catch {}
-
-$hwnd = (Get-Process -Id $pidVal -ErrorAction Stop).MainWindowHandle
-if ($hwnd -eq [IntPtr]::Zero) { throw '未找到主窗口句柄' }
-
-$wasZoomed = [ViewRsWin.BoundsApi]::IsZoomed($hwnd)
-if ($wasZoomed) {
-    [void][ViewRsWin.BoundsApi]::ShowWindow($hwnd, 9)
-    Start-Sleep -Milliseconds 25
-}
-
-# Windows 11 DWM: 无边框贴图模式下隐藏 1px 系统亮边并取消圆角裁剪，退出时恢复默认。
-$cornerPref = if ($framelessChrome) { 1 } else { 0 }
-$borderColor = if ($framelessChrome) { [int]-2 } else { [int]-1 }
-try { [void][ViewRsWin.BoundsApi]::DwmSetWindowAttribute($hwnd, 33, [ref]$cornerPref, 4) } catch {}
-try { [void][ViewRsWin.BoundsApi]::DwmSetWindowAttribute($hwnd, 34, [ref]$borderColor, 4) } catch {}
-
-$mon = [ViewRsWin.BoundsApi]::MonitorFromWindow($hwnd, 2)
-$mi = New-Object ViewRsWin.MONITORINFO
-$mi.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf($mi)
-if (-not [ViewRsWin.BoundsApi]::GetMonitorInfo($mon, [ref]$mi)) {
-    throw 'GetMonitorInfo 调用失败'
-}
-
-$workL = $mi.rcWork.Left
-$workT = $mi.rcWork.Top
-$workR = $mi.rcWork.Right
-$workB = $mi.rcWork.Bottom
-$workW = [Math]::Max(160, $workR - $workL)
-$workH = [Math]::Max(96, $workB - $workT)
-
-$wr = New-Object ViewRsWin.RECT
-$cr = New-Object ViewRsWin.RECT
-$hasRect = [ViewRsWin.BoundsApi]::GetWindowRect($hwnd, [ref]$wr)
-$hasClient = [ViewRsWin.BoundsApi]::GetClientRect($hwnd, [ref]$cr)
-$borderW = 0
-$borderH = 0
-if ($hasRect -and $hasClient) {
-    $bw = ($wr.Right - $wr.Left) - ($cr.Right - $cr.Left)
-    $bh = ($wr.Bottom - $wr.Top) - ($cr.Bottom - $cr.Top)
-    if ($bw -ge 0 -and $bw -le 64) { $borderW = $bw }
-    if ($bh -ge 0 -and $bh -le 80) { $borderH = $bh }
-}
-
-$outerW = [Math]::Min($targetClientW + $borderW, $workW)
-$outerH = [Math]::Min($targetClientH + $borderH, $workH)
-$centerX = $workL + [int][Math]::Floor(($workW - $outerW) / 2.0)
-$centerY = $workT + [int][Math]::Floor(($workH - $outerH) / 2.0)
-
-$x = $centerX
-$y = $centerY
-if (-not $forceCenter -and -not $wasZoomed -and $hasRect) {
-    $curW = $wr.Right - $wr.Left
-    $curH = $wr.Bottom - $wr.Top
-    if ($curW -gt 0 -and $curH -gt 0) {
-        $candX = $wr.Left + [int][Math]::Floor(($curW - $outerW) / 2.0)
-        $candY = $wr.Top + [int][Math]::Floor(($curH - $outerH) / 2.0)
-        if ($candX -ge $workL -and $candY -ge $workT -and ($candX + $outerW) -le $workR -and ($candY + $outerH) -le $workB) {
-            $x = $candX
-            $y = $candY
-        }
-    }
-}
-
-$ok = [ViewRsWin.BoundsApi]::SetWindowPos($hwnd, [IntPtr]::Zero, $x, $y, $outerW, $outerH, 0x0034)
-if (-not $ok) { throw 'SetWindowPos 调用失败' }
-"#;
-
-    let output = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .env("VIEWRS_PID", std::process::id().to_string())
-        .env("VIEWRS_TARGET_W", target_client_w.to_string())
-        .env("VIEWRS_TARGET_H", target_client_h.to_string())
-        .env("VIEWRS_FORCE_CENTER", if force_center { "1" } else { "0" })
-        .env(
-            "VIEWRS_FRAMELESS_CHROME",
-            if frameless_chrome { "1" } else { "0" },
-        )
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|err| format!("窗口定位调用失败：{err}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let msg = stderr
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("调整窗口位置失败");
-        return Err(format!("调整窗口位置失败：{msg}"));
-    }
-    Ok(())
 }

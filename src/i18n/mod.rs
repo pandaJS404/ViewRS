@@ -422,18 +422,6 @@ impl Locale {
         }
     }
 
-    /// 幻灯片开始提示。
-    #[must_use]
-    pub fn fmt_slideshow_started(self, secs: u64) -> String {
-        match self {
-            Self::ZhCn => format!("幻灯片已开始 · 每 {secs} 秒切换"),
-            Self::ZhTw => format!("投影片已開始 · 每 {secs} 秒切換"),
-            Self::JaJp => format!("スライドショー開始 · {secs}秒ごと"),
-            Self::RuRu => format!("Слайд-шоу началось · интервал {secs} с"),
-            _ => format!("Slideshow started · Every {secs}s"),
-        }
-    }
-
     /// 已复制文本预览提示。
     #[must_use]
     pub fn fmt_copied_preview(self, preview: &str) -> String {

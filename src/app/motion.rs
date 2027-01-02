@@ -9,6 +9,8 @@ use crate::viewer::FitMode;
 
 /// 离散缩放过渡时长（双击 / `1:1` / 适应窗口 / `+/-`）。
 pub(super) const DISCRETE_ZOOM_DURATION_MS: f32 = 180.0;
+/// 无边框贴图进入 / 退出时的纯 GPU 锁帧平滑过渡时长。
+pub(super) const FRAMELESS_TRANSITION_MS: f32 = 190.0;
 /// 悬浮工具栏 / 翻页按钮唤醒淡入时长。
 pub(super) const CHROME_REVEAL_MS: f32 = 140.0;
 /// 悬浮工具栏 / 翻页按钮静置淡出时长（非对称慢隐）。
@@ -201,6 +203,53 @@ impl ZoomAnimState {
     }
 }
 
+/// 无边框贴图进入 / 退出时的纯 GPU 锁帧平滑过渡（单次窗口定位后在 GPUI 渲染管线内 60–144fps 缓动落位，
+/// 彻底避免多帧 `SetWindowPos` 反复阻塞 DXGI `SwapChain::ResizeBuffers`）。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FramelessAnimState {
+    from_scale: f32,
+    from_opacity: f32,
+    started: Instant,
+    duration_ms: f32,
+}
+
+impl FramelessAnimState {
+    /// 创建进入或退出无边框贴图的 GPU 过渡；遵循系统 `reduce_motion` 降级。
+    #[must_use]
+    pub(super) fn start(entering: bool, reduce_motion: bool) -> Option<Self> {
+        if reduce_motion {
+            return None;
+        }
+        let (from_scale, from_opacity) = if entering { (0.90, 0.45) } else { (0.88, 0.55) };
+        Some(Self {
+            from_scale,
+            from_opacity,
+            started: Instant::now(),
+            duration_ms: FRAMELESS_TRANSITION_MS,
+        })
+    }
+
+    /// 采样当前帧的 `(scale, opacity, finished)`；四次强 ease-out 曲线保证起手利落、收尾丝滑。
+    #[must_use]
+    pub(super) fn sample(&self, reduce_motion: bool) -> (f32, f32, bool) {
+        if reduce_motion || self.duration_ms <= 0.0 {
+            return (1.0, 1.0, true);
+        }
+        let raw =
+            (self.started.elapsed().as_secs_f32() * 1000.0 / self.duration_ms).clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - raw).powi(4);
+        let scale = self.from_scale + (1.0 - self.from_scale) * ease;
+        let opacity = self.from_opacity + (1.0 - self.from_opacity) * ease.powf(0.75);
+        let finished =
+            raw >= 1.0 || ((1.0 - scale).abs() < 0.0005 && (1.0 - opacity).abs() < 0.001);
+        if finished {
+            (1.0, 1.0, true)
+        } else {
+            (scale, opacity, false)
+        }
+    }
+}
+
 /// 三段式 HUD / Toast 胶囊动效（入场 `~100ms` → 静止停留零帧消耗 → 退场 `~220ms`）。
 #[derive(Clone, Debug)]
 pub(super) struct ToastAnimState {
@@ -297,6 +346,16 @@ mod tests {
         let (z, px, py, done) = anim.sample(true);
         assert!(done);
         assert_eq!((z, px, py), (1.0, 40.0, -20.0));
+    }
+
+    #[test]
+    fn frameless_anim_respects_reduce_motion_and_converges() {
+        assert!(FramelessAnimState::start(true, true).is_none());
+        assert!(FramelessAnimState::start(false, true).is_none());
+        let anim = FramelessAnimState::start(true, false).expect("should animate entering");
+        let (s, o, done) = anim.sample(true);
+        assert!(done);
+        assert_eq!((s, o), (1.0, 1.0));
     }
 
     #[test]
