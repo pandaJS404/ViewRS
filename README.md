@@ -235,46 +235,123 @@
 
 在 macOS 上，<kbd>Ctrl</kbd> 自动映射为 <kbd>Cmd</kbd>。
 
-### 浏览、缩放与旋转
-
-| 快捷键 / 鼠标手势 | 功能 |
-| --- | --- |
-| <kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Ctrl</kbd>+<kbd>滚轮</kbd> · 鼠标侧键 | 上一张 / 下一张 |
-| <kbd>Home</kbd> / <kbd>End</kbd> | 跳到第一张 / 最后一张 |
-| 放大后 <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> · 左键拖拽 | 平滑平移画布 |
-| <kbd>+</kbd> / <kbd>-</kbd>（或 <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd>、滚轮） | 放大 / 缩小 |
-| <kbd>1</kbd> / <kbd>2</kbd> / 双击图片 | 适应窗口 / `1:1` 实际尺寸 / `适应 ↔ 1:1` 切换 |
-| <kbd>3</kbd>（或 <kbd>Ctrl</kbd>+<kbd>3</kbd>） | 无边框贴图模式（滚轮缩放窗口、<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>滚轮</kbd> 调透明度、<kbd>Esc</kbd> 退出） |
-| <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> | 顺时针 / 逆时针旋转 `90°` |
-| <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd> | 水平 / 垂直翻转 |
-
-### 视图、播放与外观
-
-| 快捷键 / 鼠标手势 | 功能 |
-| --- | --- |
-| <kbd>F11</kbd> / <kbd>F</kbd> | 切换沉浸式纯黑全屏 |
-| <kbd>F6</kbd> | 开始 / 退出沉浸式幻灯片（默认全屏，间隔可在设置中调整） |
-| <kbd>Space</kbd> | 暂停 / 继续幻灯片（非幻灯片模式：播放 / 暂停 GIF・WebP・APNG 动图） |
-| <kbd>F5</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd> | 刷新当前图片并重扫目录（保留缩放与平移位置） |
-| <kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | 缩略图栏 · 显示/隐藏工具栏 · 透明棋盘格 · 深浅双主题 |
-| <kbd>Ctrl</kbd>+<kbd>T</kbd> | 切换窗口置顶 |
-| <kbd>Esc</kbd> | 逐层退出幻灯片 → 弹窗/菜单 → OCR → 贴图 → 全屏 → 信息 → 恢复工具栏（设置可开启退出应用） |
-| 右键画布 / 中键画布 | 精简右键菜单 / 中键快捷操作（设置可配） |
-
-### 文件、OCR 与工具
-
-| 快捷键 | 功能 |
-| --- | --- |
-| <kbd>I</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd> | 切换 EXIF / GPS / AI 图片信息浮层 |
-| <kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>A</kbd> | 识别文字（系统原生 OCR 实况文本）/ 实况文本全选 |
-| <kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | 打开图片 / 打开文件夹 |
-| <kbd>Ctrl</kbd>+<kbd>W</kbd> | 关闭当前图片回到启动页（空页再按退出窗口） |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd> | 复制当前图片（OCR 有选区时复制选中文字） |
-| <kbd>Ctrl</kbd>+<kbd>E</kbd> / <kbd>Alt</kbd>+<kbd>E</kbd> | 轻量编辑与裁剪 / 系统原生「打开方式…」（macOS 为 <kbd>⌥</kbd>+<kbd>E</kbd>） |
-| <kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>P</kbd> | 批量格式转换与缩放 / 打印预览与批量打印 |
-| <kbd>F2</kbd> / 双击左上角文件名 | 原地重命名（锁定原格式） |
-| <kbd>Delete</kbd> | 移入系统回收站（二次确认，支持 <kbd>Enter</kbd> 确认） |
-| <kbd>Ctrl</kbd>+<kbd>,</kbd> | 打开设置中心 |
+<table>
+  <thead>
+    <tr>
+      <th align="left" width="400">快捷键 / 鼠标手势</th>
+      <th align="left" width="520">功能</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td colspan="2"><strong>浏览、缩放与旋转</strong></td></tr>
+    <tr>
+      <td><kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Ctrl</kbd>+<kbd>滚轮</kbd> · 鼠标侧键</td>
+      <td>上一张 / 下一张</td>
+    </tr>
+    <tr>
+      <td><kbd>Home</kbd> / <kbd>End</kbd></td>
+      <td>跳到第一张 / 最后一张</td>
+    </tr>
+    <tr>
+      <td>放大后 <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> · 左键拖拽</td>
+      <td>平滑平移画布</td>
+    </tr>
+    <tr>
+      <td><kbd>+</kbd> / <kbd>-</kbd>（或 <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd>、滚轮）</td>
+      <td>放大 / 缩小</td>
+    </tr>
+    <tr>
+      <td><kbd>1</kbd> / <kbd>2</kbd> / 双击图片</td>
+      <td>适应窗口 / <code>1:1</code> 实际尺寸 / <code>适应 ↔ 1:1</code> 切换</td>
+    </tr>
+    <tr>
+      <td><kbd>3</kbd>（或 <kbd>Ctrl</kbd>+<kbd>3</kbd>）</td>
+      <td>无边框贴图模式（滚轮缩放窗口、<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>滚轮</kbd> 调透明度、<kbd>Esc</kbd> 退出）</td>
+    </tr>
+    <tr>
+      <td><kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd></td>
+      <td>顺时针 / 逆时针旋转 <code>90°</code></td>
+    </tr>
+    <tr>
+      <td><kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd></td>
+      <td>水平 / 垂直翻转</td>
+    </tr>
+    <tr><td colspan="2"><strong>视图、播放与外观</strong></td></tr>
+    <tr>
+      <td><kbd>F11</kbd> / <kbd>F</kbd></td>
+      <td>切换沉浸式纯黑全屏</td>
+    </tr>
+    <tr>
+      <td><kbd>F6</kbd></td>
+      <td>开始 / 退出沉浸式幻灯片（默认全屏，间隔可在设置中调整）</td>
+    </tr>
+    <tr>
+      <td><kbd>Space</kbd></td>
+      <td>暂停 / 继续幻灯片（非幻灯片模式：播放 / 暂停 GIF・WebP・APNG 动图）</td>
+    </tr>
+    <tr>
+      <td><kbd>F5</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd></td>
+      <td>刷新当前图片并重扫目录（保留缩放与平移位置）</td>
+    </tr>
+    <tr>
+      <td><kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd></td>
+      <td>缩略图栏 · 显示/隐藏工具栏 · 透明棋盘格 · 深浅双主题</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>T</kbd></td>
+      <td>切换窗口置顶</td>
+    </tr>
+    <tr>
+      <td><kbd>Esc</kbd></td>
+      <td>逐层退出幻灯片 → 弹窗/菜单 → OCR → 贴图 → 全屏 → 信息 → 恢复工具栏（设置可开启退出应用）</td>
+    </tr>
+    <tr>
+      <td>右键画布 / 中键画布</td>
+      <td>精简右键菜单 / 中键快捷操作（设置可配）</td>
+    </tr>
+    <tr><td colspan="2"><strong>文件、OCR 与工具</strong></td></tr>
+    <tr>
+      <td><kbd>I</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd></td>
+      <td>切换 EXIF / GPS / AI 图片信息浮层</td>
+    </tr>
+    <tr>
+      <td><kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>A</kbd></td>
+      <td>识别文字（系统原生 OCR 实况文本）/ 实况文本全选</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td>
+      <td>打开图片 / 打开文件夹</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>W</kbd></td>
+      <td>关闭当前图片回到启动页（空页再按退出窗口）</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>C</kbd></td>
+      <td>复制当前图片（OCR 有选区时复制选中文字）</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>E</kbd> / <kbd>Alt</kbd>+<kbd>E</kbd></td>
+      <td>轻量编辑与裁剪 / 系统原生「打开方式…」（macOS 为 <kbd>⌥</kbd>+<kbd>E</kbd>）</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>P</kbd></td>
+      <td>批量格式转换与缩放 / 打印预览与批量打印</td>
+    </tr>
+    <tr>
+      <td><kbd>F2</kbd> / 双击左上角文件名</td>
+      <td>原地重命名（锁定原格式）</td>
+    </tr>
+    <tr>
+      <td><kbd>Delete</kbd></td>
+      <td>移入系统回收站（二次确认，支持 <kbd>Enter</kbd> 确认）</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>,</kbd></td>
+      <td>打开设置中心</td>
+    </tr>
+  </tbody>
+</table>
 
 ## 从源码构建
 

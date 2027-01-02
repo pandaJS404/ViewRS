@@ -149,16 +149,48 @@
 
 macOS では <kbd>Ctrl</kbd> が自動的に <kbd>Cmd</kbd> へマッピングされます。
 
-| ショートカット / マウス操作 | 操作 |
-| --- | --- |
-| <kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Home</kbd> <kbd>End</kbd> · マウスサイドボタン | 前 / 次 / 最初 / 最後の画像（拡大時は <kbd>↑</kbd> <kbd>↓</kbd> でパン移動） |
-| <kbd>+</kbd> / <kbd>-</kbd> · <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> · ホイール · ダブルクリック | 拡大 / 縮小 / フィット / `1:1` / フレームレス |
-| <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> · <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd> | 時計回り・反時計回り `90°` · 左右・上下反転 |
-| <kbd>F11</kbd> / <kbd>F</kbd> · <kbd>F5</kbd> · <kbd>F6</kbd> · <kbd>Space</kbd> · <kbd>Esc</kbd> | フルスクリーン · 再読み込み · スライドショー · 一時停止 · モード終了（設定で終了可） |
-| <kbd>O</kbd> · <kbd>Ctrl</kbd>+<kbd>A</kbd> | OS ネイティブ OCR テキスト認識 · 認識テキスト全選択 |
-| <kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Shift</kbd>+<kbd>O</kbd> / <kbd>W</kbd> / <kbd>C</kbd> / <kbd>E</kbd> / <kbd>S</kbd> / <kbd>P</kbd> / <kbd>T</kbd> / <kbd>,</kbd> | 開く / フォルダ / 閉じる / コピー / 編集 / 変換 / 印刷 / 最前面固定 / 設定 |
-| <kbd>Alt</kbd>+<kbd>E</kbd> · <kbd>F2</kbd> · <kbd>Delete</kbd> | 別のアプリで開く · 名前変更 · ゴミ箱（<kbd>Enter</kbd> 確認対応） |
-| <kbd>I</kbd>（<kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd>）· <kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | EXIF 情報 · サムネイル欄 · ツールバー · チェック柄 · テーマ |
+<table>
+  <thead>
+    <tr>
+      <th align="left" width="420">ショートカット / マウス操作</th>
+      <th align="left" width="500">操作</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Home</kbd> <kbd>End</kbd> · マウスサイドボタン</td>
+      <td>前 / 次 / 最初 / 最後の画像（拡大時は <kbd>↑</kbd> <kbd>↓</kbd> でパン移動）</td>
+    </tr>
+    <tr>
+      <td><kbd>+</kbd> / <kbd>-</kbd> · <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> · ホイール · ダブルクリック</td>
+      <td>拡大 / 縮小 / フィット / <code>1:1</code> / フレームレス</td>
+    </tr>
+    <tr>
+      <td><kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> · <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd></td>
+      <td>時計回り・反時計回り <code>90°</code> · 左右・上下反転</td>
+    </tr>
+    <tr>
+      <td><kbd>F11</kbd> / <kbd>F</kbd> · <kbd>F5</kbd> · <kbd>F6</kbd> · <kbd>Space</kbd> · <kbd>Esc</kbd></td>
+      <td>フルスクリーン · 再読み込み · スライドショー · 一時停止 · モード終了（設定で終了可）</td>
+    </tr>
+    <tr>
+      <td><kbd>O</kbd> · <kbd>Ctrl</kbd>+<kbd>A</kbd></td>
+      <td>OS ネイティブ OCR テキスト認識 · 認識テキスト全選択</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Shift</kbd>+<kbd>O</kbd> / <kbd>W</kbd> / <kbd>C</kbd> / <kbd>E</kbd> / <kbd>S</kbd> / <kbd>P</kbd> / <kbd>T</kbd> / <kbd>,</kbd></td>
+      <td>開く / フォルダ / 閉じる / コピー / 編集 / 変換 / 印刷 / 最前面固定 / 設定</td>
+    </tr>
+    <tr>
+      <td><kbd>Alt</kbd>+<kbd>E</kbd> · <kbd>F2</kbd> · <kbd>Delete</kbd></td>
+      <td>別のアプリで開く · 名前変更 · ゴミ箱（<kbd>Enter</kbd> 確認対応）</td>
+    </tr>
+    <tr>
+      <td><kbd>I</kbd>（<kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd>）· <kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd></td>
+      <td>EXIF 情報 · サムネイル欄 · ツールバー · チェック柄 · テーマ</td>
+    </tr>
+  </tbody>
+</table>
 
 ## ビルド方法
 

@@ -141,16 +141,48 @@
 
 在 macOS 上 <kbd>Ctrl</kbd> 自動對應為 <kbd>Cmd</kbd>。
 
-| 快捷鍵 / 滑鼠手勢 | 功能 |
-| --- | --- |
-| <kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Ctrl</kbd>+<kbd>滾輪</kbd> · 滑鼠側鍵 | 上一張 / 下一張（放大後 <kbd>↑</kbd> <kbd>↓</kbd> 平滑平移） |
-| <kbd>+</kbd> / <kbd>-</kbd> · <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> · 滾輪 · 雙擊圖片 | 放大 / 縮小 / 適應視窗 / `1:1` / 無邊框貼圖 |
-| <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> · <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd> | 順/逆時針旋轉 `90°` · 水平與垂直翻轉 |
-| <kbd>F11</kbd> / <kbd>F</kbd> · <kbd>F5</kbd> · <kbd>F6</kbd> · <kbd>Space</kbd> · <kbd>Esc</kbd> | 全螢幕 · 重新整理 · 投影片 · 暫停/繼續投影片或動圖 · 逐層退出（設定可開啟退出程式） |
-| <kbd>O</kbd> · <kbd>Ctrl</kbd>+<kbd>A</kbd> | 系統原生 OCR 實況文字 · 實況文字全選 |
-| <kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Shift</kbd>+<kbd>O</kbd> / <kbd>W</kbd> / <kbd>C</kbd> / <kbd>E</kbd> / <kbd>S</kbd> / <kbd>P</kbd> / <kbd>T</kbd> / <kbd>,</kbd> | 開啟 / 資料夾 / 關閉圖片 / 複製 / 編輯 / 轉檔 / 列印 / 置頂 / 設定 |
-| <kbd>Alt</kbd>+<kbd>E</kbd> · <kbd>F2</kbd> / 雙擊檔名 · <kbd>Delete</kbd> | 開啟方式 · 重新命名 · 移至回收筒（支援 <kbd>Enter</kbd> 確認） |
-| <kbd>I</kbd>（<kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd>）· <kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | 圖片資訊 · 縮圖列 · 工具列 · 棋盤格 · 深淺雙主題 |
+<table>
+  <thead>
+    <tr>
+      <th align="left" width="420">快捷鍵 / 滑鼠手勢</th>
+      <th align="left" width="500">功能</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Ctrl</kbd>+<kbd>滾輪</kbd> · 滑鼠側鍵</td>
+      <td>上一張 / 下一張（放大後 <kbd>↑</kbd> <kbd>↓</kbd> 平滑平移）</td>
+    </tr>
+    <tr>
+      <td><kbd>+</kbd> / <kbd>-</kbd> · <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> · 滾輪 · 雙擊圖片</td>
+      <td>放大 / 縮小 / 適應視窗 / <code>1:1</code> / 無邊框貼圖</td>
+    </tr>
+    <tr>
+      <td><kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> · <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd></td>
+      <td>順/逆時針旋轉 <code>90°</code> · 水平與垂直翻轉</td>
+    </tr>
+    <tr>
+      <td><kbd>F11</kbd> / <kbd>F</kbd> · <kbd>F5</kbd> · <kbd>F6</kbd> · <kbd>Space</kbd> · <kbd>Esc</kbd></td>
+      <td>全螢幕 · 重新整理 · 投影片 · 暫停/繼續投影片或動圖 · 逐層退出（設定可開啟退出程式）</td>
+    </tr>
+    <tr>
+      <td><kbd>O</kbd> · <kbd>Ctrl</kbd>+<kbd>A</kbd></td>
+      <td>系統原生 OCR 實況文字 · 實況文字全選</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Shift</kbd>+<kbd>O</kbd> / <kbd>W</kbd> / <kbd>C</kbd> / <kbd>E</kbd> / <kbd>S</kbd> / <kbd>P</kbd> / <kbd>T</kbd> / <kbd>,</kbd></td>
+      <td>開啟 / 資料夾 / 關閉圖片 / 複製 / 編輯 / 轉檔 / 列印 / 置頂 / 設定</td>
+    </tr>
+    <tr>
+      <td><kbd>Alt</kbd>+<kbd>E</kbd> · <kbd>F2</kbd> / 雙擊檔名 · <kbd>Delete</kbd></td>
+      <td>開啟方式 · 重新命名 · 移至回收筒（支援 <kbd>Enter</kbd> 確認）</td>
+    </tr>
+    <tr>
+      <td><kbd>I</kbd>（<kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd>）· <kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd></td>
+      <td>圖片資訊 · 縮圖列 · 工具列 · 棋盤格 · 深淺雙主題</td>
+    </tr>
+  </tbody>
+</table>
 
 ## 從原始碼建置
 

@@ -195,46 +195,123 @@ Supports **43 file extensions** with magic-byte container detection (resistant t
 
 On macOS, <kbd>Ctrl</kbd> automatically maps to <kbd>Cmd</kbd>.
 
-### Navigation, Zoom & Rotation
-
-| Shortcut / Gesture | Action |
-| --- | --- |
-| <kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Ctrl</kbd>+<kbd>Scroll</kbd> · Mouse Back/Forward | Previous / Next image |
-| <kbd>Home</kbd> / <kbd>End</kbd> | First / Last image |
-| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> (when zoomed) · Left-drag | Smoothly pan canvas |
-| <kbd>+</kbd> / <kbd>-</kbd> (or <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd>, Scroll) | Zoom in / out |
-| <kbd>1</kbd> / <kbd>2</kbd> / Double-click image | Fit window / `1:1` actual size / Toggle `Fit ↔ 1:1` |
-| <kbd>3</kbd> (or <kbd>Ctrl</kbd>+<kbd>3</kbd>) | Frameless Pin mode (scroll to resize, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Scroll</kbd> opacity, <kbd>Esc</kbd> to exit) |
-| <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> | Rotate `90°` CW / CCW |
-| <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd> | Flip horizontal / vertical |
-
-### View, Playback & Appearance
-
-| Shortcut / Gesture | Action |
-| --- | --- |
-| <kbd>F11</kbd> / <kbd>F</kbd> | Toggle pure-black fullscreen |
-| <kbd>F6</kbd> | Start / exit immersive slideshow (auto-fullscreen by default; configurable in Settings) |
-| <kbd>Space</kbd> | Pause / resume slideshow (or play / pause animated GIF · WebP · APNG) |
-| <kbd>F5</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd> | Reload current image & rescan folder (keeps zoom/pan) |
-| <kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | Filmstrip · Toggle toolbar · Checkerboard · Dark/Light theme |
-| <kbd>Ctrl</kbd>+<kbd>T</kbd> | Toggle Always on Top |
-| <kbd>Esc</kbd> | Exit slideshow → dialog/menu → OCR → pin → fullscreen → info → restore toolbar (optional quit toggle in Settings) |
-| Right-click / Middle-click | Compact context menu / Configurable middle-click action |
-
-### Files, OCR & Tools
-
-| Shortcut | Action |
-| --- | --- |
-| <kbd>I</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd> | Toggle EXIF / GPS / AI info overlay |
-| <kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>A</kbd> | Recognize text (OS-native Live Text OCR) / Select all recognized text |
-| <kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | Open image / Open folder |
-| <kbd>Ctrl</kbd>+<kbd>W</kbd> | Close current image to welcome screen (press again to close window) |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy image (or selected OCR text) to clipboard |
-| <kbd>Ctrl</kbd>+<kbd>E</kbd> / <kbd>Alt</kbd>+<kbd>E</kbd> | Light editor & crop / Native "Open With…" chooser (macOS: <kbd>⌥</kbd>+<kbd>E</kbd>) |
-| <kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>P</kbd> | Batch format conversion & resize / Print preview & batch printing |
-| <kbd>F2</kbd> / Double-click filename | Rename image in-place (preserves extension) |
-| <kbd>Delete</kbd> | Move to Recycle Bin / Trash (confirmable with <kbd>Enter</kbd>) |
-| <kbd>Ctrl</kbd>+<kbd>,</kbd> | Open Settings center |
+<table>
+  <thead>
+    <tr>
+      <th align="left" width="400">Shortcut / Gesture</th>
+      <th align="left" width="520">Action</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td colspan="2"><strong>Navigation, Zoom &amp; Rotation</strong></td></tr>
+    <tr>
+      <td><kbd>←</kbd> <kbd>→</kbd> · <kbd>PageUp</kbd> <kbd>PageDown</kbd> · <kbd>A</kbd> <kbd>D</kbd> · <kbd>Ctrl</kbd>+<kbd>Scroll</kbd> · Mouse Back/Forward</td>
+      <td>Previous / Next image</td>
+    </tr>
+    <tr>
+      <td><kbd>Home</kbd> / <kbd>End</kbd></td>
+      <td>First / Last image</td>
+    </tr>
+    <tr>
+      <td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> (when zoomed) · Left-drag</td>
+      <td>Smoothly pan canvas</td>
+    </tr>
+    <tr>
+      <td><kbd>+</kbd> / <kbd>-</kbd> (or <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd>, Scroll)</td>
+      <td>Zoom in / out</td>
+    </tr>
+    <tr>
+      <td><kbd>1</kbd> / <kbd>2</kbd> / Double-click image</td>
+      <td>Fit window / <code>1:1</code> actual size / Toggle <code>Fit ↔ 1:1</code></td>
+    </tr>
+    <tr>
+      <td><kbd>3</kbd> (or <kbd>Ctrl</kbd>+<kbd>3</kbd>)</td>
+      <td>Frameless Pin mode (scroll to resize, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Scroll</kbd> opacity, <kbd>Esc</kbd> to exit)</td>
+    </tr>
+    <tr>
+      <td><kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd></td>
+      <td>Rotate <code>90°</code> CW / CCW</td>
+    </tr>
+    <tr>
+      <td><kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd></td>
+      <td>Flip horizontal / vertical</td>
+    </tr>
+    <tr><td colspan="2"><strong>View, Playback &amp; Appearance</strong></td></tr>
+    <tr>
+      <td><kbd>F11</kbd> / <kbd>F</kbd></td>
+      <td>Toggle pure-black fullscreen</td>
+    </tr>
+    <tr>
+      <td><kbd>F6</kbd></td>
+      <td>Start / exit immersive slideshow (auto-fullscreen by default; configurable in Settings)</td>
+    </tr>
+    <tr>
+      <td><kbd>Space</kbd></td>
+      <td>Pause / resume slideshow (or play / pause animated GIF · WebP · APNG)</td>
+    </tr>
+    <tr>
+      <td><kbd>F5</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd></td>
+      <td>Reload current image &amp; rescan folder (keeps zoom/pan)</td>
+    </tr>
+    <tr>
+      <td><kbd>G</kbd> · <kbd>H</kbd> · <kbd>T</kbd> · <kbd>L</kbd></td>
+      <td>Filmstrip · Toggle toolbar · Checkerboard · Dark/Light theme</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>T</kbd></td>
+      <td>Toggle Always on Top</td>
+    </tr>
+    <tr>
+      <td><kbd>Esc</kbd></td>
+      <td>Exit slideshow → dialog/menu → OCR → pin → fullscreen → info → restore toolbar (optional quit toggle in Settings)</td>
+    </tr>
+    <tr>
+      <td>Right-click / Middle-click</td>
+      <td>Compact context menu / Configurable middle-click action</td>
+    </tr>
+    <tr><td colspan="2"><strong>Files, OCR &amp; Tools</strong></td></tr>
+    <tr>
+      <td><kbd>I</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd></td>
+      <td>Toggle EXIF / GPS / AI info overlay</td>
+    </tr>
+    <tr>
+      <td><kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>A</kbd></td>
+      <td>Recognize text (OS-native Live Text OCR) / Select all recognized text</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td>
+      <td>Open image / Open folder</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>W</kbd></td>
+      <td>Close current image to welcome screen (press again to close window)</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>C</kbd></td>
+      <td>Copy image (or selected OCR text) to clipboard</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>E</kbd> / <kbd>Alt</kbd>+<kbd>E</kbd></td>
+      <td>Light editor &amp; crop / Native "Open With…" chooser (macOS: <kbd>⌥</kbd>+<kbd>E</kbd>)</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>P</kbd></td>
+      <td>Batch format conversion &amp; resize / Print preview &amp; batch printing</td>
+    </tr>
+    <tr>
+      <td><kbd>F2</kbd> / Double-click filename</td>
+      <td>Rename image in-place (preserves extension)</td>
+    </tr>
+    <tr>
+      <td><kbd>Delete</kbd></td>
+      <td>Move to Recycle Bin / Trash (confirmable with <kbd>Enter</kbd>)</td>
+    </tr>
+    <tr>
+      <td><kbd>Ctrl</kbd>+<kbd>,</kbd></td>
+      <td>Open Settings center</td>
+    </tr>
+  </tbody>
+</table>
 
 ## Building from Source
 
