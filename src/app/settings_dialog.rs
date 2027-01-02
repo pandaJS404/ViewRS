@@ -200,8 +200,9 @@ impl ViewRsApp {
             crate::viewer::FitMode::ActualSize => 1000,
             crate::viewer::FitMode::Manual => return,
         };
-        if self.settings.remembered_zoom_milli != remembered {
+        if self.settings.remembered_zoom_milli != remembered || self.settings.remembered_frameless {
             self.settings.remembered_zoom_milli = remembered;
+            self.settings.remembered_frameless = false;
             settings::save_settings(&self.settings);
         }
     }

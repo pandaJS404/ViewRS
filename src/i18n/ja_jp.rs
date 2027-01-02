@@ -195,7 +195,7 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsFreeImageDrag => Some("画像の自由ドラッグ"),
         TextKey::SettingsMouseWheel => Some("マウスホイール"),
         TextKey::SettingsMiddleClick => Some("マウス中クリック"),
-        TextKey::SettingsImageOpenZoom => Some("画像を開くときの倍率"),
+        TextKey::SettingsImageOpenZoom => Some("表示モード"),
         TextKey::SettingsZoomOneToOne => Some("1:1"),
         TextKey::SettingsZoomLastChoice => Some("選択を記憶"),
         TextKey::SettingsZoomStep => Some("ズーム刻み"),

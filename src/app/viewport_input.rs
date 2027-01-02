@@ -156,7 +156,7 @@ impl ViewRsApp {
         .detach();
     }
 
-    fn enter_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn enter_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
         self.display_scale_factor = window.scale_factor().max(1.0);
         let Some(image) = self.current_image.as_ref() else {
@@ -327,6 +327,11 @@ impl ViewRsApp {
             FramelessBoundsMode::Enter => {
                 self.frameless_fit_mode = true;
                 self.pending_frameless_resize = false;
+                self.pending_auto_frameless = false;
+                if !self.settings.remembered_frameless {
+                    self.settings.remembered_frameless = true;
+                    crate::settings::save_settings(&self.settings);
+                }
                 self.show_info = false;
                 self.zoom_anim = None;
                 self.frameless_hud_visible = false;
@@ -353,6 +358,11 @@ impl ViewRsApp {
             FramelessBoundsMode::Exit => {
                 self.frameless_fit_mode = false;
                 self.pending_frameless_resize = false;
+                self.pending_auto_frameless = false;
+                if self.settings.remembered_frameless {
+                    self.settings.remembered_frameless = false;
+                    crate::settings::save_settings(&self.settings);
+                }
                 self.frameless_aspect_snap_seq = self.frameless_aspect_snap_seq.wrapping_add(1);
                 self.frameless_budget_size = None;
                 self.zoom_anim = None;
@@ -401,6 +411,11 @@ impl ViewRsApp {
         self.mark_active();
         if self.frameless_fit_mode {
             self.frameless_fit_mode = false;
+            self.pending_auto_frameless = false;
+            if self.settings.remembered_frameless {
+                self.settings.remembered_frameless = false;
+                crate::settings::save_settings(&self.settings);
+            }
             self.pre_frameless_size = None;
             self.pre_frameless_viewport = None;
             self.frameless_budget_size = None;
@@ -1332,12 +1347,27 @@ impl ViewRsApp {
         if self.handle_frameless_window_drag(event, window) {
             return;
         }
+        let mouse_y = f32::from(event.position.y);
         if self.frameless_fit_mode && !self.has_modal_dialog() && self.context_menu_pos.is_none() {
-            self.wake_frameless_hud(cx);
+            // 仅在鼠标移入窗口顶部感应区时浮现无边框工具栏（带滞回防闪烁），移到画面中部/底部立即安静收起。
+            let win_h = self.window_size.1.max(1.0);
+            let enter_zone = (win_h * 0.22).clamp(44.0, 72.0);
+            let leave_zone = (enter_zone + 24.0).min((win_h * 0.45).max(enter_zone));
+            let in_top_zone = if self.frameless_hud_visible || self.frameless_hud_hovered {
+                mouse_y <= leave_zone
+            } else {
+                mouse_y <= enter_zone
+            };
+            if in_top_zone {
+                self.wake_frameless_hud(cx);
+            } else if self.frameless_hud_visible && !self.frameless_hud_hovered {
+                self.frameless_hud_visible = false;
+                self.frameless_hud_timer_active = false;
+                cx.notify();
+            }
         }
         let was_hidden = !self.chrome_visible;
         let mut peek_changed = false;
-        let mouse_y = f32::from(event.position.y);
         if (self.settings.toolbar_disabled() || self.is_compact_window())
             && !self.frameless_fit_mode
             && !self.has_modal_dialog()

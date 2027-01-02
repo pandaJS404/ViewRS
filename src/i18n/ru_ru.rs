@@ -195,7 +195,7 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsFreeImageDrag => Some("Свободное перетаскивание"),
         TextKey::SettingsMouseWheel => Some("Колесо мыши"),
         TextKey::SettingsMiddleClick => Some("Средняя кнопка мыши"),
-        TextKey::SettingsImageOpenZoom => Some("Масштаб при открытии"),
+        TextKey::SettingsImageOpenZoom => Some("Режим отображения"),
         TextKey::SettingsZoomOneToOne => Some("1:1"),
         TextKey::SettingsZoomLastChoice => Some("Запомнить выбор"),
         TextKey::SettingsZoomStep => Some("Шаг масштаба"),

@@ -255,6 +255,16 @@ impl Render for ViewRsApp {
             window.set_rem_size(target_rem);
         }
 
+        if self.pending_auto_frameless
+            && self.current_image.is_some()
+            && !self.frameless_fit_mode
+            && !self.slideshow_active
+            && !self.has_modal_dialog()
+        {
+            self.pending_auto_frameless = false;
+            self.enter_frameless_fit(window, cx);
+        }
+
         let mut frameless_resized_this_frame = false;
         if self.pending_frameless_resize && self.frameless_fit_mode {
             self.pending_frameless_resize = false;

@@ -37,38 +37,48 @@ pub const NAV_BUTTONS_OFF: u64 = u64::MAX;
 pub const NAV_BUTTONS_HIDE_OPTIONS: &[u64] = &[NAV_BUTTONS_OFF, 2, 3, 5, 0];
 
 /// 打开或手动切换图片时的默认缩放策略。
+/// 打开或切换图片时的默认显示模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ImageOpenZoom {
-    FitWindow,
-    ActualSize,
     #[default]
     Remember,
+    FitWindow,
+    ActualSize,
+    FramelessFit,
 }
 
 impl ImageOpenZoom {
-    pub const ALL: &'static [Self] = &[Self::FitWindow, Self::ActualSize, Self::Remember];
+    pub const ALL: &'static [Self] = &[
+        Self::Remember,
+        Self::FitWindow,
+        Self::ActualSize,
+        Self::FramelessFit,
+    ];
 
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
+            Self::Remember => locale.t(TextKey::SettingsZoomLastChoice),
             Self::FitWindow => locale.t(TextKey::CommonFitToWindow),
             Self::ActualSize => locale.t(TextKey::SettingsZoomOneToOne),
-            Self::Remember => locale.t(TextKey::SettingsZoomLastChoice),
+            Self::FramelessFit => locale.t(TextKey::MenuFramelessFit),
         }
     }
 
     const fn as_key(self) -> &'static str {
         match self {
+            Self::Remember => "remember",
             Self::FitWindow => "fit",
             Self::ActualSize => "actual",
-            Self::Remember => "remember",
+            Self::FramelessFit => "frameless",
         }
     }
 
     fn from_key(key: &str) -> Option<Self> {
-        match key {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "remember" => Some(Self::Remember),
             "fit" => Some(Self::FitWindow),
             "actual" => Some(Self::ActualSize),
-            "remember" => Some(Self::Remember),
+            "frameless" => Some(Self::FramelessFit),
             _ => None,
         }
     }
@@ -527,10 +537,12 @@ pub struct AppSettings {
     pub sort_ascending: bool,
     /// 未放大时是否允许在窗口内自由拖动图片（关闭时仅图片超出窗口才可拖动）。
     pub free_drag_image: bool,
-    /// 开图默认缩放策略，默认适应窗口。
+    /// 开图默认显示模式（记住选择 / 适应窗口 / 1:1 / 无边框贴图）。
     pub image_open_zoom: ImageOpenZoom,
-    /// 上次缩放倍率的千分值；0 表示适应窗口，5–10000 表示 0.5%–1000%。
+    /// 上次显式选择的缩放模式千分值；0 表示适应窗口，1000 表示 1:1。
     pub remembered_zoom_milli: u32,
+    /// 上次退出或切换时是否处于无边框贴图模式（供「显示模式 = 记住选择」下次开图自动恢复）。
+    pub remembered_frameless: bool,
     /// 滚轮单次缩放步进百分比（10–25）。
     pub wheel_zoom_percent: u8,
     /// 打开 GIF / WebP 动图时是否自动播放。
@@ -598,6 +610,7 @@ impl Default for AppSettings {
             free_drag_image: true,
             image_open_zoom: ImageOpenZoom::Remember,
             remembered_zoom_milli: 0,
+            remembered_frameless: false,
             wheel_zoom_percent: 12,
             anim_auto_play: true,
             toolbar_hide_secs: 0,
@@ -702,6 +715,7 @@ impl AppSettings {
              free_drag_image={}\n\
              image_open_zoom={}\n\
              remembered_zoom_milli={}\n\
+             remembered_frameless={}\n\
              wheel_zoom_percent={}\n\
              anim_auto_play={}\n\
              toolbar_hide_secs={}\n\
@@ -739,6 +753,7 @@ impl AppSettings {
             self.free_drag_image,
             self.image_open_zoom.as_key(),
             self.remembered_zoom_milli,
+            self.remembered_frameless,
             self.wheel_zoom_percent,
             self.anim_auto_play,
             toolbar_hide,
@@ -857,6 +872,11 @@ impl AppSettings {
                         .ok()
                         .filter(|n| *n == 0 || (5..=10000).contains(n))
                         .unwrap_or_default();
+                }
+                "remembered_frameless" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        s.remembered_frameless = b;
+                    }
                 }
                 "wheel_zoom_percent" => {
                     if let Ok(n) = val.parse::<u8>() {
@@ -1218,6 +1238,7 @@ mod tests {
             free_drag_image: false,
             image_open_zoom: ImageOpenZoom::Remember,
             remembered_zoom_milli: 1250,
+            remembered_frameless: true,
             wheel_zoom_percent: 20,
             anim_auto_play: false,
             toolbar_hide_secs: 3,
@@ -1261,19 +1282,23 @@ mod tests {
 
     #[test]
     fn image_open_zoom_roundtrips_and_defaults_safely() {
+        assert_eq!(ImageOpenZoom::ALL[0], ImageOpenZoom::Remember);
         for &mode in ImageOpenZoom::ALL {
             for remembered_zoom_milli in [0, 5, 1000, 1250, 10000] {
-                let settings = AppSettings {
-                    image_open_zoom: mode,
-                    remembered_zoom_milli,
-                    ..AppSettings::default()
-                };
-                assert_eq!(AppSettings::from_ini(&settings.to_ini()), settings);
+                for remembered_frameless in [false, true] {
+                    let settings = AppSettings {
+                        image_open_zoom: mode,
+                        remembered_zoom_milli,
+                        remembered_frameless,
+                        ..AppSettings::default()
+                    };
+                    assert_eq!(AppSettings::from_ini(&settings.to_ini()), settings);
+                }
             }
         }
         for ini in [
             "",
-            "image_open_zoom=unknown\nremembered_zoom_milli=invalid\n",
+            "image_open_zoom=unknown\nremembered_zoom_milli=invalid\nremembered_frameless=oops\n",
             "image_open_zoom=\nremembered_zoom_milli=-1\n",
             "remembered_zoom_milli=4\n",
             "remembered_zoom_milli=10001\n",
@@ -1281,6 +1306,7 @@ mod tests {
             let settings = AppSettings::from_ini(ini);
             assert_eq!(settings.image_open_zoom, ImageOpenZoom::Remember);
             assert_eq!(settings.remembered_zoom_milli, 0);
+            assert!(!settings.remembered_frameless);
         }
     }
 

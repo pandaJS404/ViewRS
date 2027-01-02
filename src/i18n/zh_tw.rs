@@ -195,7 +195,7 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsFreeImageDrag => Some("自由拖曳圖片"),
         TextKey::SettingsMouseWheel => Some("滑鼠滾輪"),
         TextKey::SettingsMiddleClick => Some("滑鼠中鍵"),
-        TextKey::SettingsImageOpenZoom => Some("開啟圖片的預設比例"),
+        TextKey::SettingsImageOpenZoom => Some("顯示模式"),
         TextKey::SettingsZoomOneToOne => Some("1:1"),
         TextKey::SettingsZoomLastChoice => Some("記住選擇"),
         TextKey::SettingsZoomStep => Some("縮放幅度"),

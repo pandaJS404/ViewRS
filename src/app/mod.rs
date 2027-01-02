@@ -141,6 +141,7 @@ pub struct ViewRsApp {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     frameless_drag_press: Option<Point<Pixels>>,
     pending_frameless_resize: bool,
+    pending_auto_frameless: bool,
     nav_buttons_visible: bool,
     nav_hide_timer_active: bool,
     nav_hovered: bool,
@@ -356,6 +357,7 @@ impl ViewRsApp {
             frameless_hud_fade: FadeState::new(0.0),
             frameless_drag_press: None,
             pending_frameless_resize: false,
+            pending_auto_frameless: false,
             nav_buttons_visible: settings.nav_buttons_hide_secs == 0,
             nav_hide_timer_active: false,
             nav_hovered: false,
@@ -511,9 +513,13 @@ impl ViewRsApp {
     /// - 传入文件夹时：后台异步扫描目录（不阻塞窗口渲染），完成后自动加载第 1 张。
     pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.window_size = current_viewport_size(window);
+        let was_empty = self.current_image.is_none();
         self.scan_generation = self.scan_generation.wrapping_add(1);
         let scan_gen = self.scan_generation;
         let target_path = path.to_path_buf();
+        if was_empty && self.should_open_in_frameless() && !self.frameless_fit_mode {
+            self.pending_auto_frameless = true;
+        }
 
         // 切换到其他目录时主动清空旧目录主图与缩略图缓存并释放 GPU 纹理，防止跨目录累积内存。
         let prev_dir = self
@@ -943,17 +949,31 @@ impl ViewRsApp {
         }
     }
 
+    /// 判断本次开图是否应自动进入无边框贴图模式（「显示模式 = 无边框贴图」，或「记住选择」且上次处于无边框）。
+    #[inline]
+    fn should_open_in_frameless(&self) -> bool {
+        !self.slideshow_active
+            && (self.settings.image_open_zoom == ImageOpenZoom::FramelessFit
+                || (self.settings.image_open_zoom == ImageOpenZoom::Remember
+                    && self.settings.remembered_frameless))
+    }
+
     /// 判断下一次切图/开图时视口是否会落在「适应窗口（FitWindow）」模式。
     ///
-    /// 「记住选择」仅记住用户显式选择的「适应窗口（0）」或「1:1（1000）」；
+    /// 「记住选择」仅记住用户显式选择的「适应窗口（0）」、「1:1（1000）」或「无边框贴图」；
     /// 历史上残留的非 1000 临时手动缩放值安全回退为「适应窗口」。
     #[inline]
     fn will_open_in_fit_window(&self) -> bool {
         self.slideshow_active
             || self.frameless_fit_mode
-            || self.settings.image_open_zoom == ImageOpenZoom::FitWindow
+            || self.pending_auto_frameless
+            || matches!(
+                self.settings.image_open_zoom,
+                ImageOpenZoom::FitWindow | ImageOpenZoom::FramelessFit
+            )
             || (self.settings.image_open_zoom == ImageOpenZoom::Remember
-                && self.settings.remembered_zoom_milli != 1000)
+                && (self.settings.remembered_frameless
+                    || self.settings.remembered_zoom_milli != 1000))
     }
 
     fn apply_loaded_image(
@@ -1208,6 +1228,7 @@ impl ViewRsApp {
         self.frameless_hud_timer_active = false;
         self.frameless_hud_fade.snap(0.0);
         self.frameless_drag_press = None;
+        self.pending_auto_frameless = false;
         self.is_dragging = false;
         self.chrome_visible = true;
 
@@ -1538,7 +1559,8 @@ impl ViewRsApp {
                 self.slideshow_last_step = Instant::now();
             }
             self.clear_toast(cx);
-            if self.frameless_fit_mode && self.frameless_window_hovered {
+            if self.frameless_fit_mode && (self.frameless_hud_visible || self.frameless_hud_hovered)
+            {
                 self.wake_frameless_hud(cx);
             }
             self.load_current_image(true, Some(dir), cx);
@@ -1562,7 +1584,8 @@ impl ViewRsApp {
                 self.slideshow_last_step = Instant::now();
             }
             self.clear_toast(cx);
-            if self.frameless_fit_mode && self.frameless_window_hovered {
+            if self.frameless_fit_mode && (self.frameless_hud_visible || self.frameless_hud_hovered)
+            {
                 self.wake_frameless_hud(cx);
             }
             self.load_current_image(true, Some(dir), cx);

@@ -191,7 +191,7 @@ pub const fn lookup(key: TextKey) -> &'static str {
         TextKey::SettingsFreeImageDrag => "Free Image Drag",
         TextKey::SettingsMouseWheel => "Mouse Wheel",
         TextKey::SettingsMiddleClick => "Middle Click",
-        TextKey::SettingsImageOpenZoom => "Default Image Zoom",
+        TextKey::SettingsImageOpenZoom => "Display Mode",
         TextKey::SettingsZoomOneToOne => "1:1",
         TextKey::SettingsZoomLastChoice => "Remember Choice",
         TextKey::SettingsZoomStep => "Zoom Step",
