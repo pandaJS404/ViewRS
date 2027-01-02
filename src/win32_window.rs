@@ -7,7 +7,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND,
     DwmSetWindowAttribute,
@@ -15,7 +15,10 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
 };
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Memory::{GetProcessHeaps, HEAP_FLAGS, HeapCompact};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, SetProcessWorkingSetSize,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClientRect, GetCursorPos, GetForegroundWindow,
@@ -486,4 +489,24 @@ pub fn restore_and_position_window(
         )
     }
     .map_err(|err| format!("SetWindowPos 调用失败：{err}"))
+}
+
+/// 空闲期紧缩进程堆空闲段并向系统归还冷工作集页。
+///
+/// 仅在后台线程静置或切换目录/关闭会话后调用，不阻塞 UI 渲染，也不丢弃任何有效进程状态。
+pub fn trim_process_memory() {
+    let mut heaps = [HANDLE::default(); 64];
+    // SAFETY: `heaps` 为有效栈上缓冲区，`GetProcessHeaps` 仅写入不超过切片长度的当前进程堆句柄。
+    let count = unsafe { GetProcessHeaps(&mut heaps) } as usize;
+    for &heap in heaps.iter().take(count.min(heaps.len())) {
+        if !heap.is_invalid() {
+            // SAFETY: `heap` 为 `GetProcessHeaps` 返回的当前进程有效堆句柄，`HeapCompact` 仅合并并回收空闲页。
+            let _ = unsafe { HeapCompact(heap, HEAP_FLAGS(0)) };
+        }
+    }
+    // SAFETY: 对当前进程句柄传入 `(usize::MAX, usize::MAX)` 为 Win32 官方文档定义的空闲工作集修剪调用。
+    let _ = unsafe {
+        let proc = GetCurrentProcess();
+        SetProcessWorkingSetSize(proc, usize::MAX, usize::MAX)
+    };
 }

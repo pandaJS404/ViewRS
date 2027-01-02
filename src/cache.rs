@@ -31,8 +31,10 @@ const MAX_THUMB_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BG_DECODE_PIXELS: u64 = 48_000_000;
 /// 缩略图最长边（像素），保证缩略图清晰度与极低内存占用。
 pub const THUMBNAIL_MAX_EDGE: u32 = 160;
-/// 缩略图缓存最多保留的条目数，防止浏览超大目录时内存无限增长。
-const MAX_THUMB_ENTRIES: usize = 1024;
+/// 缩略图滑动加载半径（当前索引前后各 32 张，最多 65 张），避免大目录一次性解码数百张图撑高 CPU/GPU 内存。
+pub const THUMBNAIL_WINDOW_RADIUS: usize = 32;
+/// 缩略图缓存最多保留的条目数（约 6 MiB CPU + 2 张 1024px GPU 图集页），兼顾前后翻图流畅与极低常驻内存。
+const MAX_THUMB_ENTRIES: usize = 96;
 
 /// 缓存复合键：路径与归一化旋转状态（0=0°, 1=90°, 2=180°, 3=270°）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -72,7 +74,7 @@ impl CacheInner {
     }
 
     fn record_evicted(&mut self, img: Arc<DecodedImage>) {
-        if self.evicted.len() >= 64 {
+        if self.evicted.len() >= 256 {
             self.evicted.pop_front();
         }
         self.evicted.push_back(img);
@@ -116,6 +118,30 @@ impl CacheInner {
             .keys()
             .filter(|k| k.path == path)
             .cloned()
+            .collect();
+        for key in targets {
+            if let Some(removed) = self.entries.remove(&key) {
+                self.current_bytes = self.current_bytes.saturating_sub(removed.estimated_bytes());
+                self.order.retain(|k| k != &key);
+                self.record_evicted(removed);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        for removed in std::mem::take(&mut self.entries).into_values() {
+            self.record_evicted(removed);
+        }
+        self.order.clear();
+        self.current_bytes = 0;
+    }
+
+    fn trim_oversized_neighbors(&mut self, keep_path: &Path, max_neighbor_bytes: usize) {
+        let targets: Vec<CacheKey> = self
+            .entries
+            .iter()
+            .filter(|(k, img)| k.path != keep_path && img.estimated_bytes() > max_neighbor_bytes)
+            .map(|(k, _)| k.clone())
             .collect();
         for key in targets {
             if let Some(removed) = self.entries.remove(&key) {
@@ -233,6 +259,29 @@ impl ImageCache {
         }
     }
 
+    /// 清空全部缓存条目并记录至待回收纹理队列（用于切换目录或关闭当前会话）。
+    pub fn clear(&self) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        guard.clear();
+        if !guard.evicted.is_empty() {
+            self.has_evicted.store(true, Ordering::Release);
+        }
+    }
+
+    /// 空闲期回收非当前图且体积超过 `max_neighbor_bytes` 的重型邻近缓存（如动图/切片图），
+    /// 避免从大图切回小图后常驻内存居高不下。
+    pub fn trim_oversized_neighbors(&self, keep_path: &Path, max_neighbor_bytes: usize) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        guard.trim_oversized_neighbors(keep_path, max_neighbor_bytes);
+        if !guard.evicted.is_empty() {
+            self.has_evicted.store(true, Ordering::Release);
+        }
+    }
+
     /// 同步获取或解码指定路径（原始方向 0°）的图片。
     /// 将后台预解码完成的原方向图片直接写入缓存，供冷启动零延迟命中。
     pub fn insert_decoded(&self, path: PathBuf, decoded: Arc<DecodedImage>) {
@@ -270,6 +319,7 @@ impl ImageCache {
 struct ThumbnailCacheInner {
     entries: HashMap<PathBuf, Arc<RenderImage>>,
     order: VecDeque<PathBuf>,
+    evicted: VecDeque<Arc<RenderImage>>,
     failed: HashSet<PathBuf>,
     failed_order: VecDeque<PathBuf>,
     /// 已处理过（含已淘汰）的路径集合，仅保存路径本身，用于进度统计。
@@ -277,18 +327,28 @@ struct ThumbnailCacheInner {
 }
 
 impl ThumbnailCacheInner {
+    fn record_evicted(&mut self, thumb: Arc<RenderImage>) {
+        if self.evicted.len() >= 512 {
+            self.evicted.pop_front();
+        }
+        self.evicted.push_back(thumb);
+    }
+
     fn insert(&mut self, path: PathBuf, thumb: Arc<RenderImage>) {
         if self.failed.remove(&path) {
             self.failed_order.retain(|p| p != &path);
         }
-        if self.entries.contains_key(&path) {
+        if let Some(old) = self.entries.remove(&path) {
             self.order.retain(|p| p != &path);
+            self.record_evicted(old);
         } else {
             while self.entries.len() >= MAX_THUMB_ENTRIES {
                 let Some(oldest) = self.order.pop_front() else {
                     break;
                 };
-                self.entries.remove(&oldest);
+                if let Some(removed) = self.entries.remove(&oldest) {
+                    self.record_evicted(removed);
+                }
             }
         }
         self.attempted.insert(path.clone());
@@ -297,8 +357,9 @@ impl ThumbnailCacheInner {
     }
 
     fn mark_failed(&mut self, path: PathBuf) {
-        if self.entries.remove(&path).is_some() {
+        if let Some(removed) = self.entries.remove(&path) {
             self.order.retain(|p| p != &path);
+            self.record_evicted(removed);
         }
         self.attempted.insert(path.clone());
         if self.failed.insert(path.clone()) {
@@ -313,16 +374,29 @@ impl ThumbnailCacheInner {
     }
 
     fn remove(&mut self, path: &Path) -> bool {
-        let removed_entry = self.entries.remove(path).is_some();
-        if removed_entry {
+        let removed_entry = if let Some(removed) = self.entries.remove(path) {
             self.order.retain(|p| p != path);
-        }
+            self.record_evicted(removed);
+            true
+        } else {
+            false
+        };
         let removed_failed = self.failed.remove(path);
         if removed_failed {
             self.failed_order.retain(|p| p != path);
         }
         let removed_attempted = self.attempted.remove(path);
         removed_entry || removed_failed || removed_attempted
+    }
+
+    fn clear(&mut self) {
+        for removed in std::mem::take(&mut self.entries).into_values() {
+            self.record_evicted(removed);
+        }
+        self.order.clear();
+        self.failed.clear();
+        self.failed_order.clear();
+        self.attempted.clear();
     }
 
     fn contains(&self, path: &Path) -> bool {
@@ -335,6 +409,7 @@ impl ThumbnailCacheInner {
 pub struct ThumbnailCache {
     inner: Arc<Mutex<ThumbnailCacheInner>>,
     revision: Arc<AtomicU64>,
+    has_evicted: Arc<AtomicBool>,
 }
 
 impl ThumbnailCache {
@@ -345,6 +420,23 @@ impl ThumbnailCache {
             return None;
         };
         guard.entries.get(path).cloned()
+    }
+
+    /// 零锁检测是否有被淘汰或失效的缩略图 GPU 纹理等待释放。
+    #[must_use]
+    pub fn has_evicted(&self) -> bool {
+        self.has_evicted.load(Ordering::Acquire)
+    }
+
+    /// 取出已淘汰或失效的缩略图句柄，供 UI 调用 `cx.drop_image` 释放 GPU 图集纹理。
+    #[must_use]
+    pub fn drain_evicted(&self) -> Vec<Arc<RenderImage>> {
+        let Ok(mut guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let drained = guard.evicted.drain(..).collect();
+        self.has_evicted.store(false, Ordering::Release);
+        drained
     }
 
     /// 判断指定路径是否已有缩略图或已标记解码失败（避免重复尝试损坏文件）。
@@ -362,6 +454,9 @@ impl ThumbnailCache {
             return;
         };
         guard.insert(path, thumb);
+        if !guard.evicted.is_empty() {
+            self.has_evicted.store(true, Ordering::Release);
+        }
         self.revision.fetch_add(1, Ordering::Release);
     }
 
@@ -371,6 +466,9 @@ impl ThumbnailCache {
             return;
         };
         guard.mark_failed(path);
+        if !guard.evicted.is_empty() {
+            self.has_evicted.store(true, Ordering::Release);
+        }
         self.revision.fetch_add(1, Ordering::Release);
     }
 
@@ -380,12 +478,43 @@ impl ThumbnailCache {
             return;
         };
         if guard.remove(path) {
+            if !guard.evicted.is_empty() {
+                self.has_evicted.store(true, Ordering::Release);
+            }
             self.revision.fetch_add(1, Ordering::Release);
         }
     }
 
+    /// 清空全部缩略图并记录至待回收纹理队列（用于切换目录或关闭当前会话）。
+    pub fn clear(&self) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        guard.clear();
+        if !guard.evicted.is_empty() {
+            self.has_evicted.store(true, Ordering::Release);
+        }
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    /// 判断以 `center` 为中心、`±radius` 邻域内是否存在尚未缓存（且未失败）的缩略图。
+    #[must_use]
+    pub fn has_missing_in_window(&self, files: &[PathBuf], center: usize, radius: usize) -> bool {
+        if files.is_empty() {
+            return false;
+        }
+        let Ok(guard) = self.inner.lock() else {
+            return false;
+        };
+        let anchor = center.min(files.len() - 1);
+        let start = anchor.saturating_sub(radius);
+        let end = (anchor + radius + 1).min(files.len());
+        files[start..end].iter().any(|p| !guard.contains(p))
+    }
+
     /// 统计 `files` 列表中已生成缩略图或已尝试解码（含失败、已淘汰）的图片数量。
     #[must_use]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn loaded_count_for(&self, files: &[PathBuf]) -> usize {
         let Ok(guard) = self.inner.lock() else {
             return 0;
@@ -403,16 +532,17 @@ impl ThumbnailCache {
     }
 }
 
-/// 生成从 `current_index` 向两侧辐射并覆盖全部 `files` 的缩略图加载顺序。
+/// 生成从 `current_index` 向两侧辐射且受 `THUMBNAIL_WINDOW_RADIUS` 限制的缩略图加载顺序。
 #[must_use]
 pub fn build_thumbnail_order(files: &[PathBuf], current_index: usize) -> Vec<PathBuf> {
     if files.is_empty() {
         return Vec::new();
     }
     let anchor = current_index.min(files.len() - 1);
-    let mut order = Vec::with_capacity(files.len());
+    let max_offset = THUMBNAIL_WINDOW_RADIUS.min(files.len().saturating_sub(1));
+    let mut order = Vec::with_capacity((max_offset * 2 + 1).min(files.len()));
     order.push(files[anchor].clone());
-    for offset in 1..files.len() {
+    for offset in 1..=max_offset {
         if let Some(next) = files.get(anchor + offset) {
             order.push(next.clone());
         }
@@ -695,6 +825,28 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_cache_tracks_evicted_and_invalidated_textures() {
+        let thumbs = ThumbnailCache::default();
+        let p = PathBuf::from("thumb_evict.png");
+        let t1 = dummy_image(2, 2).render_image.clone();
+        let t2 = dummy_image(2, 2).render_image.clone();
+
+        thumbs.insert(p.clone(), t1);
+        assert!(!thumbs.has_evicted());
+
+        // 覆盖同路径缩略图应把旧纹理记入待释放队列，供 UI 调用 `cx.drop_image`。
+        thumbs.insert(p.clone(), t2);
+        assert!(thumbs.has_evicted());
+        assert_eq!(thumbs.drain_evicted().len(), 1);
+        assert!(!thumbs.has_evicted());
+
+        // 失效路径同样应归还 GPU 纹理句柄。
+        thumbs.invalidate_path(&p);
+        assert!(thumbs.has_evicted());
+        assert_eq!(thumbs.drain_evicted().len(), 1);
+    }
+
+    #[test]
     fn tracks_and_invalidates_rotation_variants() {
         let cache = ImageCache::new(4, 1024 * 1024);
         let p = PathBuf::from("photo.png");
@@ -818,5 +970,33 @@ mod tests {
             build_preload_order(&files, 2, -1),
             vec![PathBuf::from("1.jpg"), PathBuf::from("3.jpg")]
         );
+    }
+
+    #[test]
+    fn thumbnail_order_caps_to_sliding_window_and_clear_reclaims_textures() {
+        let files: Vec<PathBuf> = (0..200)
+            .map(|i| PathBuf::from(format!("img_{i:03}.jpg")))
+            .collect();
+        let order = build_thumbnail_order(&files, 100);
+        assert_eq!(order.len(), THUMBNAIL_WINDOW_RADIUS * 2 + 1);
+        assert_eq!(order[0], PathBuf::from("img_100.jpg"));
+
+        let cache = ImageCache::new(4, 16 * 1024 * 1024);
+        cache.insert_rotated(PathBuf::from("big.png"), 0, dummy_image(1024, 1024));
+        cache.insert_rotated(PathBuf::from("small.png"), 0, dummy_image(16, 16));
+        cache.trim_oversized_neighbors(Path::new("small.png"), 1024 * 1024);
+        assert!(!cache.contains_base(Path::new("big.png")));
+        assert!(cache.contains_base(Path::new("small.png")));
+        assert_eq!(cache.drain_evicted().len(), 1);
+
+        cache.clear();
+        assert_eq!(cache.drain_evicted().len(), 1);
+
+        let thumbs = ThumbnailCache::default();
+        let img = dummy_image(4, 4);
+        thumbs.insert(files[0].clone(), Arc::clone(&img.render_image));
+        assert!(thumbs.has_missing_in_window(&files, 0, 2));
+        thumbs.clear();
+        assert_eq!(thumbs.drain_evicted().len(), 1);
     }
 }
