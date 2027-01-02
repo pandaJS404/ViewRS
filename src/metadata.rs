@@ -301,8 +301,8 @@ impl ImageMetadata {
 
 /// 在系统默认浏览器中安全打开 HTTPS 地图链接（无 shell 字符串拼接）。
 pub fn open_map_url(url: &str) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err("仅允许打开 HTTPS 地图链接".to_owned());
+    if !url.starts_with("https://") || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return Err("仅允许打开合法的 HTTPS 地图链接".to_owned());
     }
 
     #[cfg(target_os = "windows")]
@@ -654,7 +654,7 @@ fn read_head_tail(path: &Path) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     let max_whole = (XMP_HEAD_BYTES + XMP_TAIL_BYTES) as u64;
     if len <= max_whole {
         let mut bytes = Vec::with_capacity(len as usize);
-        file.read_to_end(&mut bytes).ok()?;
+        file.take(max_whole).read_to_end(&mut bytes).ok()?;
         return Some((bytes, None));
     }
     let mut head = vec![0u8; XMP_HEAD_BYTES];
@@ -997,8 +997,9 @@ fn format_c2pa_timestamp(raw: &str) -> String {
         if time_clean.starts_with("00:00:00") {
             return date.to_owned();
         }
-        if time_clean.len() >= 5 {
-            return format!("{date} {}", &time_clean[..5]);
+        let hhmm: String = time_clean.chars().take(5).collect();
+        if hhmm.chars().count() == 5 {
+            return format!("{date} {hhmm}");
         }
         return date.to_owned();
     }
@@ -2462,5 +2463,24 @@ mod tests {
         );
         assert_eq!(detect_actual_format(&[0xff, 0x0a, 0x00, 0x00]), Some("JXL"));
         assert!(format_system_time_utc(std::time::UNIX_EPOCH).is_some());
+    }
+
+    #[test]
+    fn format_c2pa_timestamp_handles_multibyte_utf8_and_open_map_url_guards() {
+        assert_eq!(format_c2pa_timestamp("2026-05-07T00:00:00Z"), "2026-05-07");
+        assert_eq!(
+            format_c2pa_timestamp("2026-05-07T14:28:39+08:00"),
+            "2026-05-07 14:28"
+        );
+        // 含非 ASCII 多字节字符（原 `&time_clean[..5]` 会触发字符边界 panic）
+        assert_eq!(format_c2pa_timestamp("2026-05-07T你好"), "2026-05-07");
+        assert_eq!(
+            format_c2pa_timestamp("2026-05-07T你好世界啊测试"),
+            "2026-05-07 你好世界啊"
+        );
+
+        assert!(open_map_url("http://example.com").is_err());
+        assert!(open_map_url("https://example.com/a b").is_err());
+        assert!(open_map_url("https://example.com/\nfoo").is_err());
     }
 }
