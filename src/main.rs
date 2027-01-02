@@ -11,6 +11,7 @@ mod cache;
 mod decoder;
 mod editor;
 mod i18n;
+mod icc;
 mod metadata;
 mod ocr;
 mod print;

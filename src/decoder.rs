@@ -11,14 +11,20 @@ use std::time::Duration;
 
 use exif::{In, Reader, Tag};
 use fast_image_resize::images::{Image as FirImage, ImageRef as FirImageRef};
-use fast_image_resize::{FilterType as FirFilter, PixelType, ResizeAlg, ResizeOptions, Resizer};
+use fast_image_resize::{
+    FilterType as FirFilter, MulDiv, PixelType, ResizeAlg, ResizeOptions, Resizer,
+};
 use gpui::{RenderImage, swap_rgba_pa_to_bgra};
 use image::codecs::gif::GifDecoder;
+use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{AnimationDecoder, DynamicImage, Frame, ImageFormat, RgbImage, RgbaImage};
+use image::{
+    AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, RgbImage, RgbaImage,
+};
 use smallvec::smallvec;
 use thiserror::Error;
 
+use crate::icc::RgbIccTransform;
 use crate::raw_preview;
 
 /// 单张动图最多保留的帧数上限，防止异常大文件耗尽内存。
@@ -938,6 +944,22 @@ pub fn decode_file_for_display_full(path: &Path) -> Result<DecodedImage, DecodeE
     decode_file_with_limit(path, Some(MAX_GPU_TEXTURE_EDGE))
 }
 
+/// 读取前 16 字节嗅探特殊容器魔数，确保伪装为 `.jpg`/`.png` 的 AVIF 或 JXL 也能正确分派。
+fn sniff_special_container(path: &Path) -> Option<&'static str> {
+    let mut file = File::open(path).ok()?;
+    let mut head = [0u8; 16];
+    let n = file.read(&mut head).ok()?;
+    if n >= 12 && &head[4..8] == b"ftyp" && matches!(&head[8..12], b"avif" | b"avis") {
+        return Some("avif");
+    }
+    if (n >= 2 && head[0] == 0xff && head[1] == 0x0a)
+        || (n >= 12 && &head[0..12] == b"\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a")
+    {
+        return Some("jxl");
+    }
+    None
+}
+
 fn decode_file_with_limit(
     path: &Path,
     proxy_max_edge: Option<u32>,
@@ -959,7 +981,12 @@ fn decode_file_with_limit(
         },
         "avif" => decode_avif(path, proxy_max_edge),
         _ if raw_preview::is_raw_extension(&ext) => decode_raw_preview(path, &ext, proxy_max_edge),
-        _ => decode_raster(path, &ext, proxy_max_edge),
+        _ => match sniff_special_container(path) {
+            Some("avif") => decode_avif(path, proxy_max_edge),
+            Some("jxl") => decode_jxl(path, proxy_max_edge)
+                .or_else(|_| decode_raster(path, &ext, proxy_max_edge)),
+            _ => decode_raster(path, &ext, proxy_max_edge),
+        },
     }
 }
 
@@ -1477,6 +1504,38 @@ fn try_decode_huge_jpeg_stream_file(
     Some((img, orig_w, orig_h, orientation))
 }
 
+/// 超大 JPEG DCT 选档防跨档保护：
+/// `jpeg-decoder` 仅支持 `1/8`、`1/4`、`1/2`、`1/1` 四档；当某一档已覆盖目标尺寸 ≥ 85%
+/// 且强行向上升档会导致临时像素超过 256 MP（> 768 MiB RGB 峰值）时，回落至该档以降低 4× 峰值内存与解码耗时。
+fn clamp_jpeg_dct_request(orig_w: u32, orig_h: u32, req_w: u32, req_h: u32) -> (u32, u32) {
+    const DCT_CLIFF_MAX_PIXELS: u64 = 256_000_000;
+    const DCT_NUMS: [u32; 4] = [1, 2, 4, 8];
+    let mut prev: Option<(u32, u32)> = None;
+    for num in DCT_NUMS {
+        let sw = u64::from(orig_w)
+            .saturating_mul(u64::from(num))
+            .div_ceil(8)
+            .max(1) as u32;
+        let sh = u64::from(orig_h)
+            .saturating_mul(u64::from(num))
+            .div_ceil(8)
+            .max(1) as u32;
+        if sw >= req_w && sh >= req_h {
+            let chosen_pixels = u64::from(sw).saturating_mul(u64::from(sh));
+            if chosen_pixels > DCT_CLIFF_MAX_PIXELS
+                && let Some((pw, ph)) = prev
+                && u64::from(pw).saturating_mul(100) >= u64::from(req_w).saturating_mul(85)
+                && u64::from(ph).saturating_mul(100) >= u64::from(req_h).saturating_mul(85)
+            {
+                return (pw, ph);
+            }
+            break;
+        }
+        prev = Some((sw, sh));
+    }
+    (req_w, req_h)
+}
+
 /// 统一的 `jpeg-decoder` DCT 缩解核心（通过 `&mut dyn Read` 避免对 `Cursor` / `BufReader` 二次单态化膨胀体积）。
 fn try_decode_huge_jpeg_scaled_reader(
     reader: &mut dyn Read,
@@ -1498,11 +1557,12 @@ fn try_decode_huge_jpeg_scaled_reader(
     let is_proxy_target = limit <= DISPLAY_PROXY_MAX_EDGE;
     // 在 display-full 档位允许用 2D 瓦片网格保留高达 128 MP 的高分辨率细节，
     // 因此仅当原图超出 128 MP 目标 2× 以上时才启用 DCT 缩解，既保护内存又不牺牲 100 MP 级原图清晰度。
-    let (req_w, req_h) = if !is_proxy_target && should_use_tile_grid(orig_w, orig_h) {
+    let (raw_req_w, raw_req_h) = if !is_proxy_target && should_use_tile_grid(orig_w, orig_h) {
         fit_strip_dimensions(orig_w, orig_h)
     } else {
         fit_display_dimensions(orig_w, orig_h, limit)
     };
+    let (req_w, req_h) = clamp_jpeg_dct_request(orig_w, orig_h, raw_req_w, raw_req_h);
     let is_sequential = orig_info.coding_process != jpeg_decoder::CodingProcess::DctProgressive;
     // 顺序 JPEG 在满足 2× 以上缩小倍数时，DCT 1/2~1/8 缩解的输出仍 >= 目标尺寸（零画质损失），
     // 可直接将解码峰值内存压低 4×~64×；渐进 JPEG 则仅在超大原图（> 1.25 GiB）时强制走此路径。
@@ -1636,45 +1696,82 @@ fn try_decode_ico_embedded_png(raw_bytes: &[u8]) -> Option<DynamicImage> {
     reader.decode().ok()
 }
 
+/// 非流式光栅解码的硬像素上限（3 亿像素：放行 `1080×262144` 超长截图与 1.2 亿像素航拍，
+/// 直接在分配前拦截 `20000×20000` 等 4 亿像素压缩炸弹）。
+const MAX_RASTER_DECODE_PIXELS: u64 = 300_000_000;
+/// 压缩炸弹比率检测像素门槛（1.5 亿像素以上、非超长条图且压缩比 > 300×）。
+const BOMB_RATIO_MIN_PIXELS: u64 = 150_000_000;
+
+fn check_raster_bomb_guard(w: u32, h: u32, raw_len: usize) -> Result<(), DecodeError> {
+    let total_px = u64::from(w).saturating_mul(u64::from(h));
+    if total_px > MAX_RASTER_DECODE_PIXELS {
+        return Err(DecodeError::Io(std::io::Error::other(format!(
+            "图片分辨率过高（{w}×{h}，超出安全解码上限），已拦截防内存溢出"
+        ))));
+    }
+    let long_edge = u64::from(w.max(h));
+    let short_edge = u64::from(w.min(h).max(1));
+    let is_ultra_scroll = long_edge >= short_edge.saturating_mul(10);
+    if !is_ultra_scroll
+        && total_px > BOMB_RATIO_MIN_PIXELS
+        && raw_len < 4 * 1024 * 1024
+        && total_px.saturating_mul(3) / (raw_len.max(1) as u64) > 300
+    {
+        return Err(DecodeError::Io(std::io::Error::other(format!(
+            "疑似超高压缩比炸弹图片（{w}×{h}），已拦截防内存溢出"
+        ))));
+    }
+    Ok(())
+}
+
+fn decode_reader_with_guard_and_icc(
+    mut reader: image::ImageReader<Cursor<&[u8]>>,
+    raw_len: usize,
+) -> Result<(DynamicImage, Option<Vec<u8>>), DecodeError> {
+    reader.limits(high_res_decode_limits());
+    let mut decoder = reader.into_decoder()?;
+    let (w, h) = decoder.dimensions();
+    check_raster_bomb_guard(w, h, raw_len)?;
+    let icc = decoder.icc_profile().ok().flatten();
+    let img = DynamicImage::from_decoder(decoder)?;
+    Ok((img, icc))
+}
+
 fn decode_dynamic_from_bytes(
     raw_bytes: &[u8],
     guessed: Option<ImageFormat>,
     ext: &str,
-) -> Result<DynamicImage, DecodeError> {
+) -> Result<(DynamicImage, Option<Vec<u8>>), DecodeError> {
     let ext_fmt = ImageFormat::from_extension(ext);
     let primary = guessed.or(ext_fmt);
     let primary_res = match primary {
-        Some(fmt) => {
-            let mut reader = image::ImageReader::with_format(Cursor::new(raw_bytes), fmt);
-            reader.limits(high_res_decode_limits());
-            reader.decode()
-        }
+        Some(fmt) => decode_reader_with_guard_and_icc(
+            image::ImageReader::with_format(Cursor::new(raw_bytes), fmt),
+            raw_bytes.len(),
+        ),
         None => {
-            let mut reader =
-                image::ImageReader::new(Cursor::new(raw_bytes)).with_guessed_format()?;
-            reader.limits(high_res_decode_limits());
-            reader.decode()
+            let reader = image::ImageReader::new(Cursor::new(raw_bytes)).with_guessed_format()?;
+            decode_reader_with_guard_and_icc(reader, raw_bytes.len())
         }
     };
     match primary_res {
-        Ok(img) => Ok(img),
+        Ok(pair) => Ok(pair),
         Err(primary_err) => {
             if (primary == Some(ImageFormat::Ico) || ext_fmt == Some(ImageFormat::Ico))
                 && let Some(img) = try_decode_ico_embedded_png(raw_bytes)
             {
-                return Ok(img);
+                return Ok((img, None));
             }
             if let Some(fallback_fmt) = ext_fmt
                 && primary != Some(fallback_fmt)
+                && let Ok(pair) = decode_reader_with_guard_and_icc(
+                    image::ImageReader::with_format(Cursor::new(raw_bytes), fallback_fmt),
+                    raw_bytes.len(),
+                )
             {
-                let mut reader =
-                    image::ImageReader::with_format(Cursor::new(raw_bytes), fallback_fmt);
-                reader.limits(high_res_decode_limits());
-                if let Ok(img) = reader.decode() {
-                    return Ok(img);
-                }
+                return Ok(pair);
             }
-            Err(primary_err.into())
+            Err(primary_err)
         }
     }
 }
@@ -1824,6 +1921,11 @@ fn decode_raster_bytes(
     {
         return Ok(animated);
     }
+    if guessed == Some(ImageFormat::Png)
+        && let Some(animated) = try_decode_apng_animation(raw_bytes)
+    {
+        return Ok(animated);
+    }
 
     // 直接从已读入内存的字节流解析 EXIF 方向，避免第二次打开与读取磁盘文件。
     let orientation = if let Some(orientation) = orientation_override {
@@ -1870,8 +1972,8 @@ fn decode_raster_bytes(
         ));
     }
 
-    let decoded = match decode_dynamic_from_bytes(raw_bytes, guessed, ext) {
-        Ok(img) => img,
+    let (decoded, icc_profile) = match decode_dynamic_from_bytes(raw_bytes, guessed, ext) {
+        Ok(pair) => pair,
         Err(err) => {
             // 兜底：若常规 JPEG 解码意外命中内存限制且允许缩放，再尝试强制 DCT 缩解。
             if is_jpeg
@@ -1891,6 +1993,9 @@ fn decode_raster_bytes(
             return Err(err);
         }
     };
+    let icc_transform = icc_profile
+        .as_deref()
+        .and_then(RgbIccTransform::from_icc_bytes);
 
     let (raw_w, raw_h) = (decoded.width(), decoded.height());
     let (orig_width, orig_height) = if swaps_dims {
@@ -1970,7 +2075,7 @@ fn decode_raster_bytes(
             });
         }
 
-        let (work_rgb, is_proxy) = match proxy_max_edge {
+        let (mut work_rgb, is_proxy) = match proxy_max_edge {
             Some(limit) => {
                 let (new_w, new_h) = fit_display_dimensions(raw_w, raw_h, limit.max(1));
                 if new_w < raw_w || new_h < raw_h {
@@ -1983,6 +2088,9 @@ fn decode_raster_bytes(
             }
             None => (rgb, false),
         };
+        if let Some(ref icc) = icc_transform {
+            icc.apply_rgb_inplace(work_rgb.as_mut());
+        }
         let oriented = apply_exif_orientation_rgb(work_rgb, orientation);
         let (width, height) = (oriented.width(), oriented.height());
         let render_image = build_render_image_from_rgb(&oriented);
@@ -2069,7 +2177,7 @@ fn decode_raster_bytes(
         });
     }
 
-    let (work_rgba, is_proxy) = match proxy_max_edge {
+    let (mut work_rgba, is_proxy) = match proxy_max_edge {
         Some(limit) => {
             let (new_w, new_h) = fit_display_dimensions(raw_w, raw_h, limit.max(1));
             if new_w < raw_w || new_h < raw_h {
@@ -2082,6 +2190,9 @@ fn decode_raster_bytes(
         }
         None => (rgba, false),
     };
+    if let Some(ref icc) = icc_transform {
+        icc.apply_rgba_inplace(work_rgba.as_mut());
+    }
     let oriented = apply_exif_orientation_rgba(work_rgba, orientation);
     let (width, height) = (oriented.width(), oriented.height());
     let render_image = build_render_image_owned(oriented);
@@ -2198,6 +2309,19 @@ fn try_decode_webp_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
         return None;
     }
     DecodedImage::from_animation(frames, "WEBP".to_owned())
+}
+
+fn try_decode_apng_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
+    let decoder = PngDecoder::new(Cursor::new(raw_bytes)).ok()?;
+    if !decoder.is_apng().ok()? {
+        return None;
+    }
+    let apng = decoder.apng().ok()?;
+    let frames = collect_animation_frames(apng.into_frames());
+    if frames.len() < 2 {
+        return None;
+    }
+    DecodedImage::from_animation(frames, "APNG".to_owned())
 }
 
 fn collect_animation_frames(frames_iter: image::Frames<'_>) -> Vec<AnimationFrame> {
@@ -3845,10 +3969,29 @@ fn simd_resize_rgb(src: &RgbImage, new_w: u32, new_h: u32) -> RgbImage {
 }
 
 /// 使用 `fast_image_resize` SIMD（AVX2 / SSE4.1 / NEON）高速缩放 RGBA8 / BGRA8 图像。
+/// 含透明通道直通 RGBA8 的无黑边 SIMD 缩放：先预乘 Alpha 再缩放并解预乘，避免半透明羽化边缘发黑。
 fn simd_resize_rgba(src: &RgbaImage, new_w: u32, new_h: u32) -> RgbaImage {
-    simd_resize_u8x4_slice(src.width(), src.height(), src.as_raw(), new_w, new_h).unwrap_or_else(
-        || image::imageops::resize(src, new_w, new_h, image::imageops::FilterType::Triangle),
-    )
+    let fallback =
+        || image::imageops::resize(src, new_w, new_h, image::imageops::FilterType::Triangle);
+    let Ok(src_view) = FirImageRef::new(src.width(), src.height(), src.as_raw(), PixelType::U8x4)
+    else {
+        return fallback();
+    };
+    let mut premul_src = FirImage::new(src.width(), src.height(), PixelType::U8x4);
+    let mul_div = MulDiv::default();
+    if mul_div.multiply_alpha(&src_view, &mut premul_src).is_err() {
+        return fallback();
+    }
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FirFilter::Bilinear));
+    let mut dst = FirImage::new(new_w, new_h, PixelType::U8x4);
+    let mut resizer = Resizer::new();
+    if resizer.resize(&premul_src, &mut dst, Some(&opts)).is_err() {
+        return fallback();
+    }
+    if mul_div.divide_alpha_inplace(&mut dst).is_err() {
+        return fallback();
+    }
+    RgbaImage::from_raw(new_w, new_h, dst.into_vec()).unwrap_or_else(fallback)
 }
 
 /// 直接对原始 4 通道字节切片执行 SIMD 缩放，避免缩放前先整帧拷贝源缓冲区。
@@ -3915,8 +4058,22 @@ pub fn decode_thumbnail_file(path: &Path, max_edge: u32) -> Result<Arc<RenderIma
     if ext == "gif" || ext == "webp" {
         let raw_bytes = read_file_bounded(path, STREAM_READ_FILE_THRESHOLD_BYTES, "图片")?;
         let guessed = image::guess_format(&raw_bytes).ok();
-        let decoded = decode_dynamic_from_bytes(&raw_bytes, guessed, &ext)?;
-        let rgba = decoded.into_rgba8();
+        let (decoded, icc_profile) = decode_dynamic_from_bytes(&raw_bytes, guessed, &ext)?;
+        let orientation = if matches!(
+            guessed,
+            Some(ImageFormat::WebP | ImageFormat::Jpeg | ImageFormat::Tiff | ImageFormat::Png)
+        ) {
+            read_exif_orientation_bytes(&raw_bytes).unwrap_or(1)
+        } else {
+            1
+        };
+        let mut rgba = apply_exif_orientation_rgba(decoded.into_rgba8(), orientation);
+        if let Some(icc) = icc_profile
+            .as_deref()
+            .and_then(RgbIccTransform::from_icc_bytes)
+        {
+            icc.apply_rgba_inplace(rgba.as_mut());
+        }
         return Ok(build_thumbnail_render_image(&rgba, max_edge));
     }
     let decoded = decode_file_with_limit(path, Some(max_edge.max(1)))?;
@@ -4693,5 +4850,204 @@ mod tests {
         assert!(scaled.width() <= 128 && scaled.height() <= 64);
         let px = scaled.get_pixel(scaled.width() / 2, scaled.height() / 2);
         assert!(px[2] > 180 && px[0] < 80);
+    }
+
+    #[test]
+    fn bomb_guard_blocks_huge_square_but_allows_ultra_long_scroll() {
+        // 20000×20000 压缩炸弹（4 亿像素）必须在分配前被拦截
+        assert!(check_raster_bomb_guard(20_000, 20_000, 400_000).is_err());
+        // 15000×15000 高压缩比纯色炸弹（2.25 亿像素但文件仅 300KB）应被拦截
+        assert!(check_raster_bomb_guard(15_000, 15_000, 300_000).is_err());
+        // 1080×262144 合法超长截图（2.83 亿像素，纵横比 242:1）必须放行
+        assert!(check_raster_bomb_guard(1080, 262_144, 1_500_000).is_ok());
+        // 12000×10000 1.2 亿像素航拍图必须放行
+        assert!(check_raster_bomb_guard(12_000, 10_000, 12_000_000).is_ok());
+    }
+
+    #[test]
+    fn simd_resize_rgba_avoids_dark_halo_on_transparent_black_edges() {
+        // 左半为纯白不透明，右半为透明黑 (0,0,0,0)；若在直通 Alpha 空间直接双线性缩放，
+        // 过渡边缘像素 RGB 会被透明黑拉暗到 ~127；先预乘再缩放应保持纯白 RGB ≈ 255。
+        let mut src = RgbaImage::from_pixel(16, 4, image::Rgba([0, 0, 0, 0]));
+        for y in 0..4 {
+            for x in 0..8 {
+                src.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let resized = simd_resize_rgba(&src, 6, 4);
+        for x in 0..6 {
+            let p = resized.get_pixel(x, 2).0;
+            if p[3] > 20 {
+                assert!(
+                    p[0] >= 245 && p[1] >= 245 && p[2] >= 245,
+                    "dark halo detected at x={x}: {p:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn jpeg_dct_cliff_guard_avoids_gigabyte_octave_jump() {
+        // 17.1 亿像素《水经注图》放大至 128 MP 瓦片目标 (12021×10647) 时，
+        // 1/4 DCT (10973×9719) 已覆盖 91.3%，应防跨档落到 1/4 而非飙升 4× 到 1/2 (1.28 GB)。
+        let (req_w, req_h) = fit_strip_dimensions(43_890, 38_875);
+        let (clamped_w, clamped_h) = clamp_jpeg_dct_request(43_890, 38_875, req_w, req_h);
+        assert_eq!((clamped_w, clamped_h), (10_973, 9_719));
+
+        // 常规 8K (33.2 MP) 与 20000×12000 (240 MP <= 256 MP) 不受影响，保留原始目标尺寸。
+        assert_eq!(clamp_jpeg_dct_request(7680, 4320, 7680, 4320), (7680, 4320));
+        let (w20k, h20k) = fit_strip_dimensions(20_000, 12_000);
+        assert_eq!(
+            clamp_jpeg_dct_request(20_000, 12_000, w20k, h20k),
+            (w20k, h20k)
+        );
+    }
+
+    #[test]
+    #[ignore = "local hell test suite benchmark (run with --ignored hell_suite_audit --nocapture)"]
+    fn hell_suite_audit() {
+        let root = std::env::var_os("VIEWRS_HELL_SUITE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("tests_hell"));
+        assert!(
+            root.exists(),
+            "Run `python scripts/generate_hell_suite.py` or set VIEWRS_HELL_SUITE_DIR first"
+        );
+
+        fn sample_rss_mb() -> f64 {
+            #[cfg(target_os = "windows")]
+            {
+                let pid = std::process::id().to_string();
+                let out = std::process::Command::new("powershell.exe")
+                    .args([
+                        "-NoProfile",
+                        "-Command",
+                        &format!("(Get-Process -Id {pid}).WorkingSet64"),
+                    ])
+                    .output()
+                    .ok();
+                if let Some(o) = out
+                    && let Ok(s) = String::from_utf8(o.stdout)
+                    && let Ok(bytes) = s.trim().parse::<u64>()
+                {
+                    return bytes as f64 / (1024.0 * 1024.0);
+                }
+            }
+            0.0
+        }
+
+        fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            let mut list: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            list.sort();
+            for p in list {
+                if p.is_dir() {
+                    walk_files(&p, out);
+                } else if p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| !n.ends_with(".txt"))
+                {
+                    out.push(p);
+                }
+            }
+        }
+
+        for folder in [
+            "01_极限尺寸与比例",
+            "02_色彩与元数据",
+            "03_格式兼容性",
+            "04_畸形损坏与后缀伪装",
+            "05_OCR专项校验",
+        ] {
+            println!("\n=== {folder} ===");
+            let mut files = Vec::new();
+            walk_files(&root.join(folder), &mut files);
+            for path in files {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("<non-utf8>");
+                let t0 = std::time::Instant::now();
+                match decode_file(&path) {
+                    Ok(img) => {
+                        let ms = t0.elapsed().as_millis();
+                        let frames = img.animation.as_ref().map_or(1, |a| a.len());
+                        let rgba = Arc::new(img.clone()).to_rgba_image();
+                        let top_px = *rgba.get_pixel(
+                            rgba.width() / 2,
+                            (rgba.height() / 20).min(rgba.height() - 1),
+                        );
+                        let mid_px = *rgba.get_pixel(rgba.width() / 2, rgba.height() / 2);
+                        let bot_px = *rgba.get_pixel(
+                            rgba.width() / 2,
+                            rgba.height().saturating_sub(1 + rgba.height() / 25),
+                        );
+                        println!(
+                            "  [OK]   {name:<48} {:>5}x{:<6} (orig {:>6}x{:<6}) fmt={:<5} frames={:<2} {:>4}ms top={:?} mid={:?} bot={:?}",
+                            img.width,
+                            img.height,
+                            img.orig_width,
+                            img.orig_height,
+                            img.format_label,
+                            frames,
+                            ms,
+                            top_px.0,
+                            mid_px.0,
+                            bot_px.0
+                        );
+                    }
+                    Err(err) => {
+                        let ms = t0.elapsed().as_millis();
+                        println!("  [ERR]  {name:<48} {:>4}ms -> {err}", ms);
+                    }
+                }
+            }
+        }
+
+        // 06: 220x 4K rapid flip memory & cache eviction stress test
+        println!("\n=== 06_连翻内存与显存压测 (220x 4K) ===");
+        let mut stress_files = Vec::new();
+        walk_files(&root.join("06_连翻内存与显存压测"), &mut stress_files);
+        let cache = crate::cache::ImageCache::default();
+        let preloader = crate::cache::Preloader::new(cache.clone());
+        let rss_start = sample_rss_mb();
+        let mut rss_peak = rss_start;
+        let t_all = std::time::Instant::now();
+        let mut evicted_total = 0usize;
+        for (i, path) in stress_files.iter().enumerate() {
+            let img = cache.get_or_decode(path).expect("4k stress decode");
+            preloader.schedule_around_dir(&stress_files, i, 1);
+            evicted_total += cache.drain_evicted().len();
+            drop(img);
+            if i % 30 == 0 || i + 1 == stress_files.len() {
+                let rss = sample_rss_mb();
+                if rss > rss_peak {
+                    rss_peak = rss;
+                }
+                println!(
+                    "  step {:>3}/{}: RSS={:.1} MiB (evicted={})",
+                    i + 1,
+                    stress_files.len(),
+                    rss,
+                    evicted_total
+                );
+            }
+        }
+        drop(preloader);
+        evicted_total += cache.drain_evicted().len();
+        std::thread::sleep(Duration::from_millis(400));
+        let rss_after_idle = sample_rss_mb();
+        println!(
+            "  SUMMARY: {} images in {:.2}s | RSS start={:.1} MiB, peak={:.1} MiB, after_idle={:.1} MiB | evicted={}",
+            stress_files.len(),
+            t_all.elapsed().as_secs_f32(),
+            rss_start,
+            rss_peak,
+            rss_after_idle,
+            evicted_total
+        );
     }
 }
